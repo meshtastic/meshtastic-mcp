@@ -5,6 +5,11 @@ All notable changes are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- **`capture_display` on 480x320 TFTs** - a BaseUI mono frame may be up to 65535 bytes, the
+  firmware's 16-bit frame size; the client capped it at 16384, so a 480x320 panel's 19200-byte
+  frame (Makerfabs Nomad) was dropped and every capture timed out.
+
 ## [0.4.0] - 2026-11-17
 
 ### Added
