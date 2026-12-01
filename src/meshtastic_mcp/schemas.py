@@ -500,6 +500,9 @@ class SimSession(TypedDict, total=False):
     capture: str
     listen: str
     connect: list[str]
+    connect_ws: Annotated[
+        list[str], Field(description="WebSocket URLs for the same session, at /api/v1/ws")
+    ]
     mode: str
     target_rate: float | None
     achieved_rate: float | None
@@ -517,6 +520,9 @@ class SimSession(TypedDict, total=False):
     stats_sent: int
     duplicates_seen: int
     connected: bool
+    transport: Annotated[
+        str | None, Field(description="the connected client's transport: tcp or websocket")
+    ]
     client: Any
     ended: bool
     error: Any

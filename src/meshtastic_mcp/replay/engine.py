@@ -1,19 +1,21 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Replay engine — a simulated Meshtastic TCP device.
+"""Replay engine — a simulated Meshtastic TCP and WebSocket device.
 
 The inverse of the recorder: instead of subscribing to a live mesh and writing
 packets out, this *serves* a :class:`~meshtastic_mcp.replay.capture.Capture` as
-a TCP device. An app (or the meshtastic Python lib) connects to the listen port,
+a network device. An app (or the meshtastic Python lib) connects to the listen port,
 performs the standard want-config handshake, and then receives a paced stream of
 the captured packets — restamped to "now" — exactly as if a radio were sitting
 in the mesh.
 
 This is a from-scratch implementation of the Meshtastic stream protocol
 (``0x94 0xc3`` + big-endian uint16 length + protobuf) and the two-phase
-want-config handshake. It shares nothing with any external replay tool; it only
-reuses the project's bundled meshtastic protobufs.
+want-config handshake. The same port serves firmware's WebSocket phone API at
+``/api/v1/ws`` (see :mod:`.ws`), told apart by the client's first bytes. It shares
+nothing with any external replay tool; it only reuses the project's bundled
+meshtastic protobufs.
 
 Sessions run in background threads under a process-global :class:`ReplayManager`
 so the MCP tools can ``start`` / ``status`` / ``stop`` them without blocking.
@@ -47,6 +49,7 @@ from meshtastic.protobuf import (
 from ..recorder.recorder import _default_dir as _recorder_default_dir
 from ..recorder.rotating import _RotatingJsonl
 from . import mdns as _mdns
+from . import ws as _ws
 from .capture import Capture, node_to_nodeinfo
 from .fuzz import FuzzConfig, Fuzzer
 
@@ -70,6 +73,10 @@ def _replay_log_dir() -> Path:
 
 START1 = 0x94
 START2 = 0xC3
+
+# How long a new connection may stay silent before it is served as a stream client; a
+# WebSocket client opens with its upgrade request.
+SNIFF_WAIT_S = 0.5
 
 # want_config nonces as firmware's PhoneAPI reads them: 69420 (SPECIAL_NONCE_ONLY_CONFIG)
 # skips the node DB, 69421 (SPECIAL_NONCE_ONLY_NODES) sends only the node's own NodeInfo
@@ -247,6 +254,10 @@ def _read_toradio(sock: socket.socket) -> mesh_pb2.ToRadio | None:
     payload = _recv_exact(sock, length) if length else b""
     if payload is None:
         return None
+    return _parse_toradio(payload)
+
+
+def _parse_toradio(payload: bytes) -> mesh_pb2.ToRadio:
     tr = mesh_pb2.ToRadio()
     try:
         tr.ParseFromString(payload)
@@ -344,6 +355,7 @@ class _SessionState:
     stream_base: int = 0
     local_metrics_sent: int = 0  # DEVICE_METRICS telemetry emitted for the local node
     connected: bool = False
+    transport: str | None = None  # "tcp" or "websocket" for the connected client
     error: str | None = None
     ended: bool = False
 
@@ -391,6 +403,8 @@ class ReplaySession:
         )
         self._srv: socket.socket | None = None
         self._client: socket.socket | None = None  # currently-connected client, if any
+        # Upgraded connections, so a preempt or stop can send their close frame.
+        self._ws_conns: dict[socket.socket, _ws.WebSocketConn] = {}
         # Ownership of the connection state changes hands only under this lock; the
         # event ends the owner's waits early when a newer client preempts it.
         self._owner_lock = threading.Lock()
@@ -503,8 +517,7 @@ class ReplaySession:
         # reuse race); best-effort since the client may have already disconnected.
         self._cancel_owner()
         if self._client is not None:
-            with contextlib.suppress(OSError):
-                self._client.shutdown(socket.SHUT_RDWR)
+            self._close_client(self._client, _ws.CLOSE_GOING_AWAY)
 
     # -- server loop --
     def _accept_loop(self) -> None:
@@ -538,7 +551,7 @@ class ReplaySession:
                 if serving is not None and serving[1].is_alive():
                     self._log_event("client_preempted", client=self.state.client_addr)
                     self._cancel_owner()
-                    self._sever(serving[0])
+                    self._close_client(serving[0], _ws.CLOSE_REPLACED)
                     serving[1].join(timeout=10.0)
                 t = threading.Thread(
                     target=self._run_client,
@@ -550,7 +563,7 @@ class ReplaySession:
                 t.start()
         finally:
             if serving is not None:
-                self._sever(serving[0])
+                self._close_client(serving[0], _ws.CLOSE_GOING_AWAY)
                 serving[1].join(timeout=10.0)
             try:
                 self._srv.close()
@@ -591,6 +604,7 @@ class ReplaySession:
         except (OSError, ConnectionError) as exc:
             error = str(exc)
         finally:
+            self._ws_conns.pop(client, None)
             with contextlib.suppress(OSError):
                 client.close()
             # A preempted connection must not touch its successor's state.
@@ -598,6 +612,7 @@ class ReplaySession:
                 if self._client is client:
                     self.state.error = error
                     self.state.connected = False
+                    self.state.transport = None
                     self.state.pass_complete = False
                     self._client = None
                     self._owner_cancel = None
@@ -613,8 +628,30 @@ class ReplaySession:
     def _serve_client(self, client: socket.socket, cancel: threading.Event | None = None) -> None:
         send_lock = threading.Lock()
         streaming = [False]
+        conn: _ws.WebSocketConn | None = None
+        if _ws.is_upgrade_request(client, SNIFF_WAIT_S):
+            conn = _ws.WebSocketConn(client)
+            conn.handshake()
+            self._ws_conns[client] = conn
+        transport = "tcp" if conn is None else "websocket"
+        with self._owner_lock:
+            if self._client is client:
+                self.state.transport = transport
+        self._log_event("transport", transport=transport)
+
+        def read() -> mesh_pb2.ToRadio | None:
+            if conn is None:
+                return _read_toradio(client)
+            msg = conn.recv()
+            return None if msg is None else _parse_toradio(msg)
 
         def send(fr: mesh_pb2.FromRadio) -> None:
+            if conn is not None:
+                payload = fr.SerializeToString()
+                if self.fuzzer is not None:
+                    payload = self.fuzzer.maybe_corrupt_frame(payload, framed=False)
+                conn.send(payload)
+                return
             data = _frame(fr.SerializeToString())
             if self.fuzzer is not None:
                 data = self.fuzzer.maybe_corrupt_frame(data)
@@ -646,7 +683,7 @@ class ReplaySession:
             ).start()
 
         while not self.state.stop.is_set():
-            tr = _read_toradio(client)
+            tr = read()
             if tr is None:
                 return
             if tr.HasField("want_config_id"):
@@ -1298,6 +1335,13 @@ class ReplaySession:
         with contextlib.suppress(OSError):
             client.shutdown(socket.SHUT_RDWR)
 
+    def _close_client(self, client: socket.socket, code: int) -> None:
+        """Sever `client`, first sending an upgraded one a WebSocket close with `code`."""
+        conn = self._ws_conns.get(client)
+        if conn is not None:
+            conn.close(code, lock_timeout=1.0)
+        self._sever(client)
+
     def _stream(self, send: Any, client: socket.socket) -> None:
         p = self.params
         pkts = self.window
@@ -1539,6 +1583,7 @@ def _status_dict(sess: ReplaySession) -> dict[str, Any]:
         "capture": st.capture_label,
         "listen": f"{p.host}:{p.port}",
         "connect": [f"{ip}:{p.port}" for ip in local_ips()],  # where to point an app
+        "connect_ws": [f"ws://{ip}:{p.port}{_ws.WS_PATH}" for ip in local_ips()],
         "mode": mode,
         "target_rate": round(p.rate, 2) if p.rate else None,
         "achieved_rate": achieved_rate,
@@ -1554,6 +1599,7 @@ def _status_dict(sess: ReplaySession) -> dict[str, Any]:
         "stats_sent": st.stats_sent,
         "duplicates_seen": st.stats_dupes,
         "connected": st.connected,
+        "transport": st.transport,
         "client": st.client_addr,
         "ended": st.ended,
         "error": st.error,

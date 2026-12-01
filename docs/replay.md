@@ -2,6 +2,10 @@
 
 `sim(action="start")` serves a capture as a radio over TCP, the inverse of the recorder. An app, an Android emulator at `10.0.2.2:<port>`, or the meshtastic Python library connects to `host:port`, does the want-config handshake, and receives a paced stream of packets restamped to "now", as from a real radio. Each session runs in a background thread. The call returns the session status (id, listen address, totals); `sim_status` polls it and `sim(action="stop")` tears it down. `start` takes the parameters below plus nothing else; `stop` takes only `session_id`, and a start parameter passed to `stop` is an error. `meshtastic-mcp replay` serves the same from a shell.
 
+## WebSocket
+
+The same port also serves firmware's WebSocket phone API, as ESP32 firmware and meshtasticd do: connect to `ws://host:port/api/v1/ws` (`connect_ws` in the status) and exchange one `ToRadio` or `FromRadio` protobuf per binary message, with no `0x94 0xc3` header. The session tells the two apart by the client's first bytes, and `sim_status` reports the connected client's `transport`. As in firmware, text and empty messages are dropped, a message over 512 bytes closes with 1009, and a newer client of either kind replaces the attached one, which a WebSocket client sees as close code 4001. Stopping the session closes with 1001. There is no TLS, so `wss://` needs a proxy in front. `corrupt_frame` fuzzing flips bits in the message; the length-prefix fault has no WebSocket form. Outgoing messages are not capped, so a fuzzed or injected packet over 512 bytes, which firmware never sends, reaches the client, and the SDK closes on it with 1009.
+
 ## Sources
 
 | `source` | What it serves | `kind` |

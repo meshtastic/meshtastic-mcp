@@ -10,6 +10,10 @@ All notable changes are documented here. Format loosely follows
 - `sim_status` reports `inject_queued`, the accepted injections still waiting for an app to connect; `injected` counts only packets a client received.
 
 ### Added
+- **`sim` serves WebSocket too** - a session also answers firmware's WebSocket phone API at
+  `ws://host:port/api/v1/ws` on its TCP port, as ESP32 firmware and meshtasticd do: one protobuf
+  per binary message, 1009 over 512 bytes, 4001 for a replaced client. `sim_status` reports
+  `transport` and `connect_ws`.
 - **Text messages carry their text in the recorder** - the `packets` view has a `text` column
   with the decoded text of each `TEXT_MESSAGE_APP` packet, so `query` and `wait_for` match a
   message directly (`text = 'hello'`). Rows recorded before it read as null.
