@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Replay tools: a simulated device served over TCP, and the ATAK/iTAK CoT relay."""
+"""Replay tools: a simulated device served over TCP and WebSocket, and the ATAK/iTAK CoT relay."""
 
 from __future__ import annotations
 
@@ -28,8 +28,9 @@ from ._app import app
 # ---------- Replay: simulated Meshtastic TCP device -----------------------
 
 # Serve a capture (SQLite DB, recorder JSONL, or a generated synthetic mesh) as
-# a fake radio over TCP. The inverse of the recorder. An app/AVD connects to the
-# listen port and sees a live mesh. Sessions run in background threads.
+# a fake radio over TCP, or WebSocket at /api/v1/ws on the same port. The inverse of the
+# recorder. An app/AVD connects to the listen port and sees a live mesh. Sessions run in
+# background threads.
 
 
 def _load_replay_capture(
@@ -855,18 +856,20 @@ def sim(
     hold: bool | None = None,
     beacon_listen: bool | None = None,
 ) -> SimResult:
-    """Start or stop a simulated Meshtastic TCP device that streams a capture to an app.
+    """Start or stop a simulated Meshtastic TCP and WebSocket device that streams a capture.
 
     `action="start"` serves a simulated radio: an app, an AVD at `10.0.2.2:<port>`, or the
     Python library connects to `host:port` and gets a paced packet stream restamped to now.
-    Read it with `sim_status`. `action="stop"` ends one session, or every session without
-    `session_id`. Pacing, highest first: `duration`, then `rate`, then `speed`. Give
-    concurrent sessions distinct `observer_num`s. `start` takes every parameter but
-    `session_id`, `stop` takes only `session_id`, and passing a start parameter to `stop` is
-    an error. Every parameter and example: docs/replay.md.
+    The same port serves firmware's WebSocket API at `ws://host:port/api/v1/ws`, one
+    protobuf per binary message. Read it with `sim_status`. `action="stop"` ends one
+    session, or every session without `session_id`. Pacing, highest first: `duration`, then
+    `rate`, then `speed`. Give concurrent sessions distinct `observer_num`s. `start` takes
+    every parameter but `session_id`, `stop` takes only `session_id`, and passing a start
+    parameter to `stop` is an error. Every parameter and example: docs/replay.md.
 
-    Returns the session status for `start`: `{id, capture, listen, connect, mode,
-    packets_total, packets_sent, connected, ...}`; `{stopped}`, the ids it stopped, for `stop`.
+    Returns the session status for `start`: `{id, capture, listen, connect, connect_ws,
+    mode, packets_total, packets_sent, connected, ...}`; `{stopped}`, the ids it stopped,
+    for `stop`.
 
     Args:
         action: `start` serves a session, `stop` ends one or all.
@@ -953,11 +956,12 @@ def sim_status(session_id: str | None = None, fuzz_presets: bool = False) -> Sim
     """Status of simulated radio sessions: connection state, packets sent and total, mode.
 
     Returns one session's `{id, capture, listen, connect, mode, target_rate,
-    achieved_rate, packets_total, packets_sent, injected, inject_queued, connected, client,
-    ended, error, fuzz, mdns, ...}`, `{sessions: [...]}` for all, or `{error}` for an unknown
-    id. `injected` counts packets written to a connected client; `inject_queued` counts
-    accepted injections still waiting for one. With `fuzz_presets`, also `presets` and
-    `usage`: the names `sim(fuzz=...)` takes.
+    achieved_rate, packets_total, packets_sent, injected, inject_queued, connected, transport,
+    client, ended, error, fuzz, mdns, ...}`, `{sessions: [...]}` for all, or `{error}` for an
+    unknown id. `transport` is `tcp` or `websocket` for the connected client. `injected`
+    counts packets written to a connected client; `inject_queued` counts accepted
+    injections still waiting for one. With `fuzz_presets`, also `presets` and `usage`: the
+    names `sim(fuzz=...)` takes.
 
     Args:
         session_id: One session's id; omit for every running session.
