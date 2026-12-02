@@ -108,6 +108,10 @@ class EmulatorError(RuntimeError):
     pass
 
 
+# The CLI's own switch: "Disable Android CLI metrics collection by using the --no-metrics flag."
+_NO_METRICS = "--no-metrics"
+
+
 def _android_bin() -> str:
     exe = shutil.which("android")
     if not exe:
@@ -122,7 +126,7 @@ def _sdk_root() -> Path | None:
         if v and Path(v).is_dir():
             return Path(v)
     try:
-        out = _run([_android_bin(), "info"], timeout=30, check=False).stdout
+        out = _run([_android_bin(), _NO_METRICS, "info"], timeout=30, check=False).stdout
         for line in out.splitlines():
             if line.lower().startswith("sdk:"):
                 p = Path(line.split(":", 1)[1].strip())
@@ -176,7 +180,7 @@ def _run(
 def android(
     *args: str, timeout: float | None = _DEFAULT_TIMEOUT_S, check: bool = True
 ) -> subprocess.CompletedProcess:
-    return _run([_android_bin(), *args], timeout=timeout, check=check)
+    return _run([_android_bin(), _NO_METRICS, *args], timeout=timeout, check=check)
 
 
 def adb(

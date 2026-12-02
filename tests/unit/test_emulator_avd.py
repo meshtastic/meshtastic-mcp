@@ -41,6 +41,14 @@ def test_is_app_installed(monkeypatch) -> None:
     assert avd.is_app_installed("com.example.absent") is False
 
 
+def test_every_android_cli_call_opts_out_of_its_metrics(monkeypatch) -> None:
+    runs = []
+    monkeypatch.setattr(avd, "_android_bin", lambda: "android")
+    monkeypatch.setattr(avd, "_run", lambda cmd, **k: runs.append(cmd) or _cp(""))
+    avd.android("layout", "--device=s1")
+    assert runs == [["android", "--no-metrics", "layout", "--device=s1"]]
+
+
 def test_ui_dump_parses_json(monkeypatch) -> None:
     monkeypatch.setattr(
         avd,
