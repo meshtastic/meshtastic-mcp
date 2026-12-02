@@ -103,6 +103,33 @@ def test_ui_dump_retries_without_the_idle_wait(monkeypatch) -> None:
     assert calls[-1][-1] == "--no-idle"
 
 
+# The shape `android layout --full` gave on a Pixel 4a for a list-detail pair: each
+# destination's tag sits on a plain View with no interactions, under the app window.
+_SCREENS_FULL = """[
+ {"type": "SYSTEM", "layer": 1, "content": [
+   {"class": "android.widget.TextView", "resource-id": "com.android.systemui:id/clock"}]},
+ {"type": "APPLICATION", "layer": 0, "content": [
+   {"class": "android.widget.FrameLayout", "resource-id": "android:id/content", "children": [
+     {"class": "android.view.View", "resource-id": "screen:NodesRoute.Nodes", "children": [
+       {"class": "android.widget.TextView", "text": "Base Camp"}]},
+     {"class": "android.view.View", "resource-id": "screen:NodesRoute.NodeDetail"}]}]}]"""
+
+
+def test_current_screens_reads_the_full_tree_and_names_each_route(monkeypatch) -> None:
+    # Plain `android layout` leaves out the non-interactive node the tag is on.
+    calls = _android_calls(monkeypatch, _SCREENS_FULL)
+    assert avd.current_screens(serial="s1") == ["NodesRoute.Nodes", "NodesRoute.NodeDetail"]
+    assert "--full" in calls[0]
+
+
+def test_current_screens_refuses_a_read_with_no_app_window(monkeypatch) -> None:
+    # A Pixel 4a frozen by a LeakCanary heap dump read as its two system windows only.
+    system_only = _SCREENS_FULL.split(',\n {"type": "APPLICATION"')[0] + "]"
+    _android_calls(monkeypatch, system_only)
+    with pytest.raises(avd.EmulatorError, match="no app window"):
+        avd.current_screens(serial="s1")
+
+
 def test_an_empty_layout_read_is_read_again(monkeypatch) -> None:
     outputs = ["", _DIALOG_DUMP]
     monkeypatch.setattr(avd, "android", lambda *a, **k: _cp(outputs.pop(0)))

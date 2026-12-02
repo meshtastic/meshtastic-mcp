@@ -800,6 +800,43 @@ def ui_dump(serial: str | None = None, diff: bool = False) -> list[dict[str, Any
         raise EmulatorError(f"layout returned non-JSON (WebView/animation?): {exc}") from exc
 
 
+SCREEN_TAG_PREFIX = "screen:"
+
+
+def current_screens(serial: str | None = None) -> list[str]:
+    """Return the routes of the app screens showing, such as `NodesRoute.Nodes`, top first.
+
+    Meshtastic-Android tags each destination's root `screen:<route>` and shows test tags as
+    resource ids. The tag sits on a non-interactive node, which only `android layout --full`
+    reports. A list-detail layout shows two. None shows in an app build without the tags or
+    on a screen still composing, as right after a cold start: read again. Raises
+    when the read holds no app window, as when the app is frozen (a debug build's LeakCanary
+    heap dump) or behind a system dialog.
+    """
+    args = ["layout", f"--device={target_device(serial)}", "--full"]
+    try:
+        out = android(*args, timeout=20.0).stdout.strip()
+    except EmulatorError:
+        out = ""
+    if not out:
+        out = android(*args, "--no-idle").stdout.strip()
+    try:
+        elements = _flatten_layout(json.loads(out)) if out else []
+    except json.JSONDecodeError as exc:
+        raise EmulatorError(f"layout returned non-JSON: {exc}") from exc
+    if not any(el.get("window") == "APPLICATION" for el in elements):
+        raise EmulatorError(
+            "the screen read holds no app window: the app is frozen or not in front; take a "
+            "screenshot to see which, and read again"
+        )
+    screens: list[str] = []
+    for el in elements:
+        rid = str(el.get("resource_id") or "")
+        if rid.startswith(SCREEN_TAG_PREFIX) and rid[len(SCREEN_TAG_PREFIX) :] not in screens:
+            screens.append(rid[len(SCREEN_TAG_PREFIX) :])
+    return screens
+
+
 def screenshot(out_path: str | Path, *, serial: str | None = None, annotate: bool = False) -> Path:
     """Capture a screenshot to `out_path`.
 

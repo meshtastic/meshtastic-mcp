@@ -47,6 +47,7 @@ _VIEW_CASES = [
     ("android", "screenshot", {}, android, "android_screenshot"),
     ("android", "ui_dump", {"diff": False}, android, "android_ui_dump"),
     ("android", "find_text", {"token": "Hi", "serial": "s1"}, android, "android_find_text"),
+    ("android", "screen", {"serial": "s1"}, android, "android_screen"),
     (
         "android",
         "poll_for_text",

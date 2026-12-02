@@ -537,7 +537,8 @@ Read the Meshtastic app under test without changing it, on Android, iOS or deskt
 Each action calls the tool of that name for the platform and takes its parameters, which
 keep that tool's defaults when omitted. A parameter the action does not take is refused
 with the ones it does. Android: `screenshot` (`serial`, `annotate`), `ui_dump` (`serial`,
-`diff`), `find_text` (`token`, `serial`), `poll_for_text` (`token`, `serial`, `timeout`,
+`diff`), `screen` (`serial`; the routes of the screens showing, read before acting),
+`find_text` (`token`, `serial`), `poll_for_text` (`token`, `serial`, `timeout`,
 `interval`), `read_logcat` (`serial`, `tags`, `grep`), `resolve` (`label`, `serial`; an
 `annotate=True` screenshot's label to x, y). iOS: `screenshot` and `ui_dump` (`udid`).
 Desktop: `connection_state` and `nodes` (`limit`), read from the debug desktop app's own
@@ -549,7 +550,7 @@ backing tool returns.
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
 | `platform` | `android` \| `ios` \| `desktop` | required | The app to read: "android", "ios" or "desktop". |
-| `action` | `screenshot` \| `ui_dump` \| `find_text` \| `poll_for_text` \| `read_logcat` \| `resolve` \| `connection_state` \| `nodes` | required | What to read; the actions each platform supports are listed above. |
+| `action` | `screenshot` \| `ui_dump` \| `screen` \| `find_text` \| `poll_for_text` \| `read_logcat` \| `resolve` \| `connection_state` \| `nodes` | required | What to read; the actions each platform supports are listed above. |
 | `serial` | string | `null` | Android adb serial; omit to target the emulator. |
 | `udid` | string | `null` | iOS Simulator udid; omit for the booted one. |
 | `annotate` | boolean | `null` | Android `screenshot`: box and number the elements. |
@@ -1812,6 +1813,22 @@ it. Returns `{x, y}`.
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
 | `label` | integer | required | The number drawn in the annotated screenshot, without the `#`. |
+| `serial` | string | `null` | adb serial of a physical device; omit to target the emulator. |
+
+### `android_screen`
+
+Read-only, idempotent, open world.
+
+Name the app screen showing, from the `screen:<route>` tag on its root.
+
+Read it after navigating and before acting, so an action never lands on the wrong screen.
+`screens` lists the routes top first, such as `["NodesRoute.Nodes"]`; a list-detail layout
+gives two. It is empty for an app build without the tags (Meshtastic-Android#8383) or a
+screen still composing (read again), and fails when the read holds no app window, as while
+the app is frozen. Returns `{screens}`.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
 | `serial` | string | `null` | adb serial of a physical device; omit to target the emulator. |
 
 ### `android_screenshot`

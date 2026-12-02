@@ -506,6 +506,28 @@ def android_type_text(
 
 @android_tool()
 @meta("read", open_world=True)
+def android_screen(serial: str | None = None) -> dict[str, Any]:
+    """Name the app screen showing, from the `screen:<route>` tag on its root.
+
+    Read it after navigating and before acting, so an action never lands on the wrong screen.
+    `screens` lists the routes top first, such as `["NodesRoute.Nodes"]`; a list-detail layout
+    gives two. It is empty for an app build without the tags (Meshtastic-Android#8383) or a
+    screen still composing (read again), and fails when the read holds no app window, as while
+    the app is frozen. Returns `{screens}`.
+
+    Args:
+        serial: adb serial of a physical device; omit to target the emulator.
+    """
+    from ..emulator import avd
+
+    try:
+        return {"screens": avd.current_screens(serial)}
+    except avd.EmulatorError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+@android_tool()
+@meta("read", open_world=True)
 def android_find_text(token: str, serial: str | None = None) -> bool:
     """True if `token` appears anywhere in the current view hierarchy right now.
 

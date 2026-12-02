@@ -59,6 +59,7 @@ class _Action:
 _VIEW: dict[tuple[str, str], _Action] = {
     ("android", "screenshot"): _Action("android_screenshot", ("serial", "annotate")),
     ("android", "ui_dump"): _Action("android_ui_dump", ("serial", "diff")),
+    ("android", "screen"): _Action("android_screen", ("serial",)),
     ("android", "find_text"): _Action("android_find_text", ("token", "serial"), ("token",)),
     ("android", "poll_for_text"): _Action(
         "android_poll_for_text", ("token", "serial", "timeout", "interval"), ("token",)
@@ -222,6 +223,7 @@ async def app_view(
     action: Literal[
         "screenshot",
         "ui_dump",
+        "screen",
         "find_text",
         "poll_for_text",
         "read_logcat",
@@ -248,7 +250,8 @@ async def app_view(
     Each action calls the tool of that name for the platform and takes its parameters, which
     keep that tool's defaults when omitted. A parameter the action does not take is refused
     with the ones it does. Android: `screenshot` (`serial`, `annotate`), `ui_dump` (`serial`,
-    `diff`), `find_text` (`token`, `serial`), `poll_for_text` (`token`, `serial`, `timeout`,
+    `diff`), `screen` (`serial`; the routes of the screens showing, read before acting),
+    `find_text` (`token`, `serial`), `poll_for_text` (`token`, `serial`, `timeout`,
     `interval`), `read_logcat` (`serial`, `tags`, `grep`), `resolve` (`label`, `serial`; an
     `annotate=True` screenshot's label to x, y). iOS: `screenshot` and `ui_dump` (`udid`).
     Desktop: `connection_state` and `nodes` (`limit`), read from the debug desktop app's own

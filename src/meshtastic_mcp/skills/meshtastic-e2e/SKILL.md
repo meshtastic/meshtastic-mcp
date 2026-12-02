@@ -53,18 +53,24 @@ never tap a path to a screen the app has a deep link for:
 
 ```text
 app(platform="android", action="install", apk="<path>.apk")  # every runtime permission granted
-app(platform="android", action="launch", address="t10.0.2.2:4403", fresh=True)
+app(platform="android", action="launch", address="t10.0.2.2:4403")
 app(platform="android", action="open_url", url="settings/lora")
+app_view(platform="android", action="screen")  # {"screens": ["SettingsRoute.LoRa"]}
 ```
 
 - `launch` starts the debug-only `AutomationLauncher` alias with `skip_onboarding` and
   `skip_connect_confirm`, so the connect needs no trust dialog; `MainActivity` ignores both
   extras. `skip_onboarding` persists until `pm clear`; `skip_connect_confirm` covers that
-  launch only.
+  launch only. An `address` restarts the app, since older builds ask on a warm launch.
 - Addresses: `t<host>:<port>` TCP, `w<host>:<port>` WebSocket, `x<mac>` BLE, `s<path>`
   serial, `m` Demo Mode, `mshowcase` a larger simulated mesh, `r` replay, `n` disconnect.
 - `open_url` takes any path in `docs/en/developer/navigation-and-deep-links.md` in the app
-  repo; `fresh=True` drops scroll, dialogs and back stack left from an earlier visit.
+  repo; `fresh=True` drops scroll, dialogs and back stack left from an earlier visit. Use it
+  sparingly: each rebuild leaves a destroyed activity, and after five a debug build's
+  LeakCanary dumps the heap, freezing the app for about 10 s.
+- Read `app_view(action="screen")` after navigating and before acting: it names the route
+  from the `screen:` tag each destination carries. Empty means a build without the tags or a
+  screen still composing; an error means the app is frozen or not in front.
 - Tap, type and scroll by `selector` (`text=Save`, `desc=Settings`): the element is found
   when the action runs, and a selector matching nothing or several elements does nothing and
   says so. Coordinates and annotated-screenshot labels stay for screens `layout` can't read.

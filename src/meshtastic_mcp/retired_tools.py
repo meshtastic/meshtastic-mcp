@@ -83,6 +83,7 @@ REPLACED_BY: dict[str, str] = {
     "android_open_url": 'app(platform="android", action="open_url", url=...)',
     "android_clear_logcat": 'app(platform="android", action="clear_logcat")',
     "android_screenshot": 'app_view(platform="android", action="screenshot")',
+    "android_screen": 'app_view(platform="android", action="screen")',
     "android_ui_dump": 'app_view(platform="android", action="ui_dump")',
     "android_find_text": 'app_view(platform="android", action="find_text", token=...)',
     "android_poll_for_text": 'app_view(platform="android", action="poll_for_text", token=...)',

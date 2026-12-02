@@ -87,6 +87,7 @@ _GROUPS: dict[str, frozenset[str]] = {
             "android_clear_logcat",
             "android_screenshot",
             "android_ui_dump",
+            "android_screen",
             "android_find_text",
             "android_poll_for_text",
             "android_read_logcat",
