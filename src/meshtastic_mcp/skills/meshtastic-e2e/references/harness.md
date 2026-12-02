@@ -60,7 +60,6 @@ invocation.
 
 ```bash
 android layout --pretty                       # full UI tree (text, resourceId, center, bounds, interactions)
-android layout --diff                          # only what changed since last dump — keeps context small
 android screen capture -o /tmp/s.png           # PNG (use for WebView/animation where layout fails)
 android screen capture --annotate -o /tmp/a.png
 adb shell input tap <cx> <cy>                  # tap an element's "center"

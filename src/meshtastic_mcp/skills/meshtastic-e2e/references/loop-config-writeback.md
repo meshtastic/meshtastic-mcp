@@ -15,7 +15,8 @@ MCP="$MESHTASTIC_FIRMWARE_ROOT/mcp-server/.venv/bin/python"
 $MCP -c "from meshtastic_mcp import admin,json; print(json.dumps(admin.get_config('lora','$DUT'),default=str))"
 
 # 2. App stimulus: navigate to the setting and change it (e.g. LoRa > Hop limit 3 -> 5).
-#    Use android layout to find the control; adb input to change it; confirm with layout --diff.
+#    Open the screen by deep link, change the control by selector (app tap/type_text), and
+#    confirm with android layout.
 
 # 3. Device oracle: re-read and assert the new value landed.
 $MCP -c "from meshtastic_mcp import admin,json; print(json.dumps(admin.get_config('lora','$DUT'),default=str))"

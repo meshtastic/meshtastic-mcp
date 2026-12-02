@@ -3,7 +3,7 @@
 A mesh peer sends a text; assert the app renders the bubble.
 
 **Stimulus:** TESTER radio `sendText(token)`  
-**Oracle:** `android layout --diff` over the app's messages screen shows `token`
+**Oracle:** `android layout` over the app's messages screen shows `token`
 
 ## Steps
 
@@ -15,18 +15,16 @@ TESTER=/dev/cu.usbmodem101
 TOKEN="E2E-$(date +%s)"
 
 # 0. App: open the channel/DM the tester will post to (so the bubble is on-screen).
-#    Navigate via adb taps; confirm with `android layout` you're on the messages list.
+#    Open it by deep link (`app(action='open_url', url='messages')`); confirm with
+#    `android layout` you're on the messages list.
 
-# 1. Establish a baseline UI snapshot (so --diff isolates the new bubble).
-android layout --diff >/dev/null
-
-# 2. Device stimulus: broadcast the token from the tester radio.
+# 1. Device stimulus: broadcast the token from the tester radio.
 $MCP "$S" send "$TESTER" "$TOKEN"          # add --dest '<DUT node id>' for a directed DM
 
-# 3. App oracle: bounded poll for the token.
+# 2. App oracle: bounded poll for the token.
 PASS=0
 for t in $(seq 1 30); do
-  if android layout --diff 2>/dev/null | grep -q "$TOKEN"; then
+  if android layout 2>/dev/null | grep -q "$TOKEN"; then
     echo "LOOP inbound PASS token=$TOKEN latency~${t}s"; PASS=1; break
   fi
   sleep 1

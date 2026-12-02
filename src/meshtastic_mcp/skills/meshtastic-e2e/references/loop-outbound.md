@@ -46,7 +46,8 @@ wait $REC 2>/dev/null
 
 ## Failure triage
 
-- Token never appears in `watch-tx` → did the app actually transmit? Check `adb` taps hit the
-  right centers (`android layout --diff` right after send should show the sent bubble in the app).
+- Token never appears in `watch-tx` → did the app actually transmit? `android layout` right
+  after send should show the sent bubble in the app; drive the send by selector so a moved
+  button fails loudly instead of tapping the wrong spot.
 - App shows the sent bubble but tester never logs it → **RF/channel** (region/channel mismatch,
   out of range, hop limit) — confirm with a `traceroute` between the two radios.
