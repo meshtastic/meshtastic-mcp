@@ -154,10 +154,18 @@ def test_launch_app_falls_back_to_main_activity_without_the_alias(monkeypatch) -
     monkeypatch.setattr(
         avd, "adb", lambda *a, **k: calls.append(a) or _cp(missing if len(calls) == 1 else "")
     )
-    avd.launch_app(skip_onboarding=True)
+    assert avd.launch_app(skip_onboarding=True) == avd.MAIN_ACTIVITY
     assert len(calls) == 2
     assert calls[1][4] == f"com.geeksville.mesh/{avd.MAIN_ACTIVITY}"
     assert calls[1][-2:] == (avd.EXTRA_SKIP_ONBOARDING, "true")
+
+
+def test_launch_app_raises_when_am_start_reports_an_error_with_exit_0(monkeypatch) -> None:
+    # `am start` exits 0 on a failed launch; its output says "Error" (seen on a Pixel 4a).
+    missing = "Error type 3\nError: Activity class {x/y} does not exist."
+    monkeypatch.setattr(avd, "adb", lambda *a, **k: _cp(missing))
+    with pytest.raises(avd.EmulatorError, match="does not exist"):
+        avd.launch_app("com.geeksville.mesh", skip_onboarding=True)
 
 
 def test_launch_app_without_skip_omits_extra(monkeypatch) -> None:
@@ -246,8 +254,25 @@ def test_deeplink_fires_am_start_with_resolved_package(monkeypatch) -> None:
     args = calls[0]
     assert args[0:4] == ("shell", "am", "start", "-a")
     assert "android.intent.action.VIEW" in args
-    assert any(a == "meshtastic://meshtastic/connections?address=t192.168.1.1:4403" for a in args)
+    assert "'meshtastic://meshtastic/connections?address=t192.168.1.1:4403'" in args
     assert args[-1] == "com.geeksville.mesh.fdroid.debug"  # explicit package targets the intent
+
+
+def test_deeplink_quotes_the_uri_for_the_device_shell(monkeypatch) -> None:
+    # adb shell joins its arguments and the device shell parses them again, so an unquoted `&`
+    # backgrounds `am start` and drops the rest of the URI.
+    calls = []
+    monkeypatch.setattr(avd, "adb", lambda *a, **k: calls.append(a) or _cp("Starting: Intent"))
+    avd.deeplink("nodes?a=1&b=2", package="p")
+    assert "'meshtastic://meshtastic/nodes?a=1&b=2'" in calls[0]
+
+
+def test_deeplink_raises_when_am_start_reports_an_error(monkeypatch) -> None:
+    monkeypatch.setattr(
+        avd, "adb", lambda *a, **k: _cp("Error: Activity not started, unable to resolve Intent")
+    )
+    with pytest.raises(avd.EmulatorError, match="unable to resolve"):
+        avd.deeplink("nodes", package="p")
 
 
 def test_connect_app_via_deeplink_builds_correct_uri(monkeypatch) -> None:
@@ -516,3 +541,193 @@ def test_read_logcat_rejects_an_invalid_regex(monkeypatch) -> None:
     monkeypatch.setattr(avd, "adb", lambda *a, **k: _cp("I/x ( 1): y\n"))
     with pytest.raises(ValueError, match="invalid grep regex"):
         avd.read_logcat(grep="(")
+
+
+# `android input` results below are the Android CLI 1.1.16919734's own stdout, captured on a
+# Pixel 4a; the first call after the CLI installs its on-device helper prints a line before it.
+_TAP_OK = """Installing layout instrumentation server...
+{
+  "results": [
+    {
+      "action": "tap",
+      "status": "success",
+      "target": {
+        "class": "android.view.View",
+        "content-desc": "Settings",
+        "bounds": "[728,2131][794,2197]",
+        "center": "[761,2164]"
+      }
+    }
+  ]
+}
+"""
+_TAP_AMBIGUOUS = """{ "results": [ { "action": "tap", "status": "multiple_matches",
+ "error": "Multiple elements match the selector", "matches": [
+ { "class": "android.view.View", "content-desc": "Search settings",
+   "bounds": "[44,356][1036,510]", "center": "[540,433]" },
+ { "class": "android.view.View", "content-desc": "Settings",
+   "bounds": "[728,2131][794,2197]", "center": "[761,2164]" } ] } ] }"""
+_SCROLLED_TO_END = """{ "results": [ { "action": "scroll", "status": "scrolled_to_end",
+ "error": "Could not find specified element", "container": {
+ "class": "android.widget.ScrollView", "interactions": [ "SCROLLABLE" ],
+ "bounds": "[0,0][1080,2054]", "center": "[540,1027]" } } ] }"""
+_SCROLL_OK = """{ "results": [ { "action": "scroll", "status": "success", "target": {
+ "class": "android.widget.TextView", "text": "About",
+ "bounds": "[179,1820][298,1883]", "center": "[238,1851]" } } ] }"""
+
+
+def _android_calls(monkeypatch, *outputs: str, returncode: int = 0) -> list[tuple[str, ...]]:
+    calls: list[tuple[str, ...]] = []
+    queue = list(outputs)
+
+    def fake(*args: str, **kwargs) -> subprocess.CompletedProcess:
+        calls.append(args)
+        return _cp(queue.pop(0), returncode=returncode)
+
+    monkeypatch.setattr(avd, "android", fake)
+    return calls
+
+
+def test_selector_input_targets_the_emulator_and_never_lets_the_cli_pick(monkeypatch) -> None:
+    # Without --device the CLI picks a device itself, which can be a phone another session drives.
+    devices = [("11151JEC202246", "device")]
+    monkeypatch.setattr(avd, "list_devices", lambda: devices)
+    calls = _android_calls(monkeypatch, _TAP_OK)
+    with pytest.raises(avd.EmulatorError, match="pass the adb serial"):
+        avd.tap_selector("desc=Settings")
+    assert calls == []
+    devices.append(("emulator-5554", "device"))
+    avd.tap_selector("desc=Settings")
+    assert calls[0][:3] == ("input", "--device=emulator-5554", "tap")
+
+
+def test_with_two_emulators_and_no_serial_nothing_is_driven(monkeypatch) -> None:
+    monkeypatch.setattr(
+        avd, "list_devices", lambda: [("emulator-5554", "device"), ("emulator-5556", "device")]
+    )
+    calls = _android_calls(monkeypatch, _TAP_OK)
+    with pytest.raises(avd.EmulatorError, match="2 emulators"):
+        avd.tap_selector("desc=Settings")
+    assert calls == []
+
+
+def test_running_emulators_names_each_by_its_avd(monkeypatch) -> None:
+    monkeypatch.setattr(
+        avd, "list_devices", lambda: [("emulator-5554", "device"), ("11151JEC202246", "device")]
+    )
+    asked = []
+    monkeypatch.setattr(
+        avd, "adb", lambda *a, serial=None, **k: asked.append(serial) or _cp("medium_phone\nOK\n")
+    )
+    assert avd.running_emulators() == {"emulator-5554": "medium_phone"}
+    assert asked == ["emulator-5554"]
+
+
+def test_tap_selector_reads_the_result_after_the_helper_install_line(monkeypatch) -> None:
+    _android_calls(monkeypatch, _TAP_OK)
+    target = avd.tap_selector("desc=Settings", serial="11151JEC202246")
+    assert target["content-desc"] == "Settings"
+    assert target["center"] == "[761,2164]"
+
+
+def test_an_ambiguous_selector_raises_with_the_matches(monkeypatch) -> None:
+    _android_calls(monkeypatch, _TAP_AMBIGUOUS, returncode=1)
+    with pytest.raises(avd.EmulatorError, match="more than one element") as err:
+        avd.tap_selector("desc=settings", serial="s1")
+    assert "'Search settings'" in str(err.value)
+    assert "match='first'" in str(err.value)
+
+
+def test_type_into_passes_the_text_verbatim_ahead_of_the_selector(monkeypatch) -> None:
+    # `--` ends the options, so text such as "-90" is typed instead of read as a flag.
+    ok = _TAP_OK.replace('"tap"', '"text"')
+    calls = _android_calls(monkeypatch, ok)
+    avd.type_into("-90", "class=android.widget.EditText", serial="s1", submit=True)
+    assert calls[0][-3:] == ("--", "-90", "class=android.widget.EditText")
+    assert "--submit" in calls[0][3:-3]
+
+
+def test_scroll_asks_again_when_the_cli_reports_the_end_too_early(monkeypatch) -> None:
+    # The CLI checks for `until` before its last scroll settles: seen on a Pixel 4a, where a
+    # second call found About without scrolling.
+    calls = _android_calls(monkeypatch, _SCROLLED_TO_END, _SCROLL_OK)
+    out = avd.scroll("scrollable=true", until="text=About", serial="s1")
+    assert out["found"]["text"] == "About"
+    assert len(calls) == 2
+
+
+def test_scroll_fails_when_the_target_never_appears(monkeypatch) -> None:
+    calls = _android_calls(monkeypatch, _SCROLLED_TO_END, _SCROLLED_TO_END, _SCROLLED_TO_END)
+    with pytest.raises(avd.EmulatorError, match="never appeared"):
+        avd.scroll("scrollable=true", until="text=Nope", serial="s1")
+    assert len(calls) == 3
+
+
+def test_a_plain_scroll_at_the_end_reports_it_instead_of_failing(monkeypatch) -> None:
+    calls = _android_calls(monkeypatch, _SCROLLED_TO_END)
+    assert avd.scroll("scrollable=true", serial="s1") == {"at_end": True}
+    assert len(calls) == 1
+
+
+def test_an_older_cli_without_json_output_is_named(monkeypatch) -> None:
+    _android_calls(monkeypatch, "Tapped element: [ ... ]")
+    with pytest.raises(avd.EmulatorError, match="android update"):
+        avd.tap_selector("text=Save", serial="s1")
+
+
+@pytest.mark.parametrize(
+    ("platform", "env", "headless"),
+    [
+        ("linux", {}, True),
+        ("linux", {"DISPLAY": ":0"}, False),
+        ("linux", {"WAYLAND_DISPLAY": "wayland-0"}, False),
+        ("darwin", {}, False),
+    ],
+)
+def test_start_goes_headless_only_on_a_linux_host_without_a_display(
+    monkeypatch, platform, env, headless
+) -> None:
+    # A windowed `android emulator start` fails on Linux with no display (Qt xcb plugin).
+    monkeypatch.setattr(avd.sys, "platform", platform)
+    for var in ("DISPLAY", "WAYLAND_DISPLAY"):
+        monkeypatch.delenv(var, raising=False)
+    for var, value in env.items():
+        monkeypatch.setenv(var, value)
+    calls = _android_calls(monkeypatch, "")
+    avd.start("medium_phone")
+    assert ("--headless" in calls[0]) is headless
+    assert calls[0][-1] == "medium_phone"
+
+
+def test_launch_sends_both_skips_and_the_connect_link_through_the_alias(monkeypatch) -> None:
+    # MainActivity ignores both extras; only AutomationLauncher (debug manifest) honors them, and
+    # without skip_connect_confirm a never-seen address stops on "Connect to this device?".
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(avd, "adb", lambda *a, **k: calls.append(a) or _cp("Starting: Intent"))
+    assert (
+        avd.launch_app(
+            "com.geeksville.mesh.fdroid.debug",
+            serial="s1",
+            skip_onboarding=True,
+            skip_connect_confirm=True,
+            address="t10.0.2.2:4403",
+        )
+        == avd.AUTOMATION_LAUNCHER
+    )
+    assert len(calls) == 1
+    cmd = calls[0]
+    assert cmd[:5] == (
+        "shell",
+        "am",
+        "start",
+        "-n",
+        "com.geeksville.mesh.fdroid.debug/org.meshtastic.app.AutomationLauncher",
+    )
+    assert cmd[5:8] == ("--ez", "skip_onboarding", "true")
+    assert cmd[8:11] == ("--ez", "skip_connect_confirm", "true")
+    assert cmd[11:] == (
+        "-a",
+        "android.intent.action.VIEW",
+        "-d",
+        "'meshtastic://meshtastic/connections?address=t10.0.2.2:4403'",
+    )

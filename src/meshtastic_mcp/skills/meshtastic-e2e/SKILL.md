@@ -12,7 +12,7 @@ test stimulates one plane and asserts on the *other*.
 | Plane | Stimulus | Oracle (observation) |
 |---|---|---|
 | **Device** (Meshtastic MCP) | `send`, `configure`, `push_fake_nodedb`, `send_input_event`, `uhubctl_cycle`, `send(request="traceroute")` | `wait_for`, `query` over the recorder's `packets` / `telemetry` / `logs` / `events` views, `inspect`, serial logs, `capture_screen`+OCR |
-| **App — Android** (android CLI + adb) | `adb shell input tap/text/swipe`, `android run` | `android layout --diff`, `android screen capture [--annotate]` |
+| **App — Android** (android CLI + adb) | `app`: `launch`, `open_url`, then `tap`/`type_text`/`scroll` by `selector` (`android input`) | `app_view`: `ui_dump` (`android layout`), `screenshot`, `poll_for_text`, `read_logcat` |
 | **App — Android, agent-driven** (Artemis MCP) | `mobile_run_task` runs a whole journey out of context | **none — never its own oracle**; the device plane decides (see `references/journeys.md`) |
 | **App — Apple** (xcrun simctl + idb) | `idb ui tap/text`, `simctl install/launch` | `idb ui describe-all`, `simctl io screenshot` |
 | **App — Desktop** (Compose Hot Reload MCP) | `click` / `type_text` / `scroll` (by `nodeId`) | `get_semantic_tree`, `get_logs`, `get_ui_error` |
@@ -35,8 +35,8 @@ test stimulates one plane and asserts on the *other*.
 - `references/triage.md` — dual-plane root-cause analysis of a FAIL (pairs with the `triage_e2e_failure` MCP prompt).
 
 **MCP entry point for the app plane:** `app_view(platform, action)` reads (screenshot, UI dump,
-`find_text`, `poll_for_text`, logcat) and `app(platform, action)` changes (tap, swipe, type,
-connect, send) on `android`, `ios` or `desktop`. Android and iOS actions call the per-platform
+`find_text`, `poll_for_text`, logcat) and `app(platform, action)` changes (boot, install,
+launch, open_url, tap, type, scroll, key, connect, send) on `android`, `ios` or `desktop`. Android and iOS actions call the per-platform
 `android_*` and `ios_*` tools, which stay available. `desktop` forwards to the debug desktop
 app's own loopback MCP server (start the app with `MESHTASTIC_MCP_PORT=<port>`, point
 `MESHTASTIC_MCP_DESKTOP_URL` at `http://127.0.0.1:<port>/mcp`); it has `connection_state`,
@@ -48,23 +48,27 @@ MCP server for desktop).
 
 ## Fast app bring-up — use this before any manual UI driving
 
-Never hand-walk onboarding and the manual-IP dialog on a debug build; the app has a
-scripted path (and hand-walking it is how sessions waste ten minutes of taps):
+Never hand-walk onboarding, permission dialogs or the manual-IP dialog on a debug build, and
+never tap a path to a screen the app has a deep link for:
 
-```bash
-adb shell am start -n <pkg>/org.meshtastic.app.MainActivity \
-  --ez skip_onboarding true \
-  -a android.intent.action.VIEW -d "https://meshtastic.org/connections?address=t10.0.2.2:4403"
+```text
+app(platform="android", action="install", apk="<path>.apk")  # every runtime permission granted
+app(platform="android", action="launch", address="t10.0.2.2:4403", fresh=True)
+app(platform="android", action="open_url", url="settings/lora")
 ```
 
-- `skip_onboarding` is MainActivity's debug-only `EXTRA_SKIP_ONBOARDING` — bypasses the
-  whole intro flow on a fresh install (release builds ignore it).
-- `/connections?address=t<host>:<port>` auto-connects (transport prefixes: `t` TCP, `x` BLE
-  MAC, `s` serial). `address=n` disconnects. Full path list:
-  `docs/en/developer/navigation-and-deep-links.md` in the app repo.
-- Builds after 2.8.1 pop a trust dialog ("Connect to this device?") on link-initiated
-  connects — one exact-match tap on **Connect**. `avd.connect_app_to_tcp()` does all of
-  this (bypass, deep link, dialog, fallback taps) — prefer it over raw adb.
+- `launch` starts the debug-only `AutomationLauncher` alias with `skip_onboarding` and
+  `skip_connect_confirm`, so the connect needs no trust dialog; `MainActivity` ignores both
+  extras. `skip_onboarding` persists until `pm clear`; `skip_connect_confirm` covers that
+  launch only.
+- Addresses: `t<host>:<port>` TCP, `w<host>:<port>` WebSocket, `x<mac>` BLE, `s<path>`
+  serial, `m` Demo Mode, `mshowcase` a larger simulated mesh, `r` replay, `n` disconnect.
+- `open_url` takes any path in `docs/en/developer/navigation-and-deep-links.md` in the app
+  repo; `fresh=True` drops scroll, dialogs and back stack left from an earlier visit.
+- Tap, type and scroll by `selector` (`text=Save`, `desc=Settings`): the element is found
+  when the action runs, and a selector matching nothing or several elements does nothing and
+  says so. Coordinates and annotated-screenshot labels stay for screens `layout` can't read.
+- `logcat -s MapDrawn` printing "tiles drawn" means the map has rendered.
 - Driving Settings/UI with a sim attached? Start it with
   `sim_profile={"traceroute_pairs_per_hour": 0}` — the default sim injects traceroute
   responses that pop a modal over whatever you are testing (`sim(action="stop")` also works once
@@ -175,8 +179,7 @@ for t in $(seq 1 30); do
   sleep 1
 done
 ```
-Open the messages screen in the app first (`adb shell input` to navigate, or `android run`
-to the messages activity). Use `layout --diff` to keep only the changed bubble in context.
+Open the messages screen in the app first (`app(action='open_url', url='messages')`).
 
 ## Loop 2 — outbound message (app → device)
 

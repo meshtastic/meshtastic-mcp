@@ -31,6 +31,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
@@ -83,15 +84,23 @@ AUTOMATION_LAUNCHER = "org.meshtastic.app.AutomationLauncher"
 # skip the permission dialogs. Requires an app built at or after that PR.
 EXTRA_SKIP_ONBOARDING = "skip_onboarding"
 
-# Runtime permissions the app requests during onboarding. Pre-granting them with
-# `pm grant` (native Android, no app code) pre-accepts the permission dialogs so a
-# fresh-install automation run lands straight on the main screen. POST_NOTIFICATIONS
-# is API 33+ (a no-op / error on older devices — grant is best-effort).
+# Debug-build extra that applies a `/connections?address=` deep link without the
+# "Connect to this device?" dialog (Meshtastic-Android#7375). Honored only through
+# AUTOMATION_LAUNCHER.
+EXTRA_SKIP_CONNECT_CONFIRM = "skip_connect_confirm"
+
+# Every runtime permission the app's manifest declares. Pre-granting them with `pm grant`
+# pre-accepts the permission dialogs so a fresh-install automation run lands straight on the
+# main screen. POST_NOTIFICATIONS is API 33+ and ACCESS_LOCAL_NETWORK (TCP, mDNS and the TAK
+# server) API 37+; on older devices their grant fails, and grants are best-effort.
 ONBOARDING_PERMISSIONS = (
     "android.permission.BLUETOOTH_SCAN",
     "android.permission.BLUETOOTH_CONNECT",
     "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION",
     "android.permission.POST_NOTIFICATIONS",
+    "android.permission.CAMERA",
+    "android.permission.ACCESS_LOCAL_NETWORK",
 )
 
 
@@ -269,6 +278,16 @@ def find_device_serial(*, physical_only: bool = False, emulator_only: bool = Fal
     return None
 
 
+def running_emulators() -> dict[str, str]:
+    """Return {serial: AVD name} for every ready emulator."""
+    found = {}
+    for serial, state in list_devices():
+        if state == "device" and is_emulator(serial):
+            out = adb("emu", "avd", "name", serial=serial, check=False).stdout or ""
+            found[serial] = out.strip().splitlines()[0].strip() if out.strip() else ""
+    return found
+
+
 # ponytail: kept for callers that already use this name
 def first_emulator_serial() -> str | None:
     """Return the serial of the first ready AVD. Use find_device_serial() for new code."""
@@ -288,11 +307,22 @@ def create_avd(profile: str = "medium_phone") -> None:
     android("emulator", "create", profile)
 
 
-def start(avd: str, *, cold: bool = False, timeout: float = 300) -> None:
-    """Launch an AVD. `android emulator start` blocks until the device is ready."""
+def start(
+    avd: str, *, cold: bool = False, headless: bool | None = None, timeout: float = 300
+) -> None:
+    """Launch an AVD. `android emulator start` blocks until the device is ready.
+
+    `headless` defaults to on for a Linux host with no display, where a windowed start fails.
+    """
     args = ["emulator", "start"]
     if cold:
         args.append("--cold")
+    if headless is None:
+        headless = sys.platform.startswith("linux") and not (
+            os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+        )
+    if headless:
+        args.append("--headless")
     args.append(avd)
     android(*args, timeout=timeout)
 
@@ -406,8 +436,10 @@ def launch_app(
     serial: str | None = None,
     skip_onboarding: bool = False,
     activity: str = MAIN_ACTIVITY,
-) -> None:
-    """Launch the app's main activity via `am start -n <pkg>/<activity>`.
+    skip_connect_confirm: bool = False,
+    address: str | None = None,
+) -> str:
+    """Launch the app's main activity via `am start -n <pkg>/<activity>`; return the activity.
 
     `skip_onboarding=True` adds the debug-only `--ez skip_onboarding true` extra
     (Meshtastic-Android#6044), which calls onAppIntroCompleted() so a fresh
@@ -417,31 +449,55 @@ def launch_app(
     intro, and the UI-tap 'Skip' fallback in connect_app_to_tcp still handles
     it). Pre-grant the permission dialogs with grant_runtime_permissions() for a
     fully hands-free fresh-install bring-up.
+
+    `skip_connect_confirm=True` adds the debug-only extra that applies a connect deep link
+    with no "Connect to this device?" dialog, and `address` (`t<host>:<port>`, `x<mac>`,
+    `s<path>`, or `n` to disconnect) sends that `/connections?address=` link in the same
+    launch. Both extras are honored only through the `AutomationLauncher` alias, which only
+    the shell may start. An app with no alias is launched at `activity` with the same extras,
+    which current apps ignore there: the returned activity says which one ran.
     """
     pkg = package or resolve_package(serial=serial)
     if not pkg:
         raise EmulatorError("no Meshtastic app installed to launch (see resolve_package)")
-    if skip_onboarding and activity == MAIN_ACTIVITY:
-        # Apps that gate the extra on the alias ignore it on MainActivity; older apps
-        # have no alias, and `am start` then fails, so fall back to MainActivity.
-        alias = adb(
-            "shell",
-            "am",
-            "start",
-            "-n",
-            f"{pkg}/{AUTOMATION_LAUNCHER}",
-            "--ez",
-            EXTRA_SKIP_ONBOARDING,
-            "true",
-            serial=serial,
-            check=False,
-        )
-        if alias.returncode == 0 and "Error" not in (alias.stdout or "") + (alias.stderr or ""):
-            return
-    args = ["shell", "am", "start", "-n", f"{pkg}/{activity}"]
+    extras: list[str] = []
     if skip_onboarding:
-        args += ["--ez", EXTRA_SKIP_ONBOARDING, "true"]
-    adb(*args, serial=serial, check=False)
+        extras += ["--ez", EXTRA_SKIP_ONBOARDING, "true"]
+    if skip_connect_confirm:
+        extras += ["--ez", EXTRA_SKIP_CONNECT_CONFIRM, "true"]
+    if address:
+        extras += [
+            "-a",
+            "android.intent.action.VIEW",
+            "-d",
+            shlex.quote(f"{DEEPLINK_SCHEME}/connections?address={address}"),
+        ]
+    # Apps that gate the extras on the alias ignore them on MainActivity; older apps
+    # have no alias, and `am start` then fails, so fall back to MainActivity.
+    if (
+        extras
+        and activity == MAIN_ACTIVITY
+        and _am_start_error(["-n", f"{pkg}/{AUTOMATION_LAUNCHER}", *extras], serial) is None
+    ):
+        return AUTOMATION_LAUNCHER
+    error = _am_start_error(["-n", f"{pkg}/{activity}", *extras], serial)
+    if error:
+        raise EmulatorError(f"`am start` could not launch {pkg}/{activity}: {error}")
+    return activity
+
+
+def _am_start_error(args: Sequence[str], serial: str | None) -> str | None:
+    """Run `am start <args>`; return its error text, or None when it started the activity.
+
+    `am start` exits 0 when it fails, so the output decides. The device shell re-parses the
+    arguments: quote any that hold shell metacharacters (a URI with `&`).
+    """
+    proc = adb("shell", "am", "start", *args, serial=serial, check=False)
+    out = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+    errors = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("Error")]
+    if proc.returncode != 0 or errors:
+        return "; ".join(errors) or out.strip() or f"exit {proc.returncode}"
+    return None
 
 
 def prepare_fresh_install(
@@ -490,27 +546,25 @@ def deeplink(
     """
     pkg = package or resolve_package(serial=serial)
     uri = f"{DEEPLINK_SCHEME}/{path.lstrip('/')}"
-    # `--ez skip_onboarding true` is MainActivity's EXTRA_SKIP_ONBOARDING, honored
-    # only by debug builds (BuildConfig.DEBUG-gated) and only while onboarding is
-    # pending — release builds and completed onboarding ignore it, so it is safe
-    # to send unconditionally and saves the Skip x3 dance on fresh installs.
+    # `skip_onboarding` skips the intro on debug builds that predate the
+    # AutomationLauncher alias; current apps ignore it on MainActivity, and every
+    # build ignores it once onboarding is done, so it is safe to send unconditionally.
     args = [
-        "shell",
-        "am",
-        "start",
         "-a",
         "android.intent.action.VIEW",
         "--ez",
         "skip_onboarding",
         "true",
         "-d",
-        uri,
+        shlex.quote(uri),
     ]
     if clear_task:
-        args[3:3] = ["--activity-clear-task"]
+        args[0:0] = ["--activity-clear-task"]
     if pkg:
         args.append(pkg)
-    adb(*args, serial=serial, check=False)
+    error = _am_start_error(args, serial)
+    if error:
+        raise EmulatorError(f"deep link {uri} was not delivered: {error}")
 
 
 def connect_app_via_deeplink(
@@ -709,14 +763,14 @@ def ui_dump(serial: str | None = None, diff: bool = False) -> list[dict[str, Any
 
     With the ``[android-fast]`` extra a resident uiautomator2 server answers in
     tens of ms (vs seconds for a one-shot dump) and works on animating screens;
-    any failure falls back to the plain paths below. ``diff=True`` bypasses the
-    fast path (only ``android layout`` supports it).
+    any failure falls back to the plain paths below. ``diff`` is accepted and
+    ignored: the CLI made ``--diff`` a no-op.
 
     Emulator: uses ``android layout``, flattened across windows (a dialog's
-    elements come first). ``diff`` is ignored: the CLI made ``--diff`` a no-op.
+    elements come first).
     Physical device: uses ``adb exec-out uiautomator dump``.
     """
-    if not diff and u2.available():
+    if u2.available():
         try:
             return u2.dump(serial)
         except Exception:
@@ -947,6 +1001,168 @@ def type_text(text: str, serial: str | None = None) -> None:
 
 def swipe(x1: int, y1: int, x2: int, y2: int, ms: int = 400, serial: str | None = None) -> None:
     adb("shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(ms), serial=serial)
+
+
+# ---------------------------------------------------------------------------
+# Selector input (`android input`): the element is found when the action runs, so a layout that
+# moved since the last dump cannot redirect it, and a missing or ambiguous match acts on nothing.
+
+# How long each `android input` call waits for its element to appear. The first call after the
+# CLI installs its on-device helper can miss an element that is on screen without it.
+_INPUT_WAIT_MS = 3000
+# Under the MCP's 60 s call limit; the slowest call measured, a scroll to the end, took ~21 s.
+_INPUT_TIMEOUT_S = 50.0
+_SCROLL_END_RETRIES = 2
+
+
+def target_device(serial: str | None) -> str:
+    """`serial`, or the attached emulator; never a device the tool picks for itself.
+
+    With several devices attached, an unqualified `android` or `adb` call either fails or
+    acts on a phone another session is using.
+    """
+    if serial:
+        return serial
+    found = [s for s, state in list_devices() if state == "device" and is_emulator(s)]
+    if not found:
+        raise EmulatorError("no emulator is attached; pass the adb serial of the device to drive")
+    if len(found) > 1:
+        raise EmulatorError(
+            f"{len(found)} emulators are attached ({', '.join(found)}); pass the serial to drive"
+        )
+    return found[0]
+
+
+def _describe(el: dict[str, Any]) -> str:
+    keys = ("text", "content-desc", "resource-id", "class")
+    parts = [f"{k}={el[k]!r}" for k in keys if el.get(k)]
+    return "{" + ", ".join(parts) + "}"
+
+
+def _input_failure(selector: str, result: dict[str, Any]) -> EmulatorError:
+    status = result.get("status")
+    if status == "multiple_matches":
+        found = "; ".join(_describe(m) for m in result.get("matches", [])[:8])
+        return EmulatorError(
+            f"`{selector}` matches more than one element, so nothing was done: {found}. "
+            "Add keys to the selector (`text=...,clickable=true`) or pass match='first'."
+        )
+    if status == "no_matches":
+        return EmulatorError(
+            f"no element matches `{selector}`, so nothing was done. Text matches a whole label "
+            "or one word of it, ignoring case; read the screen (ui_dump) and retry."
+        )
+    if status == "node_removed":
+        return EmulatorError(
+            f"the element `{selector}` was replaced while acting on it (a search bar that "
+            "expands does this); read the screen again and target the new element."
+        )
+    return EmulatorError(f"`android input` on `{selector}`: {status}: {result.get('error')}")
+
+
+def _input(subcommand: str, args: Sequence[str], *, serial: str | None) -> dict[str, Any]:
+    """Run one `android input` action and return its result, whatever its status."""
+    device = target_device(serial)
+    proc = android(
+        "input", f"--device={device}", subcommand, *args, timeout=_INPUT_TIMEOUT_S, check=False
+    )
+    out = proc.stdout
+    start = out.find("{")
+    try:
+        results = json.loads(out[start:])["results"] if start >= 0 else None
+    except (ValueError, KeyError, TypeError):
+        results = None
+    if not results:
+        raise EmulatorError(
+            f"`android input {subcommand}` gave no JSON result (exit {proc.returncode}); "
+            "`android update` to 1.1.16919734 or later.\n"
+            f"  stdout: {out.strip()[:400]}\n  stderr: {proc.stderr.strip()[:400]}"
+        )
+    return results[0]  # type: ignore[no-any-return]
+
+
+def _selector_args(selector: str, match_first: bool) -> list[str]:
+    args = [f"--wait={_INPUT_WAIT_MS}"]
+    if match_first:
+        args.append("--match=first")
+    return [*args, selector]
+
+
+def tap_selector(
+    selector: str, serial: str | None = None, *, match_first: bool = False
+) -> dict[str, Any]:
+    """Tap the element `selector` names (`text=Save`, `desc=Settings,clickable=true`).
+
+    Returns the element tapped. Raises when none or several match (unless `match_first`).
+    """
+    result = _input("tap", _selector_args(selector, match_first), serial=serial)
+    if result.get("status") != "success":
+        raise _input_failure(selector, result)
+    return result.get("target", {})  # type: ignore[no-any-return]
+
+
+def type_into(
+    text: str,
+    selector: str,
+    serial: str | None = None,
+    *,
+    match_first: bool = False,
+    submit: bool = False,
+) -> dict[str, Any]:
+    """Replace the contents of the field `selector` names with `text`, typed as-is.
+
+    Spaces, quotes, Unicode and a leading `-` survive.
+    """
+    args = _selector_args(selector, match_first)
+    if submit:
+        args.insert(0, "--submit")
+    result = _input("text", [*args[:-1], "--", text, args[-1]], serial=serial)
+    if result.get("status") != "success":
+        raise _input_failure(selector, result)
+    return result.get("target", {})  # type: ignore[no-any-return]
+
+
+def scroll(
+    container: str,
+    *,
+    until: str | None = None,
+    direction: str = "down",
+    serial: str | None = None,
+    match_first: bool = False,
+) -> dict[str, Any]:
+    """Scroll the container `container` names once, or until the element `until` names shows.
+
+    Returns `{found}` with the element when `until` is given, else `{at_end}`, true when the
+    container was already at its end. Raises when `until` is still not on screen with the
+    container scrolled to its end.
+    """
+    args = [f"--dir={direction}", *_selector_args(container, match_first)]
+    if until:
+        args.insert(0, f"--until={until}")
+    result = _input("scroll", args, serial=serial)
+    # The CLI checks for `until` before its last scroll settles: on a Pixel 4a the first call
+    # reported the end in 6 of 6 tries with the target on screen, and the next call found it in
+    # 5 of 6. A call at the end returns in seconds, without scrolling.
+    for _ in range(_SCROLL_END_RETRIES):
+        if result.get("status") != "scrolled_to_end" or not until:
+            break
+        result = _input("scroll", args, serial=serial)
+    if result.get("status") == "scrolled_to_end":
+        if until:
+            raise EmulatorError(
+                f"scrolled `{container}` {direction} to its end and `{until}` never appeared"
+            )
+        return {"at_end": True}
+    if result.get("status") != "success":
+        raise _input_failure(container, result)
+    return {"found": result.get("target")} if until else {"at_end": False}
+
+
+def press_key(key: str, serial: str | None = None) -> None:
+    """Press a key by name (`back`, `home`, `enter`, `recents`) or Android keycode."""
+    result = _input("key", [key], serial=serial)
+    if result.get("status") != "success":
+        raise EmulatorError(f"`android input key {key}`: {result.get('error') or result}")
 
 
 def poll_for_text(

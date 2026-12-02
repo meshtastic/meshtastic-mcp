@@ -8,8 +8,10 @@ An e2e test drives an app against a radio and checks both ends. The radio can be
 
 ```text
 sim(action="start", source="meshcon", port=4403)   # a synthetic mesh
-app_view(platform="android", action="screenshot", annotate=True)  # numbered controls
-app(platform="android", action="tap", label=12)     # connect the app to 10.0.2.2:4403
+app(platform="android", action="boot")              # an emulator, through the Android CLI
+app(platform="android", action="launch", address="t10.0.2.2:4403")  # connected, no dialogs
+app(platform="android", action="open_url", url="nodes")  # reach a screen by deep link
+app(platform="android", action="tap", selector="text=Base Camp")  # tap by element, not pixels
 inject(session_id=<id>, kind="waypoint", lat=37.77, lon=-122.42, geofence_radius=200)
 app_view(platform="android", action="poll_for_text", token="Geofence")  # wait for the app
 sim_status(session_id=<id>)                         # check what the app sent back

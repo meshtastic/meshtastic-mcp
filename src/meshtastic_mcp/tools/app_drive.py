@@ -11,6 +11,7 @@ keeps a true read-only or destructive hint.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 from collections.abc import Callable
@@ -71,11 +72,21 @@ _VIEW: dict[tuple[str, str], _Action] = {
 }
 
 _CHANGE: dict[tuple[str, str], _Action] = {
-    ("android", "tap"): _Action("android_tap", ("serial", "x", "y", "label")),
+    ("android", "tap"): _Action("android_tap", ("serial", "x", "y", "label", "selector", "match")),
     ("android", "swipe"): _Action(
         "android_swipe", ("x1", "y1", "x2", "y2", "serial", "ms"), ("x1", "y1", "x2", "y2")
     ),
-    ("android", "type_text"): _Action("android_type_text", ("text", "serial"), ("text",)),
+    ("android", "type_text"): _Action(
+        "android_type_text", ("text", "serial", "selector", "match", "submit"), ("text",)
+    ),
+    ("android", "scroll"): _Action(
+        "android_scroll", ("selector", "until", "direction", "match", "serial")
+    ),
+    ("android", "key"): _Action("android_key", ("key", "serial"), ("key",)),
+    ("android", "boot"): _Action("android_boot", ("name_contains", "cold")),
+    ("android", "install"): _Action("android_install", ("apk", "serial"), ("apk",)),
+    ("android", "launch"): _Action("android_launch", ("serial", "address", "fresh", "grant")),
+    ("android", "open_url"): _Action("android_open_url", ("url", "serial", "fresh"), ("url",)),
     ("android", "clear_logcat"): _Action("android_clear_logcat", ("serial",)),
     ("ios", "boot"): _Action("ios_boot", ("name_contains", "udid")),
     ("ios", "open_url"): _Action("ios_open_url", ("url", "port", "udid")),
@@ -197,7 +208,10 @@ async def _dispatch(
     else:
         _check_capability(platform)
         fn = _backing(platform, spec.backing)
-        result = await _off_loop(lambda: fn(**passed))
+        if inspect.iscoroutinefunction(fn):
+            result = await fn(**passed)
+        else:
+            result = await _off_loop(lambda: fn(**passed))
     return {"platform": platform, "action": action, "result": result}
 
 
@@ -249,7 +263,7 @@ async def app_view(
         serial: Android adb serial; omit to target the emulator.
         udid: iOS Simulator udid; omit for the booted one.
         annotate: Android `screenshot`: box and number the elements.
-        diff: Android `ui_dump`: only what changed since the last dump (emulator only).
+        diff: Android `ui_dump`: ignored; the Android CLI made `layout --diff` a no-op.
         token: Android `find_text` and `poll_for_text`: text to look for.
         timeout: Android `poll_for_text`: seconds to keep polling.
         interval: Android `poll_for_text`: seconds between checks.
@@ -293,6 +307,10 @@ async def app(
         "tap",
         "swipe",
         "type_text",
+        "scroll",
+        "key",
+        "install",
+        "launch",
         "clear_logcat",
         "boot",
         "open_url",
@@ -304,6 +322,16 @@ async def app(
     x: int | None = None,
     y: int | None = None,
     label: int | None = None,
+    selector: str | None = None,
+    match: Literal["single", "first"] | None = None,
+    until: str | None = None,
+    direction: Literal["up", "down", "left", "right"] | None = None,
+    key: str | None = None,
+    submit: bool | None = None,
+    apk: str | None = None,
+    fresh: bool | None = None,
+    grant: bool | None = None,
+    cold: bool | None = None,
     x1: int | None = None,
     y1: int | None = None,
     x2: int | None = None,
@@ -322,9 +350,15 @@ async def app(
 
     Each action calls the tool of that name for the platform and takes its parameters, which
     keep that tool's defaults when omitted. A parameter the action does not take is refused
-    with the ones it does; `app_view` holds the reads. Android: `tap` (`serial`, and `label`
-    or `x` and `y`), `swipe` (`x1`, `y1`, `x2`, `y2`, `serial`, `ms`), `type_text` (`text`,
-    `serial`), `clear_logcat` (`serial`). iOS: `boot` (`name_contains`, `udid`), `open_url`
+    with the ones it does; `app_view` holds the reads. Android: `tap` (`serial`, and
+    `selector` with `match`, `label`, or `x` and `y`), `swipe` (`x1`, `y1`, `x2`, `y2`,
+    `serial`, `ms`), `type_text` (`text`, `serial`, `selector`, `match`, `submit`), `scroll`
+    (`selector`, `until`, `direction`, `match`, `serial`), `key` (`key`, `serial`),
+    `clear_logcat` (`serial`), `boot` (`name_contains`, `cold`), `install` (`apk`, `serial`),
+    `launch` (`serial`, `address`, `fresh`, `grant`), `open_url` (`url`, `serial`, `fresh`).
+    On Android, reach a screen with `open_url` rather than taps, and prefer a `selector` to
+    coordinates: the element is found when the action runs, and one that matches nothing or
+    several elements does nothing and says so. iOS: `boot` (`name_contains`, `udid`), `open_url`
     (`url` or `port`, `udid`), `tap` (`x`, `y`, `udid`), `type_text` (`text`, `udid`).
     Desktop, through the debug desktop app's own MCP server at `MESHTASTIC_MCP_DESKTOP_URL`:
     `connect` (`address`, `wait_seconds`) and `send_text` (`text`, `to`, `channel`,
@@ -340,6 +374,17 @@ async def app(
         x: Screen x for `tap`: pixels on Android, points on iOS.
         y: Screen y for `tap`: pixels on Android, points on iOS.
         label: Android `tap`: a number from an annotated screenshot; wins over `x` and `y`.
+        selector: Android `tap`, `type_text` and `scroll`: `key=value` pairs joined by commas,
+            such as `text=Save` or `desc=Settings,clickable=true` (keys: text, desc, id,
+            class, clickable, scrollable, focusable, checked, selected). Text matches a whole
+            label or one word of it, ignoring case. For `scroll`, the container; it defaults
+            to `scrollable=true`.
+        match: Android, with `selector`: "first" acts on the first of several matches
+            instead of failing.
+        until: Android `scroll`: the element to scroll to, in `selector` syntax.
+        direction: Android `scroll`: "up", "down", "left" or "right".
+        key: Android `key`: `back`, `home`, `recents`, `enter`, or an Android keycode.
+        submit: Android `type_text` with `selector`: press Enter after typing.
         x1: Android `swipe` start x.
         y1: Android `swipe` start y.
         x2: Android `swipe` end x.
@@ -348,8 +393,17 @@ async def app(
         text: The string for `type_text`, or the message for desktop `send_text`.
         url: iOS `open_url`: the URL to open; pass this or `port`.
         port: iOS `open_url`: host TCP port of a node such as a `sim` session.
-        name_contains: iOS `boot`: boot the first available simulator whose name has this.
+        name_contains: `boot`: the first available simulator (iOS) or AVD (Android) whose name
+            has this; Android defaults to "phone".
         address: Desktop `connect`: a BLE MAC, or an app address (`x<mac>`, `t<host>`, `s<port>`).
+            Android `launch`: connect to this app address with no trust dialog (from an
+            emulator the host is `10.0.2.2`), or `n` to disconnect.
+        apk: Android `install`: path to the APK; every runtime permission it declares is
+            granted.
+        fresh: Android `launch` and `open_url`: start the screen with no state left from an
+            earlier visit.
+        grant: Android `launch`: `pm grant` the permissions onboarding asks for (default on).
+        cold: Android `boot`: boot without the AVD's snapshot.
         wait_seconds: Desktop `connect` and `send_text`: how long to wait for the result.
         to: Desktop `send_text`: a node id like `!1a2b3c4d`; omit to broadcast.
         channel: Desktop `send_text`: channel index for a broadcast.
@@ -360,6 +414,16 @@ async def app(
         "x": x,
         "y": y,
         "label": label,
+        "selector": selector,
+        "match": match,
+        "until": until,
+        "direction": direction,
+        "key": key,
+        "submit": submit,
+        "apk": apk,
+        "fresh": fresh,
+        "grant": grant,
+        "cold": cold,
         "x1": x1,
         "y1": y1,
         "x2": x2,
