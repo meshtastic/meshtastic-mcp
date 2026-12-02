@@ -47,6 +47,7 @@ _VIEW_CASES = [
     ("android", "screenshot", {}, android, "android_screenshot"),
     ("android", "ui_dump", {"diff": False}, android, "android_ui_dump"),
     ("android", "find_text", {"token": "Hi", "serial": "s1"}, android, "android_find_text"),
+    ("android", "screen", {"serial": "s1"}, android, "android_screen"),
     (
         "android",
         "poll_for_text",
@@ -77,6 +78,37 @@ _CHANGE_CASES = [
         "android_swipe",
     ),
     ("android", "type_text", {"text": "hello world"}, android, "android_type_text"),
+    (
+        "android",
+        "tap",
+        {"selector": "desc=Settings", "match": "first", "serial": "s1"},
+        android,
+        "android_tap",
+    ),
+    (
+        "android",
+        "type_text",
+        {"text": "hi", "selector": "class=android.widget.EditText", "submit": True},
+        android,
+        "android_type_text",
+    ),
+    (
+        "android",
+        "scroll",
+        {"until": "text=About", "direction": "down"},
+        android,
+        "android_scroll",
+    ),
+    ("android", "key", {"key": "back", "serial": "s1"}, android, "android_key"),
+    ("android", "install", {"apk": "/tmp/a.apk", "serial": "s1"}, android, "android_install"),
+    (
+        "android",
+        "launch",
+        {"address": "mshowcase", "fresh": True, "grant": False},
+        android,
+        "android_launch",
+    ),
+    ("android", "open_url", {"url": "settings/about", "fresh": True}, android, "android_open_url"),
     ("android", "clear_logcat", {"serial": "s1"}, android, "android_clear_logcat"),
     ("ios", "boot", {"name_contains": "iPad"}, apple, "ios_boot"),
     ("ios", "open_url", {"port": 4403, "udid": "U"}, apple, "ios_open_url"),
@@ -262,3 +294,13 @@ def test_the_two_tools_keep_true_hints() -> None:
     assert view.read_only_hint and view.open_world_hint
     assert not change.read_only_hint and change.destructive_hint and change.open_world_hint
     assert len(tools["app"].description) < 4096 and len(tools["app_view"].description) < 4096
+
+
+def test_an_async_backing_tool_is_awaited(monkeypatch) -> None:
+    # `boot` runs as a job, so its backing tool is a coroutine function.
+    async def boot(**kwargs: Any) -> dict[str, Any]:
+        return {"serial": "emulator-5554", **kwargs}
+
+    monkeypatch.setattr(android, "android_boot", boot)
+    out = _run(app_drive.app("android", "boot", name_contains="phone"))
+    assert out["result"] == {"serial": "emulator-5554", "name_contains": "phone"}
