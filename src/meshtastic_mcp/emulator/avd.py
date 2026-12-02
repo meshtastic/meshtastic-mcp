@@ -787,9 +787,7 @@ def ui_dump(serial: str | None = None, diff: bool = False) -> list[dict[str, Any
             # The dump is killed while the Android CLI's input helper holds UI Automation, as it
             # does after a selector action; `android layout` reads through that helper.
             pass
-    args = ["layout"]
-    if serial:
-        args += ["--device", serial]
+    args = ["layout", "--device", target_device(serial)]
     try:
         out = android(*args, timeout=20.0).stdout.strip()
     except EmulatorError:

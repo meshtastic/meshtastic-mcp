@@ -239,10 +239,15 @@ def test_android_open_url_refuses_a_link_to_another_app(server, monkeypatch) -> 
         tools_android.android_open_url("https://example.com/x", serial="s1")
 
 
+# Serials `wait_for_boot` was asked about by the last `_fake_boot` run.
+waited: list[str] = []
+
+
 def _fake_boot(monkeypatch, avds: list[str], running: dict[str, str] | None = None) -> list[str]:
     from meshtastic_mcp.emulator import avd
 
     started: list[str] = []
+    waited.clear()
     emulators = dict(running or {})
     monkeypatch.setattr(avd, "running_emulators", lambda: dict(emulators))
     monkeypatch.setattr(avd, "list_avds", lambda: avds)
@@ -253,7 +258,7 @@ def _fake_boot(monkeypatch, avds: list[str], running: dict[str, str] | None = No
         emulators[f"emulator-{5554 + 2 * len(emulators)}"] = name
 
     monkeypatch.setattr(avd, "start", start)
-    monkeypatch.setattr(avd, "wait_for_boot", lambda serial: serial)
+    monkeypatch.setattr(avd, "wait_for_boot", lambda serial: waited.append(serial) or serial)
     return started
 
 
@@ -276,6 +281,8 @@ def test_android_boot_reuses_a_running_emulator(server, monkeypatch) -> None:
     out = asyncio.run(tools_android.android_boot())
     assert started == []
     assert out["serial"] == "emulator-5556" and out["already_running"] is True
+    # adb lists an emulator as `device` before sys.boot_completed is set.
+    assert waited == ["emulator-5556"]
 
 
 def test_android_boot_boots_a_phone_beside_a_running_tv_and_returns_the_phone(

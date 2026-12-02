@@ -17,6 +17,12 @@ def _cp(stdout: str, returncode: int = 0) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr="")
 
 
+@pytest.fixture
+def one_emulator(monkeypatch) -> None:
+    """A screen read with no serial reads the one attached emulator."""
+    monkeypatch.setattr(avd, "list_devices", lambda: [("emulator-5554", "device")])
+
+
 def test_tcp_dut_address_uses_host_alias() -> None:
     assert avd.tcp_dut_address(4403) == "10.0.2.2:4403"
     assert avd.tcp_dut_address(4404) == "10.0.2.2:4404"
@@ -49,6 +55,7 @@ def test_every_android_cli_call_opts_out_of_its_metrics(monkeypatch) -> None:
     assert runs == [["android", "--no-metrics", "layout", "--device=s1"]]
 
 
+@pytest.mark.usefixtures("one_emulator")
 def test_ui_dump_parses_json(monkeypatch) -> None:
     monkeypatch.setattr(
         avd,
@@ -62,6 +69,7 @@ def test_ui_dump_parses_json(monkeypatch) -> None:
 _DIALOG_DUMP = (Path(__file__).parent / "data" / "android_layout_connect_dialog.json").read_text()
 
 
+@pytest.mark.usefixtures("one_emulator")
 def test_ui_dump_flattens_windows_with_the_dialog_reachable(monkeypatch) -> None:
     """`android layout` nests elements under windows; a dialog's buttons sit in children."""
     monkeypatch.setattr(avd, "android", lambda *a, **k: _cp(_DIALOG_DUMP))
@@ -77,6 +85,7 @@ def test_ui_dump_flattens_windows_with_the_dialog_reachable(monkeypatch) -> None
     assert clock["content_desc"]
 
 
+@pytest.mark.usefixtures("one_emulator")
 def test_ui_dump_lists_the_top_window_first(monkeypatch) -> None:
     dump = (
         '[{"type": "APPLICATION", "layer": 0, "content": [{"text": "OK", "center": "[1,1]"}]},'
@@ -97,6 +106,18 @@ def test_a_phone_is_read_through_the_cli_while_its_helper_blocks_uiautomator(mon
     assert layout_calls[0] == ("layout", "--device", "11151JEC202246")
 
 
+def test_a_read_with_no_serial_reads_the_emulator_and_never_a_phone_beside_it(monkeypatch) -> None:
+    # Without --device the CLI picks a device itself, which can be a phone another session drives.
+    monkeypatch.setattr(avd.u2, "available", lambda: False)
+    monkeypatch.setattr(
+        avd, "list_devices", lambda: [("11151JEC202246", "device"), ("emulator-5554", "device")]
+    )
+    calls = _android_calls(monkeypatch, _DIALOG_DUMP)
+    avd.ui_dump()
+    assert calls[0] == ("layout", "--device", "emulator-5554")
+
+
+@pytest.mark.usefixtures("one_emulator")
 def test_ui_dump_retries_without_the_idle_wait(monkeypatch) -> None:
     calls: list[tuple[str, ...]] = []
 
@@ -138,6 +159,7 @@ def test_current_screens_refuses_a_read_with_no_app_window(monkeypatch) -> None:
         avd.current_screens(serial="s1")
 
 
+@pytest.mark.usefixtures("one_emulator")
 def test_an_empty_layout_read_is_read_again(monkeypatch) -> None:
     outputs = ["", _DIALOG_DUMP]
     monkeypatch.setattr(avd, "android", lambda *a, **k: _cp(outputs.pop(0)))
@@ -145,6 +167,7 @@ def test_an_empty_layout_read_is_read_again(monkeypatch) -> None:
     assert outputs == []
 
 
+@pytest.mark.usefixtures("one_emulator")
 def test_tap_text_taps_a_dialog_button(monkeypatch) -> None:
     monkeypatch.setattr(avd, "android", lambda *a, **k: _cp(_DIALOG_DUMP))
     taps: list[tuple[int, int]] = []
@@ -154,6 +177,7 @@ def test_tap_text_taps_a_dialog_button(monkeypatch) -> None:
     assert taps == [(754, 1431)]
 
 
+@pytest.mark.usefixtures("one_emulator")
 def test_find_text(monkeypatch) -> None:
     monkeypatch.setattr(avd, "android", lambda *a, **k: _cp('[{"text": "E2E-123"}]'))
     assert avd.find_text("E2E-123") is True

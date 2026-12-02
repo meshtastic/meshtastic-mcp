@@ -293,7 +293,20 @@ async def android_boot(name_contains: str = "phone", cold: bool = False) -> dict
     running: dict[str, str] = await _off_loop(avd.running_emulators)
     for serial, name in running.items():
         if want in name.lower():
-            return {"serial": serial, "avd": name, "already_running": True, "job_id": None}
+            # adb lists an emulator as `device` before it has finished booting.
+            def _booted(serial: str = serial, name: str = name) -> dict[str, Any]:
+                return {"serial": avd.wait_for_boot(serial), "avd": name}
+
+            try:
+                ready = await jobs.run_sync("emulator-boot", name, _booted)
+            except RuntimeError as exc:
+                raise ToolError(str(exc)) from exc
+            return {
+                "serial": ready["serial"],
+                "avd": name,
+                "already_running": True,
+                "job_id": ready.get("job_id"),
+            }
 
     def _boot() -> dict[str, Any]:
         matching = [n for n in avd.list_avds() if want in n.lower()]
