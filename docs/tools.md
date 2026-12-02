@@ -1739,15 +1739,16 @@ Destructive, open world.
 Launch a debug build hands-free: no onboarding, permissions granted, optionally connected.
 
 Uses the debug-only `AutomationLauncher` with `skip_onboarding` and
-`skip_connect_confirm`, so an `address` connects with no trust dialog. A build without the
-alias opens at `MainActivity`, which ignores both: then `warning` says so.
+`skip_connect_confirm`, so an `address` connects with no trust dialog. An `address` restarts
+the app first: builds before Meshtastic-Android's warm-launch fix ask on a running app. A
+build without the alias opens at `MainActivity`, which ignores both: then `warning` says so.
 Returns `{ok, package, activity, warning}`.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
 | `serial` | string | `null` | adb serial of a physical device; omit to target the emulator. |
 | `address` | string | `null` | Connect to this device: `t<host>:<port>` (TCP; from an emulator the host is `10.0.2.2`), `w<host>:<port>` (WebSocket), `x<mac>` (BLE), `s<path>` (serial), `m` (Demo Mode's simulated radio), `mshowcase` (a larger simulated mesh), `r` (replay; a build without its capture asset falls back to Demo Mode), or `n` to disconnect. |
-| `fresh` | boolean | `false` | Force-stop the app first, so it starts with no screen state. |
+| `fresh` | boolean | `false` | Force-stop the app first, so it starts with no screen state; implied by `address`. |
 | `grant` | boolean | `true` | `pm grant` the runtime permissions onboarding would ask for. |
 
 ### `android_open_url`

@@ -333,8 +333,9 @@ def android_launch(
     """Launch a debug build hands-free: no onboarding, permissions granted, optionally connected.
 
     Uses the debug-only `AutomationLauncher` with `skip_onboarding` and
-    `skip_connect_confirm`, so an `address` connects with no trust dialog. A build without the
-    alias opens at `MainActivity`, which ignores both: then `warning` says so.
+    `skip_connect_confirm`, so an `address` connects with no trust dialog. An `address` restarts
+    the app first: builds before Meshtastic-Android's warm-launch fix ask on a running app. A
+    build without the alias opens at `MainActivity`, which ignores both: then `warning` says so.
     Returns `{ok, package, activity, warning}`.
 
     Args:
@@ -344,7 +345,8 @@ def android_launch(
             `m` (Demo Mode's simulated radio), `mshowcase` (a larger simulated mesh), `r`
             (replay; a build without its capture asset falls back to Demo Mode), or `n` to
             disconnect.
-        fresh: Force-stop the app first, so it starts with no screen state.
+        fresh: Force-stop the app first, so it starts with no screen state; implied by
+            `address`.
         grant: `pm grant` the runtime permissions onboarding would ask for.
     """
     from ..emulator import avd
@@ -358,7 +360,7 @@ def android_launch(
             )
         if grant:
             avd.grant_runtime_permissions(pkg, serial=serial)
-        if fresh:
+        if fresh or address:
             avd.adb("shell", "am", "force-stop", pkg, serial=serial, check=False)
         activity = avd.launch_app(
             pkg, serial=serial, skip_onboarding=True, skip_connect_confirm=True, address=address

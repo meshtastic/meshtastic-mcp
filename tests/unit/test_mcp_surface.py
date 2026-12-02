@@ -181,6 +181,22 @@ def test_android_launch_warns_when_the_app_has_no_automation_launcher(server, mo
     assert "not skipped" in out["warning"]
 
 
+def test_android_launch_with_an_address_restarts_the_app_first(server, monkeypatch) -> None:
+    # A running app shows the trust dialog for an alias launch on builds before the
+    # warm-launch fix; a cold launch applies the address on every debug build.
+    from meshtastic_mcp.emulator import avd
+
+    order = []
+    monkeypatch.setattr(avd, "resolve_package", lambda serial=None: "com.geeksville.mesh")
+    monkeypatch.setattr(avd, "grant_runtime_permissions", lambda *a, **k: None)
+    monkeypatch.setattr(avd, "adb", lambda *a, **k: order.append(a[2]))
+    monkeypatch.setattr(
+        avd, "launch_app", lambda *a, **k: order.append("launch") or avd.AUTOMATION_LAUNCHER
+    )
+    tools_android.android_launch(serial="s1", address="mshowcase")
+    assert order == ["force-stop", "launch"]
+
+
 def test_android_tap_by_coordinates_without_a_serial_targets_the_emulator(
     server, monkeypatch
 ) -> None:

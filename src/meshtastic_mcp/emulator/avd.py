@@ -768,7 +768,8 @@ def ui_dump(serial: str | None = None, diff: bool = False) -> list[dict[str, Any
 
     Emulator: uses ``android layout``, flattened across windows (a dialog's
     elements come first).
-    Physical device: uses ``adb exec-out uiautomator dump``.
+    Physical device: uses ``adb exec-out uiautomator dump``, then ``android layout``
+    when the dump fails.
     """
     if u2.available():
         try:
@@ -776,14 +777,22 @@ def ui_dump(serial: str | None = None, diff: bool = False) -> list[dict[str, Any
         except Exception:
             u2.reset(serial)
     if serial and not is_emulator(serial):
-        return _ui_dump_physical(serial)
+        try:
+            return _ui_dump_physical(serial)
+        except EmulatorError:
+            # The dump is killed while the Android CLI's input helper holds UI Automation, as it
+            # does after a selector action; `android layout` reads through that helper.
+            pass
     args = ["layout"]
     if serial:
         args += ["--device", serial]
     try:
         out = android(*args, timeout=20.0).stdout.strip()
     except EmulatorError:
-        # The idle wait never ends behind an animation (a spinner under a dialog).
+        out = ""
+    if not out:
+        # The idle wait never ends behind an animation (a spinner under a dialog). A screen always
+        # has a status bar, yet one read in eight on a Pixel 4a came back empty.
         out = android(*args, "--no-idle").stdout.strip()
     try:
         return _flatten_layout(json.loads(out)) if out else []

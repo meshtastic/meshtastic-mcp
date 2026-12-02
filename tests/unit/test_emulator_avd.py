@@ -78,6 +78,17 @@ def test_ui_dump_lists_the_top_window_first(monkeypatch) -> None:
     assert avd._find_center(lambda el: el.get("text") == "OK") == (9, 9)
 
 
+def test_a_phone_is_read_through_the_cli_while_its_helper_blocks_uiautomator(monkeypatch) -> None:
+    # A Pixel 4a printed "Killed" for `uiautomator dump` while the CLI's input helper was running.
+    monkeypatch.setattr(avd.u2, "available", lambda: False)
+    monkeypatch.setattr(avd, "adb", lambda *a, **k: _cp("Killed \n"))
+    layout_calls = []
+    monkeypatch.setattr(avd, "android", lambda *a, **k: layout_calls.append(a) or _cp(_DIALOG_DUMP))
+    els = avd.ui_dump(serial="11151JEC202246")
+    assert any(el.get("text") == "Connect" for el in els)
+    assert layout_calls[0] == ("layout", "--device", "11151JEC202246")
+
+
 def test_ui_dump_retries_without_the_idle_wait(monkeypatch) -> None:
     calls: list[tuple[str, ...]] = []
 
@@ -90,6 +101,13 @@ def test_ui_dump_retries_without_the_idle_wait(monkeypatch) -> None:
     monkeypatch.setattr(avd, "android", fake)
     assert avd.find_text("Connect to this device?")
     assert calls[-1][-1] == "--no-idle"
+
+
+def test_an_empty_layout_read_is_read_again(monkeypatch) -> None:
+    outputs = ["", _DIALOG_DUMP]
+    monkeypatch.setattr(avd, "android", lambda *a, **k: _cp(outputs.pop(0)))
+    assert avd.find_text("Connect to this device?")
+    assert outputs == []
 
 
 def test_tap_text_taps_a_dialog_button(monkeypatch) -> None:
