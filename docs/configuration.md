@@ -59,6 +59,7 @@ reads them when it starts, so restart it after a change.
 | --- | --- |
 | `ANDROID_HOME` | The Android SDK, for app builds. `ANDROID_SDK_ROOT` is read when this is unset. |
 | `ANDROID_SDK_ROOT` | The Android SDK, read when `ANDROID_HOME` is unset. |
+| `MESHTASTIC_MCP_ANDROID_PACKAGE` | The Meshtastic applicationId `app` drives on Android, when installed. Unset picks the most recently updated installed build. |
 | `MESHTASTIC_MCP_DESKTOP_URL` | The desktop app's MCP endpoint, which `app` uses for desktop actions. |
 | `MESHTASTIC_MCP_PORT` | The desktop app's MCP port, used when `MESHTASTIC_MCP_DESKTOP_URL` is unset. |
 
