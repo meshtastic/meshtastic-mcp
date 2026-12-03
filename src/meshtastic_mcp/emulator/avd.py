@@ -49,9 +49,9 @@ DEFAULT_TCP_PORT = 4403
 # state. Populated by screenshot(); read by resolve_label().
 _LAST_ANNOTATED: dict[str, dict[str, Any]] = {}
 
-# Known Meshtastic-Android applicationIds, most-specific first. The fdroid debug
-# build is preferred for e2e (no Play Services deps; TCP connect works everywhere).
-# See scripts/build_android_apk.sh's --variant default (assembleFdroidDebug).
+# Known Meshtastic-Android applicationIds, most-specific first. This order only breaks
+# ties: resolve_package() prefers the most recently updated install. The fdroid debug
+# build is the build_android_apk.sh default (assembleFdroidDebug; no Play Services deps).
 KNOWN_PACKAGES = (
     "com.geeksville.mesh.fdroid.debug",
     "com.geeksville.mesh.google.debug",
@@ -395,19 +395,38 @@ def is_app_installed(package: str, serial: str | None = None) -> bool:
     return any(line.strip() == f"package:{package}" for line in out.splitlines())
 
 
-def resolve_package(serial: str | None = None) -> str | None:
-    """Find whichever Meshtastic-Android applicationId is installed on the device.
+PACKAGE_ENV = "MESHTASTIC_MCP_ANDROID_PACKAGE"
+_LAST_UPDATE_RE = re.compile(r"^\s*lastUpdateTime=(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*$", re.M)
 
-    Tries `KNOWN_PACKAGES` in order (fdroid debug preferred). Returns None if
-    none are installed. Needed because the app ships under several
-    applicationIds depending on build variant/flavor (fdroid vs google, debug
-    vs release), and a single device may have more than one installed side by
-    side (they don't collide — different applicationIds).
+
+def _last_update_time(package: str, serial: str | None = None) -> str | None:
+    out = adb("shell", "dumpsys", "package", package, serial=serial, check=False).stdout
+    m = _LAST_UPDATE_RE.search(out or "")
+    return m.group(1) if m else None
+
+
+def resolve_package(serial: str | None = None) -> str | None:
+    """Find which Meshtastic-Android applicationId to drive on the device.
+
+    `MESHTASTIC_MCP_ANDROID_PACKAGE`, when set and installed, wins. Otherwise the
+    installed `KNOWN_PACKAGES` entry with the newest `lastUpdateTime` is used, so a
+    freshly installed build beats a stale one; if any timestamp cannot be read the
+    `KNOWN_PACKAGES` order decides (fdroid debug first). Returns None if none are
+    installed. The app ships under several applicationIds (fdroid vs google, debug vs
+    release) and a device may hold more than one side by side.
     """
-    for pkg in KNOWN_PACKAGES:
-        if is_app_installed(pkg, serial=serial):
-            return pkg
-    return None
+    override = os.environ.get(PACKAGE_ENV, "").strip()
+    if override and is_app_installed(override, serial=serial):
+        return override
+    installed = [p for p in KNOWN_PACKAGES if is_app_installed(p, serial=serial)]
+    if len(installed) <= 1:
+        return installed[0] if installed else None
+    times = [_last_update_time(p, serial=serial) for p in installed]
+    stamped = [(p, t) for p, t in zip(installed, times, strict=True) if t is not None]
+    if len(stamped) < len(installed):
+        return installed[0]
+    # max() keeps the first of equal timestamps, i.e. KNOWN_PACKAGES order.
+    return max(stamped, key=lambda it: it[1])[0]
 
 
 # ---------------------------------------------------------------------------
