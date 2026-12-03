@@ -422,10 +422,11 @@ def resolve_package(serial: str | None = None) -> str | None:
     if len(installed) <= 1:
         return installed[0] if installed else None
     times = [_last_update_time(p, serial=serial) for p in installed]
-    if any(t is None for t in times):
+    stamped = [(p, t) for p, t in zip(installed, times, strict=True) if t is not None]
+    if len(stamped) < len(installed):
         return installed[0]
     # max() keeps the first of equal timestamps, i.e. KNOWN_PACKAGES order.
-    return max(zip(installed, times, strict=True), key=lambda it: it[1])[0]
+    return max(stamped, key=lambda it: it[1])[0]
 
 
 # ---------------------------------------------------------------------------
