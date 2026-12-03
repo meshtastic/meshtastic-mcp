@@ -161,6 +161,12 @@ ENV_VARS: tuple[EnvVar, ...] = (
     ),
     EnvVar("ANDROID_SDK_ROOT", "Apps", "The Android SDK, read when `ANDROID_HOME` is unset."),
     EnvVar(
+        "MESHTASTIC_MCP_ANDROID_PACKAGE",
+        "Apps",
+        "The Meshtastic applicationId `app` drives on Android, when installed. Unset picks the"
+        " most recently updated installed build.",
+    ),
+    EnvVar(
         "MESHTASTIC_MCP_DESKTOP_URL",
         "Apps",
         "The desktop app's MCP endpoint, which `app` uses for desktop actions.",

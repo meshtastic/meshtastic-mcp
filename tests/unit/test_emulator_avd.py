@@ -309,10 +309,59 @@ def test_prepare_fresh_install_grants_then_launches(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 # Deep links (meshtastic/Meshtastic-Android#6036, connect-by-address)
 # ---------------------------------------------------------------------------
-def test_resolve_package_prefers_fdroid_debug(monkeypatch) -> None:
-    installed = {"com.geeksville.mesh.fdroid.debug", "com.geeksville.mesh"}
-    monkeypatch.setattr(avd, "is_app_installed", lambda pkg, serial=None: pkg in installed)
-    assert avd.resolve_package() == "com.geeksville.mesh.fdroid.debug"
+FDROID = "com.geeksville.mesh.fdroid.debug"
+GOOGLE = "com.geeksville.mesh.google.debug"
+
+
+def _fake_dumpsys(monkeypatch, installed: dict[str, str]) -> None:
+    """Mock adb(): `pm list packages` and `dumpsys package` with realistic output."""
+
+    def fake_adb(*args, **kw):
+        if args[:3] == ("shell", "pm", "list"):
+            out = "".join(f"package:{p}\n" for p in installed)
+        elif args[:3] == ("shell", "dumpsys", "package"):
+            out = (
+                f"Packages:\n  Package [{args[3]}] (abc):\n"
+                "    firstInstallTime=2026-11-01 08:00:00\n"
+                f"{installed[args[3]]}\n    installerPackageName=null\n"
+            )
+        else:
+            raise AssertionError(args)
+        return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(avd, "adb", fake_adb)
+    monkeypatch.delenv("MESHTASTIC_MCP_ANDROID_PACKAGE", raising=False)
+
+
+def test_resolve_package_prefers_newest_update(monkeypatch) -> None:
+    _fake_dumpsys(
+        monkeypatch,
+        {
+            FDROID: "    lastUpdateTime=2026-12-01 09:00:00",
+            GOOGLE: "    lastUpdateTime=2026-12-03 12:34:56",
+        },
+    )
+    assert avd.resolve_package() == GOOGLE
+
+
+def test_resolve_package_env_override_wins(monkeypatch) -> None:
+    _fake_dumpsys(
+        monkeypatch,
+        {
+            FDROID: "    lastUpdateTime=2026-12-03 12:34:56",
+            GOOGLE: "    lastUpdateTime=2026-12-01 09:00:00",
+        },
+    )
+    monkeypatch.setenv("MESHTASTIC_MCP_ANDROID_PACKAGE", GOOGLE)
+    assert avd.resolve_package() == GOOGLE
+
+
+def test_resolve_package_unparsable_dumpsys_keeps_known_order(monkeypatch) -> None:
+    _fake_dumpsys(
+        monkeypatch,
+        {FDROID: "    lastUpdateTime=garbage", GOOGLE: "    lastUpdateTime=2026-12-03 12:34:56"},
+    )
+    assert avd.resolve_package() == FDROID
 
 
 def test_resolve_package_none_when_nothing_installed(monkeypatch) -> None:
