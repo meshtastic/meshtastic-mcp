@@ -2,7 +2,7 @@
 
 Each entry gives the symptom, the cause and the fix. `meshtastic-mcp doctor` is the first thing to run when a tool fails and the cause is not obvious.
 
-The server logs one line per tool call to stderr: the tool, its target radio, the duration and, on failure, the reason a client saw. Under `serve` on a systemd host, read it with `journalctl --user -u meshtastic-mcp.service`; under a stdio client, it is in the client's MCP server log.
+The server logs one line per tool call to stderr: the tool, its target radio, the duration and, on failure, the reason. Under `serve` on a systemd host, read it with `journalctl --user -u meshtastic-mcp.service`; under a stdio client, it is in the client's MCP server log.
 
 ## A port is busy
 
@@ -36,7 +36,7 @@ Symptom: a call on a radio's serial port fails with "is held over BLE (...) in t
 
 Cause: a serial connection turns an ESP32 radio's BLE off, so the server refuses a serial open of a radio it holds over BLE, and a BLE connect to one it holds over serial. The radio's BLE identity comes from the device registry, which records it after the first BLE connect.
 
-Fix: wait for the other connection to close, or use the transport already open. `node="ble:<name or address>"` or `ble:<device name>` reaches a radio over BLE through meshtastic-python; `MESHTASTIC_MCP_BACKEND=sdk` uses the Kotlin SDK CLI instead.
+Fix: wait for the other connection to close, or use the transport already open. `node="ble:<name or address>"` reaches a radio over BLE through meshtastic-python, or through the Kotlin SDK CLI with `MESHTASTIC_MCP_BACKEND=sdk`.
 
 ## Unknown tool
 
@@ -46,7 +46,7 @@ Cause: the tool is hidden. Three settings hide tools:
 
 - `MESHTASTIC_MCP_TOOLSETS` names the groups to expose, and a tool outside them is not listed. A `-group` entry removes one.
 - `MESHTASTIC_MCP_READ_ONLY=1` hides every tool that can change state.
-- The `legacy` toolset (`device_info`, `get_config`, `set_config`, `send_text`, `reboot` and the other pre-1.0 tools) is opt-in. It comes only when named: `MESHTASTIC_MCP_TOOLSETS=all,legacy`. A call to a legacy name while it is hidden fails with the call that replaces it, and a `discord_*` or local-model name says where it went.
+- The `legacy` toolset (`device_info`, `get_config`, `set_config`, `send_text`, `reboot` and the other pre-1.0 tools) is opt-in. It comes only when named: `MESHTASTIC_MCP_TOOLSETS=all,legacy`. A call to a legacy name while it is hidden fails with the call that replaces it.
 
 A tool can also be missing because its capability is not active, for example the firmware tools without `MESHTASTIC_FIRMWARE_ROOT`, or the Android tools without `adb`.
 

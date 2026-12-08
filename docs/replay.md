@@ -1,6 +1,21 @@
 # Replay: a simulated Meshtastic device
 
-`sim(action="start")` serves a capture as a radio over TCP, the inverse of the recorder. An app, an Android emulator at `10.0.2.2:<port>`, or the meshtastic Python library connects to `host:port`, does the want-config handshake, and receives a paced stream of packets restamped to "now", as from a real radio. Each session runs in a background thread. The call returns the session status (id, listen address, totals); `sim_status` polls it and `sim(action="stop")` tears it down. `start` takes the parameters below plus nothing else; `stop` takes only `session_id`, and a start parameter passed to `stop` is an error. `meshtastic-mcp replay` serves the same from a shell.
+`sim(action="start")` serves a capture or a generated mesh as a radio over TCP, the inverse of the recorder. An app, an Android emulator at `10.0.2.2:<port>`, or the meshtastic Python library connects to `host:port`, does the want-config handshake, and receives a paced packet stream restamped to "now", as from a real radio. Each session runs in a background thread. `sim_status` polls it, `inject` pushes packets into it, and `sim(action="stop")` tears it down. `meshtastic-mcp replay` serves the same from a shell.
+
+## Needs
+
+Nothing beyond the server: the `replay` toolset is on by default and generated meshes need no file. A `tak` squad with `wire="v2"` needs the tak capability (see [toolsets.md](toolsets.md)).
+
+```python
+s = sim(
+    action="start", source="meshcon", sim_nodes=60, duration=150
+)  # {"id", "connect", "connect_ws", ...}
+sim_status(session_id=s["id"])  # packets_sent, connected, transport
+inject(s["id"], "text", args={"body": "hello"})
+sim(action="stop", session_id=s["id"])
+```
+
+`start` takes every parameter below; `stop` takes only `session_id`, and a start parameter passed to `stop` is an error.
 
 ## WebSocket
 
@@ -125,13 +140,24 @@ inject(
 inject(sid, "position", args={"lat": 37.0, "lon": -122.0}, from_node=tracker)
 ```
 
-The typed kinds build one packet type each:
+The typed kinds build one packet type each; every parameter is in [tools.md](tools.md).
 
-- `inject(kind="waypoint")` sends `WAYPOINT_APP` (portnum 8) with full geofence support: `geofence_radius` (a circle in meters), `bbox` (the waypoint's `bounding_box`, `[south, west, north, east]` in decimal degrees), either or both, plus `notify_on_enter`, `notify_on_exit` and `notify_favorites_only`, so an app's enter and exit alerts (the Apple app's, for one) can be exercised without hardware. Follow it with `inject(sid, "position", args={"lat": ..., "lon": ...}, from_node=tracker)` to move a synthetic node across the boundary.
-- `inject(kind="beacon")` sends `MESH_BEACON_APP` (portnum 37), which lets an app (the Apple app among others) exercise Local Mesh Discovery (capturing beacons, adding a beacon's preset or channel to a scan, offering "switch to this channel") without beaconing hardware. `message` is the beacon text (at most 100 bytes on real firmware); `offer_channel_name` and `offer_channel_psk_hex` advertise a channel the app can offer to switch to; `offer_region` and `offer_preset` advertise the beaconed mesh's LoRa region and preset.
-- `inject(kind="traceroute")` sends an unsolicited `TRACEROUTE_APP` RouteDiscovery reply. It carries no `request_id`, and an app shows a traceroute response only for a request it sent (Android's `TracerouteHandlerImpl.isOurRequest`), so the app records it as an observed traceroute. To test the request UI (hop list, SNR coloring, map flyover), send a traceroute from the app; the engine answers it with the matching `request_id`. `destination_node` is the node the reply comes from. `route` lists the node numbers along the path, destination last; without it a synthetic origin, relay and destination path is used so the UI has hops to render. `snr_towards` and `snr_back` are per-hop SNR values; omit them and the reply carries none, so pass them to test SNR coloring.
-- `inject(kind="fileinfo")` sends a raw `FileInfo` FromRadio message. It is a handshake-only FromRadio variant (`STATE_SEND_FILEMANIFEST`) with no MeshPacket envelope, which real firmware sends only during the config handshake. Most app handlers do not gate on handshake state, so this exercises that path in a long-running session: many entries with `count` (each gets a distinct `file_name` suffix, to probe whether a client caps its manifest), or malformed ones (a huge `file_name`, a negative `size_bytes`).
-- `inject(kind="client_notification")` sends a `ClientNotification`, a top-level FromRadio with no MeshPacket envelope that firmware pushes for events the client must surface. A healthy device cannot produce them on demand, so this drives the app's notification UI. `variant` is `low_entropy_key` (the default: the pre-2.8 weak-key detection, "Compromised keys were detected and regenerated.", which pairs with the firmware fix that rejects a restored weak key), `duplicated_public_key` (another node advertises a key that duplicates a known one), `key_verification_number_request`, `key_verification_number_inform` or `key_verification_final` (the three steps of contact key verification; `nonce`, `remote_longname`, `security_number`, `verification_characters` and `is_sender` fill their fields), or `text` (only `message` and `level`). `message` overrides the canned text, which follows firmware's wording; `level` is `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. `count` repeats it.
+- `waypoint` sends `WAYPOINT_APP` with geofence support: `geofence_radius` (meters), `bbox` (`[south, west, north, east]`), either or both, plus `notify_on_enter`, `notify_on_exit` and `notify_favorites_only`. Follow it with a `position` inject from a tracker node to cross the boundary.
+- `beacon` sends `MESH_BEACON_APP` for Local Mesh Discovery. `message` is at most 100 bytes; `offer_channel_name`, `offer_channel_psk_hex`, `offer_region` and `offer_preset` advertise a mesh the app can offer to switch to.
+- `traceroute` sends an unsolicited `TRACEROUTE_APP` RouteDiscovery reply, which an app records as an observed traceroute, since it shows a response only for a request it sent. To test the request UI, send a traceroute from the app and the engine answers with the matching `request_id`. `destination_node` is the node the reply comes from; without `route` a synthetic path is used, and without `snr_towards` and `snr_back` the reply carries no SNR.
+- `fileinfo` sends a raw `FileInfo` FromRadio message, which firmware sends only during the handshake. Use `count` (each entry gets a distinct `file_name` suffix) or a huge `file_name` or negative `size_bytes` to probe a client's manifest handling.
+- `client_notification` sends a top-level `ClientNotification`. `variant` is `low_entropy_key` (default), `duplicated_public_key`, `key_verification_number_request`, `key_verification_number_inform`, `key_verification_final` or `text`; `level` is `DEBUG` to `CRITICAL`.
+
 ## Hardware-free e2e with native nodes
 
 Portduino `meshtasticd` native nodes run as TCP daemons (`:4403`) and mesh over UDP multicast (`224.0.0.69:4403`) with no LoRa hardware. The Android emulator connects over TCP to `10.0.2.2:<port>` as its radio, and the server connects to other native nodes as testers. Every e2e loop (inbound and outbound message, node sync, config write-back, resilience) runs in software, and fits a Linux CI runner. The orchestration is in `src/meshtastic_mcp/emulator/native_node.py`, and the bundled `meshtastic-e2e` skill drives it.
+
+## Failure modes
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `inject` returns `{error}` | Unknown `session_id`, or the session ended. Check `sim_status`. |
+| `inject` is refused for a parameter | It belongs to another `kind`. Each kind takes only its own. |
+| `connected` stays false | The client cannot reach `host:port`; use `0.0.0.0` and `10.0.2.2:<port>` from an emulator. |
+| `invalid profile` on start | `sim_profile` was bad JSON, not an object, or named an unknown `beacon_presets` entry. |
+| Two sessions look like one node | Give each a distinct `observer_num`. |

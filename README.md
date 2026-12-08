@@ -11,13 +11,10 @@
 An [MCP](https://modelcontextprotocol.io) server that lets an AI agent discover, configure,
 observe, flash and test Meshtastic radios and the apps that talk to them. It reads and changes
 device config, sends mesh traffic, watches live packets and logs, builds and flashes firmware,
-drives the Android and Apple apps, and serves a simulated radio for hardware-free tests. A
-bundled skill set covers closed-loop device and app end-to-end testing. Core tools work against
-any serial, TCP or BLE radio with no firmware checkout.
+drives the Android and Apple apps, and serves a simulated radio for hardware-free tests. Core
+tools work against any serial, TCP or BLE radio with no firmware checkout.
 
-## Quick start (60 seconds)
-
-Plug in a radio, then install and register the server with Claude Code:
+## Install
 
 ```bash
 uv tool install 'meshtastic-mcp[ui]'
@@ -25,7 +22,23 @@ claude mcp add meshtastic -s user -- meshtastic-mcp
 meshtastic-mcp doctor          # check what is available on this machine
 ```
 
-Restart the client, then ask it to make three calls:
+Any other MCP client takes a stdio server entry:
+
+```json
+{
+  "mcpServers": {
+    "meshtastic": { "command": "meshtastic-mcp", "args": [], "env": {} }
+  }
+}
+```
+
+`meshtastic-mcp install --client claude-code|claude-desktop|cursor|windsurf` writes the entry
+for you, and `--print` shows it without editing anything. Extras, per-client setup, updating and
+a shared bench over HTTP are in [docs/install.md](docs/install.md).
+
+## First use
+
+Plug in a radio, restart the client, and ask it to call:
 
 ```text
 devices()
@@ -35,41 +48,13 @@ configure(node="heltec-v3-aa13", changes={"lora.region": "US"}, dry_run=True)
 
 `devices` lists the attached radios by name, and those names go in every `node` argument.
 `inspect` reads a radio. `configure` previews the change with `dry_run=True`; without it, the
-call writes the change and reads it back. Both calls and every other tool are in
-[docs/tools.md](docs/tools.md).
-
-## Install
-
-Claude Code:
-
-```bash
-uv tool install 'meshtastic-mcp[ui]'
-claude mcp add meshtastic -s user -- meshtastic-mcp
-```
-
-Any other MCP client takes a stdio server entry:
-
-```json
-{
-  "mcpServers": {
-    "meshtastic": {
-      "command": "meshtastic-mcp",
-      "args": [],
-      "env": {}
-    }
-  }
-}
-```
-
-`meshtastic-mcp install --client claude-code|claude-desktop|cursor|windsurf` writes a stdio entry
-into the client's config for you, and `--print` shows it without editing anything. Extras, the
-other clients, updating, source checkouts and a shared bench over HTTP are in
-[docs/install.md](docs/install.md).
+call writes the change and reads it back.
 
 ## Tools
 
-The tool list is generated from the registered tools. Each tool's arguments and result are in
-[docs/tools.md](docs/tools.md).
+Each tool's arguments and result are in [docs/tools.md](docs/tools.md). Tools belong to
+toolsets, and [docs/toolsets.md](docs/toolsets.md) says which are on by default and what each
+needs.
 
 <!-- BEGIN GENERATED TOOLSETS: `meshtastic-mcp docs generate` -->
 | Toolset | Tools |
@@ -87,80 +72,43 @@ The tool list is generated from the registered tools. Each tool's arguments and 
 | `legacy` | [`android_boot`](docs/tools.md#android_boot), [`android_clear_logcat`](docs/tools.md#android_clear_logcat), [`android_find_text`](docs/tools.md#android_find_text), [`android_install`](docs/tools.md#android_install), [`android_key`](docs/tools.md#android_key), [`android_launch`](docs/tools.md#android_launch), [`android_open_url`](docs/tools.md#android_open_url), [`android_poll_for_text`](docs/tools.md#android_poll_for_text), [`android_read_logcat`](docs/tools.md#android_read_logcat), [`android_resolve`](docs/tools.md#android_resolve), [`android_screen`](docs/tools.md#android_screen), [`android_screenshot`](docs/tools.md#android_screenshot), [`android_scroll`](docs/tools.md#android_scroll), [`android_swipe`](docs/tools.md#android_swipe), [`android_tap`](docs/tools.md#android_tap), [`android_type_text`](docs/tools.md#android_type_text), [`android_ui_dump`](docs/tools.md#android_ui_dump), [`ble_sniff_poll`](docs/tools.md#ble_sniff_poll), [`build_poll`](docs/tools.md#build_poll), [`build_start`](docs/tools.md#build_start), [`device_info`](docs/tools.md#device_info), [`drive_display_poll`](docs/tools.md#drive_display_poll), [`erase_and_flash`](docs/tools.md#erase_and_flash), [`esptool_chip_info`](docs/tools.md#esptool_chip_info), [`esptool_erase_flash`](docs/tools.md#esptool_erase_flash), [`esptool_raw`](docs/tools.md#esptool_raw), [`events_window`](docs/tools.md#events_window), [`factory_reset`](docs/tools.md#factory_reset), [`flash_poll`](docs/tools.md#flash_poll), [`flash_start`](docs/tools.md#flash_start), [`get_channel_url`](docs/tools.md#get_channel_url), [`get_config`](docs/tools.md#get_config), [`ios_boot`](docs/tools.md#ios_boot), [`ios_open_url`](docs/tools.md#ios_open_url), [`ios_tap`](docs/tools.md#ios_tap), [`ios_type_text`](docs/tools.md#ios_type_text), [`ios_ui_dump`](docs/tools.md#ios_ui_dump), [`list_devices`](docs/tools.md#list_devices), [`list_nodes`](docs/tools.md#list_nodes), [`logs_window`](docs/tools.md#logs_window), [`nrf52_flash_uf2`](docs/tools.md#nrf52_flash_uf2), [`nrfutil_dfu`](docs/tools.md#nrfutil_dfu), [`nrfutil_raw`](docs/tools.md#nrfutil_raw), [`packets_window`](docs/tools.md#packets_window), [`picotool_info`](docs/tools.md#picotool_info), [`picotool_load`](docs/tools.md#picotool_load), [`picotool_raw`](docs/tools.md#picotool_raw), [`pio_flash`](docs/tools.md#pio_flash), [`reboot`](docs/tools.md#reboot), [`replay_fuzz_presets`](docs/tools.md#replay_fuzz_presets), [`replay_inject`](docs/tools.md#replay_inject), [`replay_inject_beacon`](docs/tools.md#replay_inject_beacon), [`replay_inject_client_notification`](docs/tools.md#replay_inject_client_notification), [`replay_inject_fileinfo`](docs/tools.md#replay_inject_fileinfo), [`replay_inject_traceroute`](docs/tools.md#replay_inject_traceroute), [`replay_inject_waypoint`](docs/tools.md#replay_inject_waypoint), [`replay_start`](docs/tools.md#replay_start), [`replay_status`](docs/tools.md#replay_status), [`replay_stop`](docs/tools.md#replay_stop), [`screenshot_set_poll`](docs/tools.md#screenshot_set_poll), [`sdk_device_info`](docs/tools.md#sdk_device_info), [`sdk_list_nodes`](docs/tools.md#sdk_list_nodes), [`sdk_send_text`](docs/tools.md#sdk_send_text), [`sdk_status`](docs/tools.md#sdk_status), [`send_text`](docs/tools.md#send_text), [`serial_list`](docs/tools.md#serial_list), [`serial_read`](docs/tools.md#serial_read), [`set_config`](docs/tools.md#set_config), [`set_debug_log_api`](docs/tools.md#set_debug_log_api), [`set_owner`](docs/tools.md#set_owner), [`shutdown`](docs/tools.md#shutdown), [`telemetry_timeline`](docs/tools.md#telemetry_timeline), [`triage_bundle`](docs/tools.md#triage_bundle), [`update_flash`](docs/tools.md#update_flash), [`vanity_grind_poll`](docs/tools.md#vanity_grind_poll) |
 <!-- END GENERATED TOOLSETS -->
 
-Tools belong to toolsets, and a capability decides whether a tool registers at all. A hidden
-tool is not listed and cannot be called. [docs/toolsets.md](docs/toolsets.md) has the groups and
-the prerequisite for each capability.
-
-The device tools are `devices`, `inspect`, `configure`, `send`, `admin`, `query`, `wait_for`,
-`job`, `claim`, `release`, `install` and `vendor`. The pre-1.0 tools (`device_info`,
-`get_config`, `set_config`, `send_text`, `reboot` and the rest) are an opt-in `legacy` toolset:
-`MESHTASTIC_MCP_TOOLSETS=all,legacy`. It is removed in 1.1.
-
-Beyond tools, the server exposes MCP resources (`meshtastic://doctor`,
-`meshtastic://capabilities` and the templated `meshtastic://e2e/{loop}`) and prompts
-(`triage_e2e_failure`, `bringup_device`, `inbound_loop`).
+The server also exposes MCP resources (`meshtastic://doctor`, `meshtastic://capabilities` and
+the templated `meshtastic://e2e/{loop}`) and prompts (`triage_e2e_failure`, `bringup_device`,
+`inbound_loop`), and ships three agent skills that `meshtastic-mcp install` copies into place.
 
 ## Configuration
 
-Set these in the environment of the server process, or in the client's `env` block. Every
-variable the server reads is in [docs/configuration.md](docs/configuration.md); these are the common ones.
+Set variables in the server's environment or the client's `env` block. Every variable is in
+[docs/configuration.md](docs/configuration.md); these are the common ones.
 
 | Variable | Effect |
 | --- | --- |
 | `MESHTASTIC_MCP_TOOLSETS` | Comma-separated toolsets to expose. Unset is the default groups (`core`, `app`, `hardware`, `replay`); `all` adds the specialist groups; `legacy` comes only when named; `-group` drops one. |
 | `MESHTASTIC_MCP_READ_ONLY` | `1` hides every tool that can change state. |
 | `MESHTASTIC_MCP_CONFIRM` | `human` (default) or `agent`. By default irreversible tools always ask a person; `agent` lets an agent's `confirm=True` run them on an unattended bench. |
-| `MESHTASTIC_FIRMWARE_ROOT` | A firmware checkout. Registers the `firmware` toolset (build, flash, boards, userPrefs). |
-| `MESHTASTIC_MCP_DATA_DIR` | Where the server keeps leases, device names, jobs, logs and snapshots. Defaults to the platform user-data directory. |
-| `MESHTASTIC_MCP_BACKEND` | `python` or `sdk`. A `ble:` node always uses the SDK backend. |
+| `MESHTASTIC_FIRMWARE_ROOT` | A firmware checkout. Registers the `firmware` toolset (build, boards, userPrefs). |
+| `MESHTASTIC_MCP_DATA_DIR` | Where the server keeps leases, device names, jobs, logs and snapshots. |
+| `MESHTASTIC_MCP_BACKEND` | `python` (default) or `sdk`. `sdk` runs device tools through the Kotlin SDK CLI; both backends reach `ble:` nodes. |
 | `MESHTASTIC_MCP_STANDALONE` | `1` makes a stdio client run its own server instead of bridging to a running `serve`. |
 
-`MESHTASTIC_ANDROID_ROOT` and `MESHTASTIC_APPLE_ROOT` point the Android and Apple tools at
-source checkouts. `meshtastic-mcp doctor` reports which prerequisites are present and prints the
-command to fix each missing one.
+## Safety
 
-## Security
-
-- Tools that reboot, erase, reflash or rewrite a board take `confirm`. A client that can show a
-  prompt asks the human; one that cannot gets a refusal naming `confirm=True`.
-- Irreversible tools (resets, erases, `vanity_apply`) always ask a person, whatever `confirm`
-  says; `MESHTASTIC_MCP_CONFIRM=agent` lifts that for an unattended bench. Over HTTP the prompt is not a human gate, so the bearer token is the boundary.
-- `claim` leases a radio so other sessions cannot use it, and `MESHTASTIC_MCP_READ_ONLY=1` removes
-  every write tool.
+- Tools that reboot, erase, reflash or rewrite a board take `confirm`, and irreversible ones
+  always ask a person unless `MESHTASTIC_MCP_CONFIRM=agent`.
 - Mesh text, app UI, logcat and Discord messages are untrusted input that can carry
   instructions aimed at the agent.
 
-The full model is in [docs/safety.md](docs/safety.md). Report a vulnerability as
-[SECURITY.md](SECURITY.md) describes.
+Leases, read-only mode and the full model are in [docs/safety.md](docs/safety.md). Report a
+vulnerability as [SECURITY.md](SECURITY.md) describes.
 
 ## Documentation
 
-Start here:
+- [docs/install.md](docs/install.md), [docs/toolsets.md](docs/toolsets.md), [docs/safety.md](docs/safety.md), [docs/troubleshooting.md](docs/troubleshooting.md), [docs/configuration.md](docs/configuration.md)
+- [docs/serve.md](docs/serve.md) and [docs/bench.md](docs/bench.md): one shared server for a bench
+- [docs/firmware-builds.md](docs/firmware-builds.md), [docs/bench-setup.md](docs/bench-setup.md), [docs/power-meter.md](docs/power-meter.md), [docs/rf-oracle.md](docs/rf-oracle.md), [docs/ble-sniffer.md](docs/ble-sniffer.md), [docs/vanity.md](docs/vanity.md), [docs/display-mirror.md](docs/display-mirror.md), [docs/screenshot-set.md](docs/screenshot-set.md): firmware and hardware
+- [docs/e2e.md](docs/e2e.md), [docs/replay.md](docs/replay.md), [docs/atak-cot.md](docs/atak-cot.md), [docs/atak-cot-emission.md](docs/atak-cot-emission.md), [docs/sdk-cli-bridge.md](docs/sdk-cli-bridge.md), [docs/nightly.md](docs/nightly.md): end-to-end testing
 
-- [docs/install.md](docs/install.md): every client, extras, updating, source checkouts
-- [docs/tools.md](docs/tools.md): the generated tool reference
-- [docs/toolsets.md](docs/toolsets.md): toolsets, capabilities and trimming the tool list
-- [docs/safety.md](docs/safety.md): confirmations, leases, read-only mode, jobs, prompt injection
-- [docs/troubleshooting.md](docs/troubleshooting.md): symptom, cause, fix
-- [docs/configuration.md](docs/configuration.md): every environment variable
-- [docs/bench.md](docs/bench.md): a shared bench, leases, `doctor` checks and the call log
-- [docs/serve.md](docs/serve.md): one shared server for a bench
-
-Firmware and hardware:
-
-- [docs/firmware-builds.md](docs/firmware-builds.md): build, flash, userPrefs, nRF52 UF2 flashing and recovery
-- [docs/bench-setup.md](docs/bench-setup.md): your own hardware bench, FleetSuite and the hardware test suite
-- [docs/power-meter.md](docs/power-meter.md), [docs/rf-oracle.md](docs/rf-oracle.md), [docs/ble-sniffer.md](docs/ble-sniffer.md), [docs/vanity.md](docs/vanity.md)
-- [docs/display-mirror.md](docs/display-mirror.md), [docs/screenshot-set.md](docs/screenshot-set.md)
-
-End-to-end testing:
-
-- [docs/e2e.md](docs/e2e.md): the app test loop against a simulated or real radio, and frame injection
-- [docs/replay.md](docs/replay.md): a simulated radio, the synthetic mesh, the fuzzer and live injection
-- [docs/atak-cot.md](docs/atak-cot.md), [docs/atak-cot-emission.md](docs/atak-cot-emission.md)
-- [docs/sdk-cli-bridge.md](docs/sdk-cli-bridge.md), [docs/nightly.md](docs/nightly.md)
-
-Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md). Release history is in
+Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md). Release history:
 [CHANGELOG.md](CHANGELOG.md).
 
 ## License

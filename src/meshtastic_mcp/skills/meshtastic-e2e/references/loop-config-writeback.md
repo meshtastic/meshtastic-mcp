@@ -1,50 +1,38 @@
-# Loop: config write-back (app → device)
+# Loop: config write-back (app to device)
 
-Change a setting in the app; assert it persisted on the DUT radio (RAM *and* NVS).
+Change a setting in the app; it must persist on the DUT radio, in RAM and in flash.
 
-**Stimulus:** app config screen toggles a value (region, role, channel name, hop limit…)  
-**Oracle:** MCP `inspect` on the DUT reflects it; survives `admin(action="reboot")` (NVS proof)
+Stimulus: the app's config screen. Oracle: `inspect` on the DUT before and after, and again after a reboot.
 
-## Steps
+```text
+# 1. Baseline.
+inspect(node=<dut>, what="lora")
 
-```bash
-DUT=<dut serial port>          # the radio the phone is connected to (if serial-shared, see note)
-MCP="$MESHTASTIC_FIRMWARE_ROOT/mcp-server/.venv/bin/python"
+# 2. App stimulus: open the screen by deep link and change one control.
+app(platform="android", action="open_url", url="settings/lora")
+app(platform="android", action="tap", selector="text=Hop limit")      # then pick a new value
+app_view(platform="android", action="screen")                          # confirm the route
 
-# 1. Read baseline from the device.
-$MCP -c "from meshtastic_mcp import admin,json; print(json.dumps(admin.get_config('lora','$DUT'),default=str))"
+# 3. Device oracle: the new value landed.
+inspect(node=<dut>, what="lora")
 
-# 2. App stimulus: navigate to the setting and change it (e.g. LoRa > Hop limit 3 -> 5).
-#    Open the screen by deep link, change the control by selector (app tap/type_text), and
-#    confirm with android layout.
-
-# 3. Device oracle: re-read and assert the new value landed.
-$MCP -c "from meshtastic_mcp import admin,json; print(json.dumps(admin.get_config('lora','$DUT'),default=str))"
-
-# 4. NVS persistence proof: reboot and re-read.
-$MCP -c "from meshtastic_mcp import admin; admin.reboot('$DUT', confirm=True)"   # confirm-gated
-sleep 20
-$MCP -c "from meshtastic_mcp import admin,json; print(json.dumps(admin.get_config('lora','$DUT'),default=str))"
+# 4. Flash persistence: reboot and read again.
+admin(node=<dut>, action="reboot", confirm=True)                       # waits until the radio answers
+inspect(node=<dut>, what="lora")
 ```
 
 Verdict: `LOOP config-writeback PASS field=<x> value=<new> persisted=<yes|no>`.
 
-## Important — port contention
+## Port contention
 
-If the phone is connected to the DUT over **serial**, the MCP `inspect` call and the app
-**cannot hold the same serial port at once** (exclusive lock). Resolve by either:
-- DUT over **BLE/TCP** to the app, serial free for MCP reads, **or**
-- read config via the app's own UI as the oracle and use MCP only when the app is disconnected.
+If the phone is connected to the DUT over serial, `inspect` and the app cannot hold the port together. Connect the app over BLE or TCP so the tools can read, or read the setting from the app's own UI while it is connected and use `inspect` after it disconnects.
 
 ## What to test
 
-- Round-trip a value the app owns: `lora.hop_limit`, `lora.region`, device `role`, a channel
-  name / URL (`inspect(what="url")` / `set_channel_url`).
-- Negative case: set an invalid value in the app → assert the device rejects/clamps it and the
-  app surfaces the error (no silent divergence).
+- A value the app owns: `lora.hop_limit`, `lora.region`, `device.role`, a channel name or URL (`inspect(what="url")`).
+- A negative case: set an invalid value in the app; the device must reject or clamp it and the app must show the error, with no silent divergence.
 
 ## Failure triage
 
-- New value in app but old on device → write never reached the radio (admin auth, session
-  passkey, `is_managed` scope) — check device logs (`query` over `logs`).
-- Value correct after set but reverts after reboot → it stuck in RAM only, NVS write failed.
+- New value in the app, old on the device: the write never reached the radio (admin session passkey, `is_managed`). Read `query` over `logs`.
+- Correct after the write, reverted after reboot: it reached RAM only; the flash write failed.

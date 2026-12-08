@@ -12,7 +12,7 @@ uv tool install meshtastic-mcp          # without the [ui] extra
 | Extra | Adds |
 | --- | --- |
 | `[ui]` | Camera and OCR for `capture_screen` and the on-device UI tests |
-| `[tasks]` | MCP background tasks, so `build` and the flash tools run as tasks (see [safety.md](safety.md)) |
+| `[tasks]` | MCP background tasks, so `build` and the flash tools run as tasks (see [safety.md](safety.md#mcp-background-tasks)) |
 | `[web]` | FleetSuite, the web control plane for a bench (`meshtastic-mcp-web`) |
 | `[sdr]` | The RF compliance oracle (see [rf-oracle.md](rf-oracle.md)) |
 | `[test]` | The pytest harness and its terminal UI |
@@ -23,14 +23,14 @@ uv tool install meshtastic-mcp          # without the [ui] extra
 Combine extras in one list: `uv tool install 'meshtastic-mcp[ui,tasks]'`.
 
 ```bash
-# Unreleased main, straight from git
+# The main branch, straight from git
 uv tool install 'meshtastic-mcp[ui] @ git+https://github.com/meshtastic/meshtastic-mcp'
 
 # A local checkout, editable
 uv tool install --editable '/path/to/meshtastic-mcp[ui]'
 ```
 
-Update with `uv tool upgrade meshtastic-mcp`. A git install updates by running the install command again, and an editable install by pulling the checkout and reinstalling when the dependencies change. A running client keeps the old server until you restart it.
+Update with `uv tool upgrade meshtastic-mcp`. A git install updates by running the install command again, and an editable install by pulling the checkout. A running client keeps the old server until you restart it.
 
 ## Register with a client
 
@@ -45,6 +45,7 @@ meshtastic-mcp install --env MESHTASTIC_FIRMWARE_ROOT=~/firmware
 meshtastic-mcp install --print                  # print the JSON entry, edit nothing
 meshtastic-mcp install --dry-run                # show what would change, write nothing
 meshtastic-mcp install --no-skills              # skip the skills
+meshtastic-mcp install --discord                # also register the read-only Discord server
 meshtastic-mcp uninstall                        # remove the entry (--purge-skills drops the skills)
 ```
 
@@ -132,7 +133,7 @@ Cursor reads `~/.cursor/mcp.json` for every project, or `.cursor/mcp.json` insid
 }
 ```
 
-The server reads its environment at startup, so put the variables a client should set in `env`. The variables are in the README's configuration table and [toolsets.md](toolsets.md).
+The server reads its environment at startup, so put the variables a client should set in `env`. Every variable is in [configuration.md](configuration.md).
 
 ## A shared bench over HTTP
 
@@ -172,9 +173,7 @@ Set an environment variable per source tree to turn on the matching tools:
 
 `meshtastic-mcp provision` clones the firmware, Android and Apple repositories into `~/.local/share/meshtastic-mcp/repos` (`--dir DIR` changes it) and writes a sourceable `.env` for the ones it cloned. It skips any repository whose variable is already set. Add the exports to your shell profile and to the client's `env` block, because the server process must see them.
 
-esptool needs no setup when PlatformIO is installed: it is found in the PlatformIO environment.
-
-`meshtastic-mcp doctor` probes every binary (`pio`, `adb`, `xcrun`, `idb_companion`, `ffmpeg`, `uhubctl`, OCR) and every source root, reports `ok`, `missing` or `degraded`, and prints the install command for each gap. `doctor --json` returns the same with a `fix_commands` list, and the `doctor` tool does the same inside a session.
+`meshtastic-mcp doctor` probes every binary (`pio`, `adb`, `xcrun`, `idb_companion`, `ffmpeg`, `uhubctl`, OCR) and every source root, reports `ok`, `missing` or `degraded`, and prints the install command for each gap. `doctor --json` adds a `fix_commands` list, and the `doctor` tool gives an agent the same report. esptool needs no setup when PlatformIO is installed.
 
 The build scripts under `scripts/` clone fresh when given no source directory, accept `--ref` to pin a git sha, tag or branch, and print a `<component>-sha=<sha>` line for provenance:
 

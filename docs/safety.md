@@ -1,6 +1,6 @@
 # Safety
 
-An agent with this server can reboot, erase and reflash real radios, and it reads text that strangers wrote. This page covers the controls: the confirmation gate, leases, read-only mode, read-back on config writes, long-running jobs and untrusted input.
+An agent with this server can reboot, erase and reflash real radios, and it reads text that strangers wrote. Controls: the confirmation gate, leases, read-only mode, config read-back, jobs and untrusted input.
 
 ## The confirmation gate
 

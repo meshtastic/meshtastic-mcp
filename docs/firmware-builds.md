@@ -1,10 +1,10 @@
 # Firmware builds and flashes
 
-`install` flashes any board from a build or a file and is on by default. The build, board and userPrefs tools register when `MESHTASTIC_FIRMWARE_ROOT` points at a firmware checkout and PlatformIO's `pio` is installed; they form the opt-in `firmware` toolset (`MESHTASTIC_MCP_TOOLSETS=all`). How jobs, polling and MCP background tasks work is in [safety.md](safety.md#jobs-and-long-running-work); how the confirmation gate works is in [safety.md](safety.md#the-confirmation-gate).
+`install` flashes any board from a build or a file and is on by default. The build, board and userPrefs tools register when `MESHTASTIC_FIRMWARE_ROOT` points at a firmware checkout and PlatformIO's `pio` is installed; they form the opt-in `firmware` toolset (`MESHTASTIC_MCP_TOOLSETS=all`). Jobs and the confirmation gate are in [safety.md](safety.md).
 
 ## One tree for every session
 
-`MESHTASTIC_FIRMWARE_ROOT` is one checkout, set the same way for every session and worktree on the machine, so concurrent agents build in one `.pio` tree. PlatformIO rewrites `project.checksum` and cleans `.pio/build/*` when the env changes, so another session's build silently deletes yours, even between a build finishing and the next `ls`. Treat a finished build as perishable: flash it at once, and before a multi-device session check for other builders with `pgrep -af 'pio run'`.
+`MESHTASTIC_FIRMWARE_ROOT` is one checkout, set the same way for every session on the machine, so concurrent agents build in one `.pio` tree. PlatformIO cleans `.pio/build/*` when the env changes, so another session's build silently deletes yours. Treat a finished build as perishable: flash it at once, and before a multi-device session check for other builders with `pgrep -af 'pio run'`.
 
 ## Building
 
@@ -16,7 +16,7 @@
 | `userprefs` | A dict of `USERPREFS_<KEY>: value` baked into this build by injecting it into `userPrefs.jsonc`; the file is restored after the build. `userprefs_manifest` lists the keys; `userprefs_set` makes a lasting change. |
 | `build_flags` | A dict of `-D<NAME>=<VALUE>` macros for this build only, passed through `PLATFORMIO_BUILD_FLAGS`. |
 
-`build_flags={"DEBUG_HEAP": 1}` turns on per-thread leak detection and puts a `[heap N]` prefix on every log line. The recorder picks the prefix up and builds a high-resolution heap timeline, which `query` reads from the `telemetry` table beside the normal LocalStats packets (about one a minute). Pair it with `/leakhunt` to classify a leak.
+`build_flags={"DEBUG_HEAP": 1}` turns on per-thread leak detection and puts a `[heap N]` prefix on every log line. The recorder picks the prefix up and builds a high-resolution heap timeline, which `query` reads from the `telemetry` table beside the normal LocalStats packets (about one a minute).
 
 `clean` runs `pio run -e <env> -t clean`, for a branch switch or a stale-cache build failure.
 
@@ -76,7 +76,7 @@ nrf52_mount_uf2(port=P)                         # mount the drive where the host
 nrf52_eject_uf2(port=P)                         # unmount and eject it (asks first)
 ```
 
-Pass the board's app port, preferably its `/dev/serial/by-id/` path. The drive is matched by USB serial, and the by-id name still carries that serial after the link disappears in UF2 mode. The tools read the drive where the OS mounts it, so on a host that does not automount, mount it first. `nrf52_factory_erase` needs a bootloader whose `INFO_UF2.TXT` has a `Factory-Erase:` line. A bootloader self-update (`update-*.uf2`) installs the same way; it asks even with `confirm=True` unless `MESHTASTIC_MCP_CONFIRM=agent`.
+Pass the board's app port, preferably its `/dev/serial/by-id/` path. The drive is matched by USB serial, and the by-id name still carries that serial after the link disappears in UF2 mode. The tools read the drive where the OS mounts it, so mount it first on a host that does not automount. `nrf52_factory_erase` needs a bootloader whose `INFO_UF2.TXT` has a `Factory-Erase:` line. A bootloader self-update (`update-*.uf2`) installs the same way; it asks even with `confirm=True` unless `MESHTASTIC_MCP_CONFIRM=agent`.
 
 Serial DFU still works: `install(port, source={"file": "fw.zip"})` does the 1200 baud touch itself, dropping DTR as the nRF52 core needs, and fails unless adafruit-nrfutil printed `Device programmed.`. A board left sitting in serial DFU takes the package with no touch:
 

@@ -214,7 +214,7 @@ def inspect(
 
     Args:
         node: A device name from `devices` (`heltec-v3-aa13`, `host/name`), a serial port,
-            `tcp://host[:port]` or `ble:<name or address>` (SDK backend). Omit to use the
+            `tcp://host[:port]` or `ble:<name or address>`. Omit to use the
             one attached radio.
         what: One or more of `summary`, `config`, `channels`, `url`, `nodes`, `network`, or
             a config section such as `lora`, `mqtt` or `config.network`, which reads that
@@ -711,7 +711,7 @@ def send_text(
     null (not observable, usually because firmware logs are not captured, which does NOT
     mean failure); turn the log stream on first with
     `configure(changes={"security.debug_log_api_enabled": True})`.
-    `tx_unconfirmed_reason` says which case. `packets_window` cannot confirm a local send.
+    `tx_unconfirmed_reason` says which case. The recorder's packets cannot confirm a local send.
 
     Returns `{ok, packet_id, destination}`, plus `{tx_confirmed, tx_latency_s,
     tx_unconfirmed_reason?}` with `wait_for_tx=True`.
@@ -1575,7 +1575,7 @@ def mark_event(
     """Drop a named marker into events.jsonl AND logs.jsonl.
 
     Useful for aligning a timeline around a known stimulus: call before and after a stress
-    workload, then query telemetry_timeline / logs_window with the markers' timestamps as
+    workload, then `query` the telemetry and logs views with the markers' timestamps as
     bounds. The marker also lands in logs.jsonl with level=MARK so a single grep over logs
     picks it up.
 

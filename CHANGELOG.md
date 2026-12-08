@@ -5,123 +5,77 @@ All notable changes are documented here. Format loosely follows
 
 ## [Unreleased]
 
-### Fixed
-- `install` asks a person before a bootloader `.uf2`, a `.zip` DFU or a `.bin` at 0x0, refuses `erase` with a `.uf2` or `.zip`, and takes device names.
-- Vendor and remote `admin` prompts name the port, args and local radio, so a retry with other arguments is asked again.
-- `serial_open` raises with the monitor's output when it exits at open, instead of returning a dead session.
-- The lease check covers `uhubctl_power` off and `uhubctl_cycle` on the hub port behind a leased board, a `--port` in `vendor` args, `wait_for(port=...)` and the `meshtastic://device/*` resources; `app` no longer crashes it; `localhost` and `127.0.0.1` share a lease; a `ble:` claim is refused.
-- A radio whose port vanished before close no longer stays marked as open over serial, and overlapping connections capture library output per thread; another thread's prints go to stderr, never the MCP stream.
-- A failed `configure` write still closes the settings transaction and names the snapshot to restore, and an edit read back after a lower channel delete compares the shifted slot.
-- A direct `send` with `want_ack` waits for the destination's ack instead of stopping at our own radio's implicit one.
-- `configure` takes bytes values as `base64:` or `0x` hex, as the meshtastic CLI does.
-- The replay sim acks a reply to a node that injected a packet instead of answering `MAX_RETRANSMIT`.
-- `vendor` matches subcommands regardless of case, so `CHIP_ID` runs as a read and `ERASE_FLASH` asks like `erase-flash`.
-- `sim_status` reports `inject_queued`, the accepted injections still waiting for an app to connect; `injected` counts only packets a client received.
+1.0 replaces 0.4's 132 tools with intent tools for a radio, a shared bench and the app under
+test. The pre-1.0 tools are hidden in a `legacy` toolset until 1.1, and a call to one names the
+tool that replaces it.
 
 ### Added
-- **`sim` serves WebSocket too** - a session also answers firmware's WebSocket phone API at
-  `ws://host:port/api/v1/ws` on its TCP port, as ESP32 firmware and meshtasticd do: one protobuf
-  per binary message, 1009 over 512 bytes, 4001 for a replaced client. `sim_status` reports
-  `transport` and `connect_ws`.
-- **Text messages carry their text in the recorder** - the `packets` view has a `text` column
-  with the decoded text of each `TEXT_MESSAGE_APP` packet, so `query` and `wait_for` match a
-  message directly (`text = 'hello'`). Rows recorded before it read as null.
-- **`wait_for` takes `node`** like `inspect`, `send` and `configure`; `port` still works.
-- **Eval results name each tool error** - every run records `tool_error_texts`, the tool and
-  its error message.
-- **More requests from `send`** - `request` takes `position`, `neighbor_info` and `node_info`
-  besides `traceroute` and `telemetry`, and `telemetry` names the metrics it asks for (`device`,
-  `environment`, `air_quality`, `power`, `local_stats`, `health`, `host`). Every request goes with
-  want_ack and the radio's own `lora.hop_limit`, which firmware needs before it answers.
-- **Remote admin** - `admin` and `configure` take `dest` to act on another node over PKI admin.
-  A node that does not list this radio's key in `security.admin_key` is named as the reason.
-- **`configure` keys beyond the config sections** - `owner.is_licensed` and
-  `owner.is_unmessagable`, `channel.N.*` to edit or add a channel and `channel.N.delete`,
-  `fixed_position` (set, or null to clear), `canned_messages` and `ringtone`.
-- **`admin` actions `set_time` and `add_contact`**, `inspect(what="contact_url")` for this radio's
-  shareable contact, and `set_channel_url(add_only=True)` to add channels without replacing the set.
-- **`doctor` checks the server itself** - a running `serve` on other code than this install, a
-  git or PyPI install next to a workspace checkout at another commit, and a binary that exists
-  but is off the server's PATH (systemd's default PATH has no `sbin`) are `degraded`, each with
-  the fix. A `serve` running from a checkout records its commit, so `doctor` flags one started
-  before the last pull, and the server names the commit it runs in its startup line.
-- **`nrf52_mount_uf2` and `nrf52_eject_uf2`** - mount a board's UF2 drive on a host that does not
-  automount it, and eject it the way a desktop does, through udisks2 or `diskutil`, for bootloader
-  benches; flashing never needs them. A polkit refusal over SSH prints the one-shot rule, and
-  `doctor` reports it on Linux.
-- **A hidden or removed tool name says what replaces it** - a call to `device_info` while
-  `legacy` is hidden names `inspect` and the `all,legacy` opt-in instead of `Unknown tool`.
-
-- **Generated configuration and index.** `docs/configuration.md` lists every environment variable
-  the package reads, from `env_vars.py`; a test fails when the code reads one it does not name.
-  The group table in `docs/toolsets.md` and `llms.txt` are generated too. New pages:
-  `docs/bench.md` for a shared bench and `docs/e2e.md` for the app test loop.
+- **Device intents** - `devices` lists a host's radios under stable names
+  (`<model>-<last four hex>`). `inspect` reads a radio. `configure` writes config, owner and
+  channels, reads every change back and keeps a snapshot to restore. `send` sends text,
+  positions, waypoints and requests and reports what delivery means. `admin` restarts, powers
+  off, resets, edits the node DB, sets the time and adds contacts. Each takes `node` as a port,
+  a name, `tcp://host` or `ble:<address>`, and `configure` and `admin` take `dest` for remote
+  admin over PKI.
+- **A shared bench** - `claim` and `release` lease a radio so other sessions' calls on it are
+  refused; a lease follows the board into its bootloader and covers hub power cuts behind it. A
+  stdio client on a host with a running `serve` bridges to it, so one server owns the radios.
+- **The recorder** - `query` runs read-only SQL over recorded packets, logs and telemetry, and
+  `wait_for` waits for a matching row. Text messages carry their decoded text.
+- **`job`** - follows any background job (builds, flashes, sweeps), so no call outruns its timeout.
+- **Firmware** - `install` flashes a board with the flasher it needs (PlatformIO, UF2, nrfutil
+  DFU or esptool) and reads back the version. `vendor` passes through esptool, nrfutil and
+  picotool, with read-only subcommands ungated.
+- **The simulated radio** - `sim` and `sim_status` start, stop and read the replay sim, which
+  serves the phone API over TCP and firmware's WebSocket API (`ws://host:port/api/v1/ws`), and
+  `inject` feeds it text, positions, node info, waypoints, traceroutes and raw packets.
+- **The app under test** - `app` and `app_view` drive and read the Meshtastic app on Android
+  (selectors, deep links and the Android CLI), iOS and desktop.
+- **BLE radios** over `ble:<address>`, and **the SDK backend**: `MESHTASTIC_MCP_BACKEND=sdk` runs
+  device tools through one long-lived Kotlin SDK `cli mcp` session.
+- **`nrf52_mount_uf2` and `nrf52_eject_uf2`** - mount and eject a board's UF2 drive on a host that
+  does not automount it.
+- **`doctor` checks the server itself** - a `serve` running other code than this install, a stale
+  install next to a checkout, and a binary off the server's `PATH`, each with its fix.
+- **A log line per tool call** - on stderr, with the tool, its target radio, the duration and any
+  failure reason. Argument values other than the target are never logged.
+- **Generated reference** - `docs/tools.md`, `docs/configuration.md` (every environment variable
+  the package reads) and `llms.txt` are written from the code.
 
 ### Changed
-- **Irreversible tools ask a person by default** - factory resets, erases, `vanity_apply` and
-  destructive `vendor` calls no longer run on the agent's own `confirm=True`; a client that cannot
-  ask gets a `Stopped:` refusal. `MESHTASTIC_MCP_CONFIRM` defaults to `human`, and `agent` restores
-  the old behavior for an unattended bench.
-- **One device path** - `set_channel_url`, `send_input_event`, the `meshtastic://device/*`
-  resources, `nrf52_enter_uf2`, `install`'s UF2 entry, the `info` and `nodes` CLI commands and the
-  legacy tools all reach the radio through the backend the intent tools use, and so do the web
-  control plane, recovery, the PA sweep, the RF oracle and the hardware suite. `info.py` and
-  `admin.py` are gone. Legacy `get_config` now withholds the fields the protos mark sensitive,
-  as `inspect` does; config snapshots still keep them for restore. `meshtastic>=2.7.10` is
-  required, for its fixed `factoryReset` and its contact URLs.
-- **The pre-1.0 tools are opt-in** - `device_info`, `get_config`, `set_config`, `send_text`,
-  `reboot`, the `replay_*` tools and the rest form a `legacy` toolset that is hidden unless named:
-  `MESHTASTIC_MCP_TOOLSETS=all,legacy`. `inspect`, `configure`, `send`, `admin`, `sim` and
-  `inject` replace them, and `legacy` is removed in 1.1.
-- **The default tool list is about 40 tools** - the tools a 1.0 tool replaces joined `legacy`:
-  the `_start`/`_poll` pairs (`job` follows every job), the recorder windows,
-  `telemetry_timeline` and `triage_bundle` (`query`), `serial_read` and `serial_list`,
-  `list_devices` (`devices(include_unknown=True)`), the per-flasher tools (`install`, `vendor`),
-  the `android_*`/`ios_*` drivers `app` and `app_view` cover, `replay_fuzz_presets`
-  (`sim_status(fuzz_presets=True)`) and the `sdk_*` bridge (`MESHTASTIC_MCP_BACKEND=sdk`).
-  Unset `MESHTASTIC_MCP_TOOLSETS` now exposes `core`, `app`, `hardware` and `replay`; `all`
-  adds the specialist groups `firmware`, `display`, `android`, `apple`, `tak`, `rf` and `sdk`.
-  Calling a tool from a group left out says which setting adds it.
-- **`job`, `install` and `vendor` return typed results** - their `outputSchema` names the
-  fields, like the other 1.0 tools.
-- **Each tool declares its own hints** - `@meta(...)` above a tool's `def` sets its
-  read-only, destructive, idempotent and open-world hints, its title and what its `port`
-  means for leases, replacing the name lists in `server.py`. `server` no longer re-exports
-  the tools and helpers; import them from the module that defines them.
-- **Discord moved to its own server** - the `discord_*` tools are served by
-  `meshtastic-mcp-discord`, not this server.
-- **A stdio client on the bench host bridges to a running `serve`** - so one server owns the
-  radios. `MESHTASTIC_MCP_STANDALONE=1` runs a separate server anyway.
-- **`duckdb` is a core dependency** - for the recorder's `query` and `wait_for`.
-- **Every tool call leaves a server-log line** - on stderr, with the tool, its target radio, the
-  duration and, on failure, the reason. Argument values other than the target are never logged.
+- **Irreversible tools ask a person** - factory resets, erases, bootloader and 0x0 flashes,
+  `vanity_apply` and destructive `vendor` calls do not run on an agent's own `confirm=True`; a
+  client that cannot ask is refused. `MESHTASTIC_MCP_CONFIRM=agent` lets an unattended bench
+  confirm for itself.
+- **The default tool list is about 40 tools** - unset `MESHTASTIC_MCP_TOOLSETS` exposes `core`,
+  `app`, `hardware` and `replay`; `all` adds the specialist groups, and `all,legacy` the pre-1.0
+  tools. Calling a tool from a group left out says which setting adds it.
+- **Discord is its own server** - the `discord_*` tools are served by `meshtastic-mcp-discord`.
+  `MESHTASTIC_MCP_TOOLSETS` naming `discord` or `local-model` logs where they went.
+- **Every radio call goes through one backend** - the legacy tools, resources, CLI, web control
+  plane and hardware suite included, so legacy `get_config` withholds the fields the protos mark
+  sensitive, as `inspect` does. `server` no longer re-exports tools and helpers; import them from
+  the module that defines them.
+- **Dependencies** - `duckdb` is a core dependency, and `meshtastic>=2.7.10` is required.
 
 ### Removed
-
-- `docs/sim-realism-plan.md`, a plan rather than a user doc.
 - **The local-model tools** - `summarize_window`, `vision_oracle`, `triage_window` and the
   `local_model_*` tools.
 
 ### Fixed
 - **`capture_display` on 480x320 TFTs** - a BaseUI mono frame may be up to 65535 bytes, the
-  firmware's 16-bit frame size; the client capped it at 16384, so a 480x320 panel's 19200-byte
-  frame (Makerfabs Nomad) was dropped and every capture timed out.
-- **Snapshots keep owner and channels** - `config_snapshot` and the snapshot `configure` takes
-  before a write now hold the owner and all eight channel slots, keys included, and
-  `configure(restore=...)` puts them back. A restore after an erase left the radio unnamed and on
-  default channels. Channel keys are withheld in `config_diff`. Older snapshots still restore.
-- `nrf52_flash_uf2` flashes a bootloader self-update (`update-*.uf2`), which it refused as built
-  for the other SoftDevice, and asks even with `confirm=True` under `MESHTASTIC_MCP_CONFIRM=human`.
-- A refusal from meshtastic-python (an unknown destination name, a blank owner name, a config
-  section it cannot write) is a tool error, not the end of the server.
-- Waiting for a restarted radio survives the library's handshake timeout, and a `configure` whose
-  read-back fails still returns its snapshot.
-- `admin` resets wait out the firmware's restart timer before reconnecting.
-- `install` writes a `.bin` at 0x0 only when it is a `firmware-*.factory.bin` image.
-- `MESHTASTIC_MCP_TOOLSETS` naming `discord` or `local-model` logs where they went instead of
-  stopping the server.
+  firmware's 16-bit frame size; the client capped it at 16384, so a 480x320 panel's frame was
+  dropped and every capture timed out.
+- **Snapshots keep owner and channels** - `config_snapshot` holds the owner and all eight channel
+  slots, keys included, and a restore puts them back. Older snapshots still restore.
+- `nrf52_flash_uf2` flashes a bootloader self-update (`update-*.uf2`) instead of refusing it as
+  built for the other SoftDevice.
+- A refusal from meshtastic-python (an unknown destination, a blank owner name, a section it
+  cannot write) is a tool error, not the end of the server.
 - `config_diff` shows that a key or password changed, not its value, unless `reveal_secrets`.
-- A flash or vendor call that names no port is refused while another session holds a lease.
+- Config bytes fields take `base64:` or `0x` hex, as the meshtastic CLI does; a plain string
+  was written as its ASCII bytes.
+- `serial_open` reports a monitor that exits at open instead of returning a dead session.
 
 ## [0.4.0] - 2026-11-17
 

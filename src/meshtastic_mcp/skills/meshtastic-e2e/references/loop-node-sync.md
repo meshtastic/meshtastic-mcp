@@ -1,55 +1,41 @@
-# Loop: node sync (device → app)
+# Loop: node sync (device to app)
 
-A node appears on the DUT radio; assert it shows up in the app's node list.
+A node appears on the DUT radio; it must show up in the app's node list.
 
-**Stimulus:** a real beacon from the TESTER, or `push_fake_nodedb` injected on the DUT  
-**Oracle:** `android layout` over the app's Nodes screen shows the node's long/short name;
-backstop with `inspect(what="nodes")` on the DUT.
+Stimulus: a real beacon from the TESTER, or a simulated node from `inject`. Oracle: the Nodes screen via `app_view`, with `inspect(what="nodes")` on the DUT as backstop.
 
-## Option A — real beacon (most faithful)
+## Option A: real beacon
 
-```bash
-TESTER=/dev/cu.usbmodem101
-# The tester broadcasts NodeInfo/position periodically. Force a fresh one by sending any
-# broadcast, then wait for the DUT to learn it. Open the app's Nodes screen first.
-$MCP "$S" send "$TESTER" "nodeinfo-warmup-$(date +%s)"
-NAME="<tester long_name>"   # from: $MCP "$S" info $TESTER
-for t in $(seq 1 45); do
-  android layout 2>/dev/null | grep -q "$NAME" && { echo "LOOP node-sync PASS name=$NAME ~${t}s"; break; }
-  sleep 1
-done
+```text
+# Open the Nodes screen first.
+app(platform="android", action="open_url", url="nodes")
+
+# Make the tester announce itself, then wait for the DUT to learn it.
+send(node=<tester>, request="node_info")
+NAME = <the tester's long_name, from inspect(node=<tester>, what="summary")>
+app_view(platform="android", action="poll_for_text", token=NAME, timeout=45)
 ```
 
-## Option B — injected fake node (deterministic, no second radio)
+Match `LOOP node-sync PASS name=<NAME>` on `true`.
 
-`push_fake_nodedb` writes a synthetic node straight into the DUT radio's DB — the app sees
-it as if it arrived over the air. Good for testing the node-list UI without RF.
+## Option B: simulated node, no second radio
 
-```bash
-DUT=<dut serial port or tcp>
-# via the MCP tool (confirm-gated). Provide a unique node num + name token.
-$MCP -c "
-from meshtastic_mcp import server
-# tool: push_fake_nodedb(size, target='portduino'|'hardware', port=<hardware only>, ...)
-#       size is required and must be one of 250/500/1000/2000
-# call the underlying impl with a unique short/long name token, e.g. 'E2E-NODE-1234'
-"
-# then assert in the app:
-android layout | grep -q 'E2E-NODE-1234' && echo PASS || echo FAIL
+Run the DUT as a `sim` session and inject a node with a known name:
+
+```text
+sim(action="start", source="meshcon", port=4403)         # returns the session id
+app(platform="android", action="launch", address="t10.0.2.2:4403")
+inject(session_id=<id>, kind="nodeinfo", args={"id": "!0badf00d", "long_name": "E2E-NODE-1234", "short_name": "E2E1"})
+app_view(platform="android", action="poll_for_text", token="E2E-NODE-1234", timeout=30)
 ```
-> Check the exact `push_fake_nodedb` signature: `grep -n 'def push_fake_nodedb' \
-> src/meshtastic_mcp/tools/firmware.py` in a meshtastic-mcp checkout, and the impl it calls.
+
+An injection made before the app connects waits in `inject_queued` (see `sim_status`) and is written once it does.
 
 ## Device backstop
 
-Confirm the device truth independent of the app:
-```bash
-$MCP -c "from meshtastic_mcp import info,json; print(json.dumps(info.list_nodes('$DUT'),default=str))"
-```
-(Note: the `inspect` node *summary* has been observed to drop names; read the raw DB via a
-SerialInterface `iface.nodes` if you need long/short names reliably — see the main session log.)
+`inspect(node=<dut>, what="nodes")` shows the device's own node DB, independent of the app. For the sim, `sim_status(session_id=<id>)` shows `connected` and `injected`.
 
 ## Failure triage
 
-- Node in DUT `iface.nodes` but not in app → app node-list bug (filter, dedup, render).
-- Node missing from the DUT DB too → it never arrived (RF range / channel) or the inject failed.
+- Node in the DUT's node DB but not in the app: app node-list bug (filter, dedup, render).
+- Node missing from the DB too: it never arrived (range, channel) or the injection failed.

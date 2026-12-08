@@ -1,53 +1,28 @@
-# Loop: outbound message (app → device)
+# Loop: outbound message (app to device)
 
-Type+send a text in the app; assert the wire truth on the tester radio.
+Type and send a text in the app; assert the wire truth on the tester radio.
 
-**Stimulus:** `adb shell input` types the token in the app and taps send  
-**Oracle:** `query` over the recorder's `packets` view shows a `TEXT_MESSAGE_APP` from the DUT carrying `token`
+Stimulus: `app` types the token and taps send. Oracle: `wait_for` on the tester's `packets` view.
 
-## Steps
+```text
+TOKEN = "E2E-<epoch>"
+# 1. App stimulus.
+app(platform="android", action="open_url", url="messages")
+app(platform="android", action="type_text", selector="desc=Message", text=TOKEN)
+app(platform="android", action="tap", selector="desc=Send")
 
-```bash
-export MESHTASTIC_FIRMWARE_ROOT="$HOME/meshtastic/firmware"
-MCP="$MESHTASTIC_FIRMWARE_ROOT/mcp-server/.venv/bin/python"
-S="$HOME/.agents/skills/meshtastic-e2e/references/mesh_e2e.py"
-TESTER=/dev/cu.usbmodem101
-TOKEN="E2E-$(date +%s)"
-
-# 1. Start the device oracle in the background: hold the tester open + recorder capturing,
-#    while concurrently watching the recorder for the token.
-$MCP "$S" recorder "$TESTER" --secs 60 >/tmp/rec.json 2>/dev/null &
-REC=$!
-sleep 3   # let the interface come up and the recorder subscribe
-
-# 2. App stimulus: focus compose field, type token, tap send.
-android layout --pretty >/tmp/ui.json
-#   find the focusable compose field + the send button centers from /tmp/ui.json, e.g.:
-#   jq -r '.[] | select(.interactions|index("focusable")) | .center' /tmp/ui.json
-adb shell input tap <compose_cx> <compose_cy>     # field must report "focused"
-adb shell input text "$TOKEN"
-adb shell input tap <send_cx> <send_cy>
-
-# 3. Device oracle: poll the recorder for the token (bounded).
-$MCP "$S" watch-tx "$TOKEN" --secs 30              # prints PASS/FAIL line
-wait $REC 2>/dev/null
+# 2. Oracle: the tester's recorder must hold the token. since="-1m" covers a packet
+#    that arrived before this call connected.
+wait_for(stream="packets", node=<tester>, since="-1m", timeout_s=45,
+         where="portnum = 'TEXT_MESSAGE_APP' AND text LIKE '%TOKEN%'")
 ```
 
-## Notes
+`matched: true` is `LOOP outbound PASS token=<TOKEN>`. The selectors depend on the app build: read `app_view(action="ui_dump")` for the compose field and the send button and use their `text`, `desc` or `id`.
 
-- `watch-tx` greps the recorder's `packets` view for a `TEXT_MESSAGE_APP` packet whose JSON contains the
-  token. The recorder summarizes payloads as hex + matched text; a plaintext channel shows the
-  token directly. For an **encrypted DM to the tester**, the tester must be the destination and
-  hold the DUT's pubkey — otherwise the recorder logs the packet but can't surface the text.
-- Two processes touch the tester port here: the `recorder` invocation owns the SerialInterface;
-  `watch-tx` only reads the recorder JSONL (no port access), so there's no lock conflict.
-- Best practice: send to the **tester's node id** (directed) so delivery is unambiguous, after a
-  NodeInfo warmup broadcast.
+- Assert wire truth, not the delivery checkmark. In a flat virtual mesh a broadcast shows an error icon in the app even when delivered; see `emulator-lab.md`.
+- For an encrypted DM to the tester, the tester must be the destination and hold the DUT's public key, or the packet is recorded without its text. Send to the tester's node id after a NodeInfo warmup (`harness.md` section 3).
 
 ## Failure triage
 
-- Token never appears in `watch-tx` → did the app actually transmit? `android layout` right
-  after send should show the sent bubble in the app; drive the send by selector so a moved
-  button fails loudly instead of tapping the wrong spot.
-- App shows the sent bubble but tester never logs it → **RF/channel** (region/channel mismatch,
-  out of range, hop limit) — confirm with a `traceroute` between the two radios.
+- Token never matches: did the app transmit? `ui_dump` right after the send should show the sent bubble. Drive by selector so a moved button fails loudly.
+- App shows the bubble but the tester never records it: RF or channel (region, channel mismatch, range, hop limit). Check with `send(node=<dut>, request="traceroute", to=<tester id>)`.
