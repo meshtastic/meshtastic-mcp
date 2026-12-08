@@ -13,6 +13,8 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import sys
+import threading
 from collections.abc import Callable, Collection, Iterator
 from typing import Any, Protocol
 
@@ -28,6 +30,56 @@ class BackendError(RuntimeError):
     """A backend could not serve a request."""
 
 
+class _ThreadStdout:
+    """A `sys.stdout` that sends a thread's writes to its capture buffer, else to the stream
+    it replaced, so overlapping captures in a threaded server never restore a stale stdout."""
+
+    def __init__(self, base: Any) -> None:
+        self.base = base
+        self.local = threading.local()
+
+    def write(self, text: str) -> int:
+        buf = getattr(self.local, "buf", None)
+        return buf.write(text) if buf is not None else int(self.base.write(text))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.base, name)
+
+
+_install_lock = threading.Lock()
+_proxy: _ThreadStdout | None = None
+_capturing = 0
+
+
+@contextlib.contextmanager
+def capture_stdout() -> Iterator[io.StringIO]:
+    """Collect what this thread prints to stdout; other threads' output is untouched.
+
+    The proxy is `sys.stdout` only while some thread captures, and the last one out puts the
+    original back, so overlapping captures never restore a stale stream.
+    """
+    global _proxy, _capturing
+    with _install_lock:
+        if _proxy is None:
+            _proxy = _ThreadStdout(sys.stdout)
+            sys.stdout = _proxy
+        _capturing += 1
+        proxy = _proxy
+    buf = io.StringIO()
+    previous = getattr(proxy.local, "buf", None)
+    proxy.local.buf = buf
+    try:
+        yield buf
+    finally:
+        proxy.local.buf = previous
+        with _install_lock:
+            _capturing -= 1
+            if _capturing == 0:
+                if sys.stdout is proxy:
+                    sys.stdout = proxy.base
+                _proxy = None
+
+
 @contextlib.contextmanager
 def library_guard() -> Iterator[None]:
     """Turn meshtastic-python's refusals into a BackendError.
@@ -35,13 +87,12 @@ def library_guard() -> Iterator[None]:
     The library prints a refusal to stdout and calls `sys.exit`; on stdio, stdout is the MCP
     stream and the exit would end the server.
     """
-    printed = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(printed):
+    with capture_stdout() as printed:
+        try:
             yield
-    except SystemExit as exc:
-        said = printed.getvalue().strip() or f"exit {exc.code}"
-        raise BackendError(f"meshtastic-python refused the request: {said}") from None
+        except SystemExit as exc:
+            said = printed.getvalue().strip() or f"exit {exc.code}"
+            raise BackendError(f"meshtastic-python refused the request: {said}") from None
 
 
 class Backend(Protocol):

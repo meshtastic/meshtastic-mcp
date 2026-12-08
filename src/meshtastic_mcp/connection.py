@@ -391,20 +391,19 @@ def connect(port: str | None = None, timeout_s: float = 8.0, linger_s: float = 0
     on stdio that print corrupts the MCP stream and the exit ends the server. Every call
     made inside this block gets the refusal back as a `ToolError` instead.
     """
-    import io
-    from contextlib import redirect_stdout
-
     from fastmcp.exceptions import ToolError
 
-    printed = io.StringIO()
-    try:
-        with redirect_stdout(printed), _connect(port, timeout_s, linger_s) as iface:
-            yield iface
-    except SystemExit as exc:
-        said = printed.getvalue().strip() or f"exit {exc.code}"
-        raise ToolError(
-            f"meshtastic-python refused the request: {said}. Check the arguments and retry."
-        ) from None
+    from .backends import capture_stdout
+
+    with capture_stdout() as printed:
+        try:
+            with _connect(port, timeout_s, linger_s) as iface:
+                yield iface
+        except SystemExit as exc:
+            said = printed.getvalue().strip() or f"exit {exc.code}"
+            raise ToolError(
+                f"meshtastic-python refused the request: {said}. Check the arguments and retry."
+            ) from None
 
 
 @contextmanager
@@ -507,6 +506,7 @@ def _connect(port: str | None, timeout_s: float, linger_s: float) -> Iterator:
 
     iface = None
     ok = False
+    serial_key = _device_key_or_none(resolved)
     try:
         iface = _open_bounded(
             lambda: _resending(SerialInterface)(
@@ -519,7 +519,6 @@ def _connect(port: str | None, timeout_s: float, linger_s: float) -> Iterator:
             timeout_s + _OPEN_GRACE_S,
         )
         _remember(resolved, iface)
-        serial_key = _device_key_or_none(resolved)
         if serial_key is not None:
             _serial_held[serial_key] = resolved
         yield iface
@@ -531,7 +530,8 @@ def _connect(port: str | None, timeout_s: float, linger_s: float) -> Iterator:
             time.sleep(linger_s)
         if iface is not None:
             _close_bounded(iface)
-        _serial_held.pop(_device_key_or_none(resolved) or "", None)
+        if serial_key is not None:
+            _serial_held.pop(serial_key, None)
         try:
             lock.release()
         except RuntimeError:
