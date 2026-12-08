@@ -336,8 +336,8 @@ def _check_hub_leases(location: str, port: int) -> None:
         if not devices:
             try:
                 populated = uhubctl_mod.device_on_port(location, port)
-            except uhubctl_mod.UhubctlError:
-                populated = True  # can't see the slot: assume a board is there
+            except Exception:  # no uhubctl, or the slot is not visible: assume a board
+                populated = True
             if populated:
                 leases.check_any(lease)
     except leases.LeaseError as exc:
