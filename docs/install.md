@@ -57,7 +57,7 @@ Install or remove only the skills with `meshtastic-mcp skills install` and `mesh
 
 ```bash
 claude mcp add meshtastic -s user -- meshtastic-mcp
-claude mcp add meshtastic -s user -e MESHTASTIC_FIRMWARE_ROOT=$HOME/firmware -- meshtastic-mcp
+claude mcp add meshtastic -s user -e MESHTASTIC_FIRMWARE_ROOT=$HOME/firmware -e MESHTASTIC_MCP_TOOLSETS=core,app,hardware,replay,firmware -- meshtastic-mcp
 ```
 
 `-s project` writes `.mcp.json` in the current project instead. Restart Claude Code, then call `devices()`.
@@ -167,7 +167,7 @@ Set an environment variable per source tree to turn on the matching tools:
 
 | Variable | Turns on |
 | --- | --- |
-| `MESHTASTIC_FIRMWARE_ROOT` | Build, flash, boards and userPrefs (also needs PlatformIO) |
+| `MESHTASTIC_FIRMWARE_ROOT` | Makes the `firmware` toolset (build, boards, userPrefs) available; add it with `MESHTASTIC_MCP_TOOLSETS=all` or a list naming `firmware`. Also needs PlatformIO |
 | `MESHTASTIC_ANDROID_ROOT` | `build_android_apk.sh` and the Android app builds |
 | `MESHTASTIC_APPLE_ROOT` | `build_apple.sh` and the iOS Simulator app builds |
 
@@ -188,5 +188,5 @@ The build scripts under `scripts/` clone fresh when given no source directory, a
 Three skills ship in the package, and `meshtastic-mcp install` or `meshtastic-mcp skills install` copies them to `~/.agents/skills/`:
 
 - `meshtastic-device-ops`: discover, connect, configure, observe, recover and flash through the tools.
-- `meshtastic-e2e`: device and app end-to-end testing, with per-loop references, a device-plane helper, journey-driven UI and triage.
+- `meshtastic-e2e`: device and app end-to-end testing, with per-loop references, journey-driven UI and triage.
 - `meshtastic-org-knowledge`: questions that span the Meshtastic GitHub organization.

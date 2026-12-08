@@ -451,8 +451,7 @@ def _connect(port: str | None, timeout_s: float, linger_s: float) -> Iterator:
         lock = registry.port_lock(resolved)
         if not lock.acquire(blocking=False):
             raise ConnectionError(
-                f"TCP endpoint {resolved} is busy — another device operation "
-                "is in flight. Retry shortly."
+                f"{resolved} is busy: another device operation is in flight. Retry shortly."
             )
 
         iface = None
@@ -501,7 +500,7 @@ def _connect(port: str | None, timeout_s: float, linger_s: float) -> Iterator:
     lock = registry.port_lock(resolved)
     if not lock.acquire(blocking=False):
         raise ConnectionError(
-            f"Port {resolved} is busy — another device operation is in flight. Retry shortly."
+            f"{resolved} is busy: another device operation is in flight. Retry shortly."
         )
 
     iface = None

@@ -21,7 +21,7 @@ Measures the absolute transmit power of a Meshtastic node's PA with an Immersion
 ```python
 pa_meter_status()  # meter awake? noise floor?
 pa_measure(band="868", samples=20)  # spot-check a signal generator or an external TX
-pa_sweep(powers=[2, 8, 14, 20], attenuator_db=30, confirm=True)
+pa_sweep(powers=[2, 8, 14, 20], attenuator_db=30)
 ```
 
 Call `pa_meter_status` before a sweep. The meter runs on a battery and powers itself off on an idle timeout; the USB device then vanishes and re-enumerates on power-up, usually on the same port. A missing meter means asleep: wake it and rescan.

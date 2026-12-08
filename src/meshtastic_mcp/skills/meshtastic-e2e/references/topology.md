@@ -25,7 +25,7 @@ export MESHTASTIC_UHUBCTL_LOCATION_NRF52=1-1.3
 export MESHTASTIC_UHUBCTL_PORT_NRF52=3
 ```
 
-then `uhubctl_cycle(role="nrf52", confirm=True)`. On Linux, uhubctl needs its udev rules and the `dialout` group to run without root (`doctor` warns when they are missing).
+then `uhubctl_cycle(role="nrf52")`. On Linux, uhubctl needs its udev rules and the `dialout` group to run without root (`doctor` warns when they are missing).
 
 ## Preflight
 

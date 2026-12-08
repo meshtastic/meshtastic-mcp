@@ -43,7 +43,7 @@ tool that replaces it.
   the package reads) and `llms.txt` are written from the code.
 
 ### Changed
-- **Irreversible tools ask a person** - factory resets, erases, bootloader and 0x0 flashes,
+- **Irreversible tools ask a person** - factory resets, erases, bootloader and 0x0 flashes, nRF52 DFU `.zip` installs,
   `vanity_apply` and destructive `vendor` calls do not run on an agent's own `confirm=True`; a
   client that cannot ask is refused. `MESHTASTIC_MCP_CONFIRM=agent` lets an unattended bench
   confirm for itself.
@@ -68,7 +68,7 @@ tool that replaces it.
   dropped and every capture timed out.
 - **Snapshots keep owner and channels** - `config_snapshot` holds the owner and all eight channel
   slots, keys included, and a restore puts them back. Older snapshots still restore.
-- `nrf52_flash_uf2` flashes a bootloader self-update (`update-*.uf2`) instead of refusing it as
+- `install` with an `update-*.uf2` flashes a bootloader self-update instead of refusing it as
   built for the other SoftDevice.
 - A refusal from meshtastic-python (an unknown destination, a blank owner name, a section it
   cannot write) is a tool error, not the end of the server.

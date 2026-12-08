@@ -82,7 +82,7 @@ Serial DFU still works: `install(port, source={"file": "fw.zip"})` does the 1200
 
 ```text
 vendor(tool="nrfutil", args=["dfu", "serial", "--package", "fw.zip", "--port", "/dev/ttyACM0",
-                             "-b", "115200", "--singlebank"], confirm=True)
+                             "-b", "115200", "--singlebank"])
 ```
 
 A board whose USB serial has wedged fails the call within its timeout with a hint to power-cycle it; `uhubctl_cycle` on its hub port brings it back.

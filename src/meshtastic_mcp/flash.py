@@ -95,7 +95,7 @@ def _acquire_port(port: str, operation: str) -> threading.Lock:
     lock = registry.port_lock(port)
     if not lock.acquire(blocking=False):
         raise FlashError(
-            f"{operation}: port {port} is busy — another device operation is "
+            f"{operation}: port {port} is busy: another device operation is "
             "in flight. Retry shortly."
         )
     # Session check under the lock, the order serial_open uses: it registers

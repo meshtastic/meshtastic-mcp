@@ -752,7 +752,7 @@ def capture_start(
         lock = registry.port_lock(sniffer_port)
         if not lock.acquire(blocking=False):
             raise BleSnifferError(
-                f"Sniffer port {sniffer_port} is busy — another operation is in flight. "
+                f"Sniffer port {sniffer_port} is busy: another operation is in flight. "
                 "Retry shortly."
             )
         started = time.time()

@@ -4,7 +4,7 @@ An agent with this server can reboot, erase and reflash real radios, and it read
 
 ## The confirmation gate
 
-Every tool that can reboot, erase, reflash or rewrite a board takes a `confirm` argument. An agent can pass `confirm=True` for itself, so on its own it is not a human gate. The server asks the human instead whenever the client can show a prompt, and an irreversible tool never takes the agent's `confirm=True` as an answer.
+The tools listed under [Which actions are gated](#which-actions-are-gated) take a `confirm` argument; the other destructive tools, such as `configure`, `set_channel_url`, `touch_1200bps` and `send`, carry `destructiveHint` only. An agent can pass `confirm=True` for itself, so on its own it is not a human gate. The server asks the human instead whenever the client can show a prompt, and an irreversible tool never takes the agent's `confirm=True` as an answer.
 
 | Call | Client declared elicitation | Client cannot ask |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ The gate runs before the tool takes a port lock or starts a job. An answer count
 
 ### Which actions are gated
 
-- Asks for: `admin` restarts and resets, `install`, `inject_frame`, `pa_sweep`, `uhubctl_power` (`off` only), `uhubctl_cycle`, `push_fake_nodedb` (`target="hardware"` only), `nrf52_enter_uf2`, `nrf52_eject_uf2`.
+- Asks for: `admin` reboot, shutdown and resets, `install`, `inject_frame`, `pa_sweep`, `uhubctl_power` (`off` only), `uhubctl_cycle`, `push_fake_nodedb` (`target="hardware"` only), `nrf52_enter_uf2`, `nrf52_eject_uf2`.
 - Irreversible, so the human is asked even with `confirm=True`: the `admin` factory resets, `install` with `erase=True`, a bootloader update, a `.zip` or a `.bin`, `vanity_apply`, `atak_fleet_down` with `delete_clones=True`, `nrf52_factory_erase`, and every `vendor` call outside the read-only list.
 
 `vendor` looks at its subcommand first. `vendor(tool="esptool", args=["flash_id"])` never asks; `vendor(tool="esptool", args=["erase_flash"])` does. Only a short list of read-only subcommands runs without asking (esptool `chip_id`, `flash_id`, `read_mac` and the like, nrfutil `version` and `device list`, picotool `info`); any subcommand the list does not name asks, and counts as irreversible.

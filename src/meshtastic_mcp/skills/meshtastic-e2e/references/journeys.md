@@ -15,7 +15,7 @@ Shipped journeys, in `references/journeys/`:
 2. Execute each `<action>` in order. For each: dump the UI (`app_view(action="ui_dump")`), find the element by its semantic label, act with `app` (`tap` by `selector`), then verify the action's postcondition. If an element is genuinely absent the journey fails; do not improvise around it.
 3. Dismiss permission and onboarding dialogs whenever they appear; they are not journey steps. They can show up mid-flow, including during the first 30 s of mesh startup. On a debug build `app(action="launch", address=...)` skips onboarding and the connect confirmation.
 4. Where a journey says "the token", use a fresh `E2E-<epoch>` and keep both planes agreed on it.
-5. Emit `LOOP <name> <PASS|FAIL> token=... latency=...` exactly as the loop references do.
+5. Emit `LOOP <name> <PASS|FAIL> token=... latency=<ms>` exactly as the loop references do.
 
 ## Android journeys with Artemis
 
@@ -39,7 +39,7 @@ Artemis drives; the device plane decides. Never take Artemis's verdict as the jo
 
 Per journey:
 - `outbound`: a clean handoff. Every step is app-side and the device plane checks the self-report against the wire.
-- `inbound` and `node-sync`: the stimulus must land after the app is connected, and `mobile_run_task` is one-shot and cannot wait for a signal. Do not inject first and hope it is buffered. Make the journey's last action a bounded wait for the token, start the task, watch `sim_status` for `connected: true` with a client, and inject only then, while Artemis sits in that final wait. `node-sync.journey.xml` allows seeding before or during the journey; the `connected` check is what makes "before" safe.
+- `inbound` and `node-sync`: the stimulus must land after the app is connected, and `mobile_run_task` is one-shot and cannot wait for a signal. Make the journey's last action a bounded wait for the token, start the task, watch `sim_status` for `connected: true` with a client, and inject only then, while Artemis sits in that final wait. `node-sync.journey.xml` allows seeding before or during the journey; the `connected` check is what makes "before" safe.
 
 ## When to script instead
 

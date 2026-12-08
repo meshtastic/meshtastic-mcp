@@ -94,7 +94,7 @@ def serial_open(
     lock = registry.port_lock(port)
     if not lock.acquire(blocking=False):
         raise connection.ConnectionError(
-            f"Port {port} is busy — another device operation is in flight. Retry shortly."
+            f"Port {port} is busy: another device operation is in flight. Retry shortly."
         )
     try:
         active = registry.active_session_for_port(port)

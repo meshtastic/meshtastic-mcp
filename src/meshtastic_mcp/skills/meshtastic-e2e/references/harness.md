@@ -37,7 +37,7 @@ Both tools return `{platform, action, result}`.
 | Open a screen | `app(platform="android", action="open_url", url="messages")` |
 | Tap or type | `app(platform="android", action="tap", selector="text=Send")`, `action="type_text", selector="desc=Message", text=TOKEN, submit=True` |
 | Scroll to an element | `app(platform="android", action="scroll", until="text=Nodes")` |
-| App log | `app(action="clear_logcat")` before the stimulus, then `app_view(action="read_logcat", tags=[...], grep=...)` |
+| App log | `app(platform="android", action="clear_logcat")` before the stimulus, then `app_view(platform="android", action="read_logcat", tags=[...], grep=...)` |
 
 Rules:
 - Find elements by `selector` (`text=`, `desc=`, `id=`), not coordinates. A selector that matches nothing or several elements does nothing and says so; `match="first"` takes the first of several.
@@ -50,7 +50,7 @@ Rules:
 One line per loop, so a caller can parse it:
 
 ```
-LOOP <name> <PASS|FAIL> token=<...> latency=<ms> hops=<n>
+LOOP <name> <PASS|FAIL> token=<...> latency=<ms>
 ```
 
 On FAIL attach, for the same window: the app `ui_dump` and a screenshot at the deadline, and `query` over `packets` and `logs`. Classify it with `triage.md`.

@@ -37,15 +37,14 @@ A capability decides whether a tool registers at all, and its prerequisite must 
 
 | Capability | Prerequisite | Adds |
 | --- | --- | --- |
-| core | none | Discovery over serial, TCP and BLE, `inspect`, `configure`, `send`, `admin`, the recorder and its queries, replay, input events, uhubctl, `vendor` (esptool, nrfutil, picotool) and the nRF52 UF2 tools |
-| firmware | `MESHTASTIC_FIRMWARE_ROOT` and PlatformIO `pio` | Build, clean, flash, OTA, board listing and userPrefs |
-| android | the `android` CLI and `adb` | Android emulator and native-node orchestration for hardware-free e2e |
-| apple | `xcrun` (and `idb` for UI driving) | iOS Simulator and macOS app orchestration (`ios_*`). `screenshot_set_*` registers with this or android and captures matching screens from both, see [screenshot-set.md](screenshot-set.md) |
-| sdr | the `[sdr]` extra and an RTL-SDR dongle | The RF compliance oracle, see [rf-oracle.md](rf-oracle.md) |
-| tak | the meshtastic-tak SDK, which is not on PyPI: install it with the command `doctor` prints, or `uv sync --group tak` in a checkout | TAKPacketV2 zstd wire compression for the replay simulator's TAK squad and its CoT stream to ATAK |
-| sdk-cli | the Kotlin SDK headless CLI | An alternate device backend, see [sdk-cli-bridge.md](sdk-cli-bridge.md) |
-| discord | a read-only bot token (`$DISCORD_BOT_TOKEN` or `<user-config-dir>/meshtastic-mcp/discord.token`; `doctor` prints the path) | Read access to the Meshtastic Discord server, see [discord.md](discord.md) |
-| ble-sniffer | an nRF Sniffer for Bluetooth LE dongle (Nordic VID `0x1915`, PID `0x522A`) and Nordic's `nrfutil-ble-sniffer` plugin | `ble_sniff_start` and `ble_sniff_stop` capture the phone-to-node BLE link from outside both ends, and `job` follows a capture. `ble_sniff_status` is always registered. See [ble-sniffer.md](ble-sniffer.md) |
-| mvgrind | the `mvgrind` binary and an OpenCL driver | `vanity_grind_*` searches for a vanity node number or app color. `vanity_preview` and `vanity_apply` are always registered. See [vanity.md](vanity.md) |
+| core | none | Device intents over serial, TCP and BLE (`devices`, `inspect`, `configure`, `send`, `admin`), the recorder and its queries, `sim` and `inject`, uhubctl, `vendor` (esptool, nrfutil, picotool), `install` and the nRF52 UF2 tools |
+| firmware | `MESHTASTIC_FIRMWARE_ROOT` and PlatformIO `pio` | `build`, `clean`, board listing and userPrefs |
+| android | the `android` CLI and `adb` | `android_docs_*`, `android_version_lookup`, `android_render_compose_preview` and the ATAK fleet (`atak_fleet_*`); `app` drives the Android emulator and app |
+| apple | `xcrun` (and `idb` for UI driving) | `screenshot_set_start`, which captures matching screens from iOS and Android, see [screenshot-set.md](screenshot-set.md); `app` drives the iOS Simulator and app |
+| sdr | the `[sdr]` extra and an RTL-SDR dongle | The RF compliance oracle (`rf_scan`, `rf_confirm_tx`), see [rf-oracle.md](rf-oracle.md) |
+| tak | the meshtastic-tak SDK, which is not on PyPI: install it with the command `doctor` prints, or `uv sync --group tak` in a checkout | TAKPacketV2 zstd wire compression for the `sim` TAK squad and its CoT stream to ATAK |
+| sdk-cli | the Kotlin SDK headless CLI | An alternate device backend (`MESHTASTIC_MCP_BACKEND=sdk`), see [sdk-cli-bridge.md](sdk-cli-bridge.md) |
+| ble-sniffer | an nRF Sniffer for Bluetooth LE dongle (Nordic VID `0x1915`, PID `0x522A`) and Nordic's `nrfutil-ble-sniffer` plugin | `ble_sniff_start` captures the phone-to-node BLE link from outside both ends, and `job` follows a capture. `ble_sniff_status` is always registered. See [ble-sniffer.md](ble-sniffer.md) |
+| mvgrind | the `mvgrind` binary and an OpenCL driver | `vanity_grind_start` searches for a vanity node number or app color. `vanity_preview` and `vanity_apply` are always registered. See [vanity.md](vanity.md) |
 
 On macOS, a Homebrew `librtlsdr` is the osmocom fork and lacks `rtlsdr_set_dithering`, so `import rtlsdr` fails. The `[sdr]` extra bundles `pyrtlsdrlib`, which avoids this and is preferred by the loader.

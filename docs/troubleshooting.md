@@ -6,7 +6,7 @@ The server logs one line per tool call to stderr: the tool, its target radio, th
 
 ## A port is busy
 
-Symptom: a tool fails with `Port <port> is busy: another device operation is in flight. Retry shortly.`
+Symptom: a tool fails with `<target> is busy: another device operation is in flight. Retry shortly.`
 
 Cause: the server allows one call per serial port at a time. A second call fails at once instead of queuing, so a poll loop or two agents on one radio collide.
 

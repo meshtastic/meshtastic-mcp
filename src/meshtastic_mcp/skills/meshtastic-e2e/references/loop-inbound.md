@@ -17,7 +17,7 @@ send(node=<tester>, text=TOKEN)
 app_view(platform="android", action="poll_for_text", token=TOKEN, timeout=30)
 ```
 
-`true` is `LOOP inbound PASS token=<TOKEN> latency=<s>`; `false` is `LOOP inbound FAIL`. On iOS read `app_view(platform="ios", action="ui_dump")` in a loop until the token appears.
+`true` is `LOOP inbound PASS token=<TOKEN> latency=<ms>`; `false` is `LOOP inbound FAIL`. On iOS read `app_view(platform="ios", action="ui_dump")` in a loop until the token appears.
 
 - A directed DM needs the NodeInfo warmup in `harness.md` section 3, or the phone cannot decrypt it.
 - A broadcast lands on the primary channel; the app must be viewing that channel.

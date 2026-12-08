@@ -17,7 +17,7 @@ app_view(platform="android", action="screen")                          # confirm
 inspect(node=<dut>, what="lora")
 
 # 4. Flash persistence: reboot and read again.
-admin(node=<dut>, action="reboot", confirm=True)                       # waits until the radio answers
+admin(node=<dut>, action="reboot")                       # waits until the radio answers
 inspect(node=<dut>, what="lora")
 ```
 

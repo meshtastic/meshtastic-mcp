@@ -38,7 +38,7 @@ A running Android emulator with Meshtastic-Android, and a booted iOS Simulator w
 
 ## Connecting the iOS app by hand
 
-`app(platform="ios", action="open_url", port=<port>)` opens the app's connect link for a host-side TCP node, `meshtastic://meshtastic/connections?address=t127.0.0.1:<port>`. With a `sim` node on that port, the app shows "Connect to this device?"; confirm it with `app(platform="ios", action="tap", ...)` or by hand, and the app streams the same simulated mesh the Android emulator gets at `10.0.2.2:<port>`. iOS may first ask "Open in Meshtastic?", which `ios_open_url` confirms when idb is installed (`confirmed_open_sheet`). Connect links need Meshtastic-Apple 2.7.28 or later. `ios_screenshot` then captures the screen, with `appearance` and `clean_status_bar` as above, both of which stay set on the simulator.
+`app(platform="ios", action="open_url", port=<port>)` opens the app's connect link for a host-side TCP node, `meshtastic://meshtastic/connections?address=t127.0.0.1:<port>`. With a `sim` node on that port, the app shows "Connect to this device?"; confirm it with `app(platform="ios", action="tap", ...)` or by hand, and the app streams the same simulated mesh the Android emulator gets at `10.0.2.2:<port>`. iOS may first ask "Open in Meshtastic?", which the `app` tool's `open_url` action confirms when idb is installed (`confirmed_open_sheet`). Connect links need Meshtastic-Apple 2.7.28 or later. `app_view(platform="ios", action="screenshot")` then captures the screen, with `appearance` and `clean_status_bar` as above, both of which stay set on the simulator.
 
 ## Failure modes
 

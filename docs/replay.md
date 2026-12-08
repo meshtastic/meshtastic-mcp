@@ -148,9 +148,9 @@ The typed kinds build one packet type each; every parameter is in [tools.md](too
 - `fileinfo` sends a raw `FileInfo` FromRadio message, which firmware sends only during the handshake. Use `count` (each entry gets a distinct `file_name` suffix) or a huge `file_name` or negative `size_bytes` to probe a client's manifest handling.
 - `client_notification` sends a top-level `ClientNotification`. `variant` is `low_entropy_key` (default), `duplicated_public_key`, `key_verification_number_request`, `key_verification_number_inform`, `key_verification_final` or `text`; `level` is `DEBUG` to `CRITICAL`.
 
-## Hardware-free e2e with native nodes
+## Hardware-free e2e
 
-Portduino `meshtasticd` native nodes run as TCP daemons (`:4403`) and mesh over UDP multicast (`224.0.0.69:4403`) with no LoRa hardware. The Android emulator connects over TCP to `10.0.2.2:<port>` as its radio, and the server connects to other native nodes as testers. Every e2e loop (inbound and outbound message, node sync, config write-back, resilience) runs in software, and fits a Linux CI runner. The orchestration is in `src/meshtastic_mcp/emulator/native_node.py`, and the bundled `meshtastic-e2e` skill drives it.
+For e2e runs against a simulated radio, see [e2e.md](e2e.md).
 
 ## Failure modes
 

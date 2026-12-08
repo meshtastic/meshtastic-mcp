@@ -26,7 +26,8 @@ gh repo list meshtastic --limit 100 --json name,description \
 
 ```bash
 # README for a repo
-gh repo view meshtastic/<repo> --json description,readme --jq '.readme'
+gh repo view meshtastic/<repo> --json description --jq .description
+gh api repos/meshtastic/<repo>/readme --jq .content | base64 -d
 
 # Arbitrary file
 gh api repos/meshtastic/<repo>/contents/README.md --jq '.content' | base64 -d

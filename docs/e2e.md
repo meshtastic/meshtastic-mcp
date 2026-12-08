@@ -21,6 +21,7 @@ sim(action="stop", session_id=<id>)
 - `inject` pushes one packet or FromRadio message into the running session, so a test can trigger exactly the feature it checks.
 - `fuzz` on `sim` mixes malformed and hostile packets into the stream to test the app's decoder.
 - A source can be a real recorded capture instead of a synthetic mesh, replayed at any speed.
+- Native `meshtasticd` nodes (`emulator-lab.md` in the `meshtastic-e2e` skill) give a software mesh over UDP multicast that fits a Linux CI runner; the Android emulator connects to one at `10.0.2.2:<port>`.
 
 Every `sim` parameter, the synthetic-mesh profile and the fuzz presets are in [replay.md](replay.md). Matching Android and iOS screenshots on one mesh are in [screenshot-set.md](screenshot-set.md).
 

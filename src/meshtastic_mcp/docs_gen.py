@@ -133,11 +133,15 @@ def render_reference(tools: list[dict[str, Any]]) -> str:
 
 
 def render_toolsets(tools: list[dict[str, Any]]) -> str:
+    from . import toolsets
+
     rows = ["| Toolset | Tools |", "| --- | --- |"]
     for group in _group_order(tools):
         names = ", ".join(
             f"[`{t['name']}`](docs/tools.md#{t['name']})" for t in tools if t["toolset"] == group
         )
+        if group == toolsets.LEGACY:
+            names = "[listed in tools.md](docs/tools.md#legacy)"
         rows.append(f"| `{group}` | {names} |")
     return "\n".join(rows)
 

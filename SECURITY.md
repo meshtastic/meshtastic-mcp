@@ -9,7 +9,7 @@ Report security issues privately through GitHub Security Advisories
 
 An agent using this server can erase and reflash real radios, and it reads text that strangers wrote. [docs/safety.md](docs/safety.md) covers the controls in full; these are the boundaries the project treats as security-relevant.
 
-**The confirmation gate.** Every destructive tool is `confirm`-gated and annotated `destructiveHint`. `confirm=True` is an argument an agent can pass for itself, so the human gate is the elicitation prompt the server sends when the client can ask. Irreversible tools ask a person even with `confirm=True`, unless the server runs with `MESHTASTIC_MCP_CONFIRM=agent`. Any path that bypasses the gate is a security bug.
+**The confirmation gate.** Every destructive tool is annotated `destructiveHint`; the tools that reboot, erase or reflash a board (listed in [docs/safety.md](docs/safety.md)) are also `confirm`-gated. `confirm=True` is an argument an agent can pass for itself, so the human gate is the elicitation prompt the server sends when the client can ask. Irreversible tools ask a person even with `confirm=True`, unless the server runs with `MESHTASTIC_MCP_CONFIRM=agent`. Any path that bypasses the gate is a security bug.
 
 **The serve token.** Over `meshtastic-mcp serve` each client declares its own capabilities, so the prompt is not a human gate there. The bearer token is the boundary, and anyone holding it can run every tool the server exposes. See [docs/serve.md](docs/serve.md).
 

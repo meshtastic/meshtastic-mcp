@@ -91,7 +91,7 @@ One reaction by hand: `inject(session_id=sid, kind="text", args={"body": "👍",
 ## Oracles
 
 - Visible UI text: `app_view(action="poll_for_text", token=...)` for device rows, hop lists, reaction counts, node counts. When the tree is empty (map overlays, Canvas), take `app_view(action="screenshot")` and read it.
-- App log: `app(action="clear_logcat")` before the stimulus so a prior run cannot match, then `app_view(action="read_logcat", tags=[...], grep=<regex>)` for dispatch, workers and lifecycle events.
+- App log: `app(platform="android", action="clear_logcat")` before the stimulus so a prior run cannot match, then `app_view(platform="android", action="read_logcat", tags=[...], grep=<regex>)` for dispatch, workers and lifecycle events.
 - System notifications (geofence enter and exit, message alerts, ANRs): `adb shell dumpsys notification --noredact`, matching the title or text line.
 
 ## Gotchas
@@ -101,5 +101,5 @@ One reaction by hand: `inject(session_id=sid, kind="text", args={"body": "👍",
 - An `achieved_rate` below `target_rate` at a modest rate means the reader is the bottleneck, not the pacer: a backgrounded app stops draining its socket and back-pressures the send, which shows as a disconnect.
 - Map overlays need the F-Droid (OSMDroid) flavor. Google Maps tiles do not render in an emulator without a key, so circle and box overlays and traceroute flyovers are invisible; build `assembleFdroidDebug` for offline-tile assertions. The alert and traceroute logic is flavor-independent (assert via notifications or the log list).
 - On an x86_64 emulator use the `universal` debug APK when the build has no x86_64 split.
-- Clear app state for a clean run (`adb shell pm clear <pkg>`): the app keeps its node DB across sessions, so stale nodes linger. Re-grant runtime permissions after, or reinstall through `app(action="install")`.
+- Clear app state for a clean run (`adb shell pm clear <pkg>`): the app keeps its node DB across sessions, so stale nodes linger. Re-grant runtime permissions after, or reinstall through `app(platform="android", action="install")`.
 - Driving Settings with a `sim` attached: the default sim injects traceroute responses that open a modal over the screen under test. Start it with `sim_profile={"traceroute_pairs_per_hour": 0}`.

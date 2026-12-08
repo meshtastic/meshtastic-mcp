@@ -20,7 +20,7 @@ A bench is one host with radios attached and several agents or people using them
 
 ## Reading the server log
 
-Every tool call leaves one line in the server's log: the tool, its target, the client, how long it took, and for a failure, why. Argument values are never logged, only their names. On a systemd bench:
+Every tool call leaves one line in the server's log: the tool, its target, the client, how long it took, and for a failure, why. No argument value is logged except the target. On a systemd bench:
 
 ```bash
 journalctl --user -u meshtastic-mcp.service --since -1h -o cat | grep meshtastic_mcp.calls

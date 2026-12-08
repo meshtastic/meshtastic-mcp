@@ -11,7 +11,7 @@ Needs a USB hub with per-port power switching and `uhubctl` installed (`topology
 # 2. Find the tester's hub port.
 uhubctl_list()
 # 3. Cut power; the app must mark the node offline.
-uhubctl_power(action="off", location="1-1.3", port=3, confirm=True)
+uhubctl_power(action="off", location="1-1.3", port=3)
 # Poll app_view(platform="android", action="ui_dump") for up to 60 s until the tester's row shows offline or a stale last-heard time.
 # 4. Restore power; the radio must come back with the same node number.
 uhubctl_power(action="on", location="1-1.3", port=3)
@@ -19,7 +19,7 @@ devices()                                  # the tester re-enumerates under the 
 inspect(node=<tester>)                     # same node_num as before
 ```
 
-`uhubctl_cycle(location=..., port=..., delay_s=2, confirm=True)` does off then on in one call.
+`uhubctl_cycle(location=..., port=..., delay_s=2)` does off then on in one call.
 
 PASS: the app marks the node offline, then shows it again after power returns, with an unchanged `node_num`.
 
