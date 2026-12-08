@@ -176,7 +176,7 @@ def esptool_chip_info(port: str) -> dict[str, Any]:
 
 def esptool_erase_flash(port: str, confirm: bool = False) -> dict[str, Any]:
     """Full-chip erase. Leaves the device unbootable until reflashed."""
-    _require_confirm(confirm, "esptool_erase_flash")
+    _require_confirm(confirm, f"esptool erase_flash on {port}")
     connection.reject_if_tcp(port, "esptool_erase_flash")
     binary = config.esptool_bin()
     # esptool v5 uses `erase-flash`, older uses `erase_flash`. Try the new name
@@ -194,7 +194,7 @@ def esptool_raw(args: list[str], port: str | None = None, confirm: bool = False)
     connection.reject_if_tcp(port, "esptool_raw")
     subcommand = _unsafe_call(args, ESPTOOL_READ_ONLY, _ESPTOOL_VALUE_FLAGS)
     if subcommand:
-        _require_confirm(confirm, f"esptool {subcommand}")
+        _require_confirm(confirm, f"esptool {' '.join(args)}" + (f" on {port}" if port else ""))
 
     binary = config.esptool_bin()
     full_args: list[str] = []
@@ -301,7 +301,7 @@ def _touch_into_dfu(device: str) -> None:
 
 
 def nrfutil_dfu(port: str, package_path: str, confirm: bool = False) -> dict[str, Any]:
-    _require_confirm(confirm, "nrfutil_dfu")
+    _require_confirm(confirm, f"nrfutil dfu of {package_path} onto {port}")
     connection.reject_if_tcp(port, "nrfutil_dfu")
     pkg = Path(package_path).expanduser()
     if not pkg.is_file():
@@ -333,7 +333,7 @@ def nrfutil_raw(args: list[str], confirm: bool = False) -> dict[str, Any]:
         raise ToolError("args must not be empty")
     subcommand = _unsafe_call(args, NRFUTIL_READ_ONLY, _NRFUTIL_VALUE_FLAGS, depth=2)
     if subcommand:
-        _require_confirm(confirm, f"nrfutil {subcommand}")
+        _require_confirm(confirm, f"nrfutil {' '.join(args)}")
     binary = config.nrfutil_bin()
     return _run(binary, args, timeout=_TIMEOUT_LONG)
 
@@ -388,7 +388,7 @@ def picotool_info(port: str | None = None) -> dict[str, Any]:
 
 
 def picotool_load(uf2_path: str, confirm: bool = False) -> dict[str, Any]:
-    _require_confirm(confirm, "picotool_load")
+    _require_confirm(confirm, f"picotool load {uf2_path}")
     uf2 = Path(uf2_path).expanduser()
     if not uf2.is_file():
         raise ToolError(f"UF2 not found: {uf2}")
@@ -401,6 +401,6 @@ def picotool_raw(args: list[str], confirm: bool = False) -> dict[str, Any]:
         raise ToolError("args must not be empty")
     subcommand = _unsafe_call(args, PICOTOOL_READ_ONLY, _PICOTOOL_VALUE_FLAGS)
     if subcommand:
-        _require_confirm(confirm, f"picotool {subcommand}")
+        _require_confirm(confirm, f"picotool {' '.join(args)}")
     binary = config.picotool_bin()
     return _run(binary, args, timeout=_TIMEOUT_LONG)

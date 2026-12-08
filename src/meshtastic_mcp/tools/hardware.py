@@ -68,12 +68,13 @@ def serial_open(
 ) -> dict[str, Any]:
     """Open a `pio device monitor` session reading from `port`.
 
-    Needs PlatformIO and `MESHTASTIC_FIRMWARE_ROOT`. On Windows, where pio's monitor
-    refuses to run without a terminal, the session reads the port with pyserial instead
-    and applies no filters. The session holds the port until `serial_close`, so the admin
-    tools cannot use it meanwhile. Returns `{session_id, resolved_baud, resolved_filters,
-    env}`: the `session_id` for `serial_close`, plus the baud and filters that apply. The
-    output lands in the recorder for `query`.
+    Needs PlatformIO and `MESHTASTIC_FIRMWARE_ROOT`, except on Windows, where pio's monitor
+    refuses to run without a terminal: there the session reads the port with pyserial
+    instead, needs neither, and applies no filters. The session holds the port until
+    `serial_close`, so the admin tools cannot use it meanwhile. Returns `{session_id,
+    resolved_baud, resolved_filters, env}`: the `session_id` for `serial_close`, plus the
+    baud and filters that apply. The output lands in the recorder for `query`. A monitor
+    that exits at open (port busy, pio error) is a tool error carrying its output.
 
     Args:
         port: The serial port to read.
@@ -102,6 +103,12 @@ def serial_open(
                 f"Port {port} is held by serial session {active.id}. Call `serial_close` first."
             )
         session = serial_session.open_session(port=port, baud=baud, env=env, filters=filters)
+        died = serial_session.startup_failure(session)
+        if died is not None:
+            raise ToolError(
+                f"the serial monitor for {port} exited at open: {died}\n"
+                "Check that nothing else holds the port, then retry."
+            )
         registry.register_session(session)
     finally:
         lock.release()
@@ -973,6 +980,24 @@ def _install(
     return {**out, **_await_radio(port)}
 
 
+def _install_irreversible(source: dict[str, Any], erase: bool) -> bool:
+    """Whether `source` asks a person even with `confirm=True`, as `vendor` and
+    `nrf52_flash_uf2` treat the same image: an erase, a bootloader update, a DFU package
+    or an image at 0x0. Decided before the gate; refuses an `erase` the file path ignores."""
+    if "file" not in source:
+        return erase
+    path = str(source["file"])
+    ext = os.path.splitext(path)[1].lower()
+    if erase and ext in (".uf2", ".zip"):
+        raise ToolError(
+            f"erase does not apply to a {ext} file: it only wipes an ESP32 build or a .bin at "
+            "0x0. Wipe an nRF52 with nrf52_factory_erase, or drop erase."
+        )
+    if ext == ".uf2":
+        return bool(nrf52_bootloader.uf2_file_info(path).get("is_bootloader_update")) or erase
+    return erase or ext in (".zip", ".bin")
+
+
 def _uf2_drive_or_none(port: str) -> dict[str, Any] | None:
     try:
         return _uf2_drive(port)
@@ -997,9 +1022,11 @@ async def install(
     app and keeps config, `erase=True` does a full erase and factory flash; nRF52 and RP2040
     upload through PlatformIO, which does the bootloader touch) or `{"file": "<path>"}`
     (`.uf2` through the nRF52 UF2 drive, entering UF2 mode first; `.zip` through nrfutil DFU;
-    `.bin` written at 0x0 by esptool). After a good write it waits for the board to answer and
-    returns the `firmware_version` it now reports. Requires confirm=True, or the user's answer
-    when the client can ask; `erase` is irreversible. Runs as a `flashes` job: after a cancel
+    `.bin` written at 0x0 by esptool; `erase` is refused for `.uf2` and `.zip`). After a
+    good write it waits for the board to answer and returns the `firmware_version` it now
+    reports. Requires confirm=True, or the user's answer when the client can ask; `erase`, a
+    bootloader update (`update-*.uf2`), a `.zip` and a `.bin` are irreversible and always ask
+    a person. Runs as a `flashes` job: after a cancel
     or timeout follow its `job_id` with `job`, since a flash cannot be stopped mid-write.
 
     Returns `{job_id, method, exit_code, stdout_tail, stderr_tail, back?, firmware_version?,
@@ -1022,12 +1049,17 @@ async def install(
             "installing a git ref or a release is not supported yet: the firmware tree is shared, "
             "so build that ref in your own checkout, or download the release, and pass the file"
         )
+    try:
+        port = connection.resolve_port(port)
+    except connection.ConnectionError as exc:
+        raise ToolError(str(exc)) from exc
     label = source.get("env") or os.path.basename(str(source.get("file")))
+    irreversible = await _off_loop(lambda: _install_irreversible(source, erase))
     pending = await confirm_mod.gate(
         ctx,
         f"{'erase and ' if erase else ''}install {label} onto {port}",
         confirm,
-        irreversible=erase,
+        irreversible=irreversible,
     )
     if pending is not None:
         return cast(InstallResult, pending)

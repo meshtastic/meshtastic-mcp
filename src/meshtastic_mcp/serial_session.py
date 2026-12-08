@@ -8,8 +8,8 @@ Why pio instead of raw pyserial: pio applies the board's monitor_filters —
 etc. Raw pyserial would give us bytes; pio gives us developer-grade logs.
 
 Each session runs `pio device monitor` in a subprocess, with a daemon reader
-thread draining stdout into a bounded ring buffer. Callers pull lines via
-`serial_read` using a cursor that survives across calls.
+thread draining stdout into a bounded ring buffer and publishing each line for the
+recorder, which is where `query` reads it. `serial_read` pages the buffer by cursor.
 
 pio's monitor refuses to run unless its stdout is a tty, and Windows has no pty
 to give it, so there the subprocess is a pyserial tail of the port instead: raw
@@ -37,6 +37,7 @@ except ImportError:  # pragma: no cover - Windows fallback
 
 _BUFFER_MAX_LINES = 10_000
 _POLL_NEW_PORT_TIMEOUT_S = 3.0
+_STARTUP_GRACE_S = 0.5
 
 # Child for hosts without pty support: argv is `port baud`, raw lines go to stdout.
 # The banner, like pio's `--- Terminal on` line, comes after open(), which discards
@@ -280,6 +281,24 @@ def open_session(
     t.start()
     session._thread = t
     return session
+
+
+def startup_failure(session: SerialSession, grace_s: float | None = None) -> str | None:
+    """The output tail of a monitor child that exits within the grace window, else `None`.
+
+    A child that dies at open (port busy, pio error) is closed here, so the caller can report
+    it instead of handing back a session that will never produce a line.
+    """
+    try:
+        session.proc.wait(timeout=_STARTUP_GRACE_S if grace_s is None else grace_s)
+    except subprocess.TimeoutExpired:
+        return None
+    if session._thread is not None:
+        session._thread.join(timeout=1)
+    with session.lock:
+        tail = "\n".join(list(session.buffer)[-20:])
+    close_session(session)
+    return tail or f"exit code {session.proc.returncode}, no output"
 
 
 def read_session(

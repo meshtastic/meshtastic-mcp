@@ -916,7 +916,11 @@ async def admin(
         what, irreversible = gated
         pending = await confirm_mod.gate(
             ctx,
-            what.format(node=dest or node or "the default radio"),
+            what.format(
+                node=f"{dest} via {node or 'the default radio'}"
+                if dest
+                else node or "the default radio"
+            ),
             confirm,
             irreversible=irreversible,
         )
