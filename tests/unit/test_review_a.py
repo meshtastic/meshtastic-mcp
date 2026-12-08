@@ -99,6 +99,29 @@ def test_erase_with_a_file_the_flasher_cannot_erase_for_is_refused_before_asking
     assert installs == []
 
 
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [("missing.uf2", "no file at"), ("bootloader.bin", "not a factory image")],
+)
+def test_a_file_install_cannot_use_is_refused_before_asking(
+    installs, tmp_path, monkeypatch, name, message
+) -> None:
+    """Regression: these checks ran after the gate, so a person approved an install that then
+    failed on the file."""
+    path = str(tmp_path / name)
+    if name.endswith(".bin"):
+        _file(tmp_path, name, b"x")
+    asked: list[str] = []
+
+    async def no_gate(ctx, what, **kwargs):
+        asked.append(what)
+
+    monkeypatch.setattr(hardware.confirm_mod, "gate", no_gate)
+    result = _call_install({"port": PORT, "source": {"file": path}, "confirm": True})
+    assert result.is_error and message in _text(result)
+    assert asked == []
+
+
 def test_install_flashes_the_port_a_device_name_resolves_to(installs, tmp_path) -> None:
     path = _file(tmp_path, "app.uf2", _uf2(nrf52_bootloader.FAMILY_NRF52840_APP, 0x26000))
     result = _call_install({"port": "rak4631-1a2b", "source": {"file": path}, "confirm": True})

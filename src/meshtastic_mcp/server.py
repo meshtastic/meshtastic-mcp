@@ -140,6 +140,11 @@ def _ports_in_args(args: Any) -> list[str]:
         for a in args
         if isinstance(a, str) and a.startswith(tuple(f + "=" for f in _PORT_FLAGS))
     }
+    found |= {  # the attached short form, `-p/dev/ttyUSB0`
+        a[2:]
+        for a in args
+        if isinstance(a, str) and a.startswith("-p") and len(a) > 2 and a[2] != "="
+    }
     if len(found) > 1:
         raise ToolError(f"args name more than one port ({', '.join(sorted(found))}); pass one.")
     return sorted(found)

@@ -41,6 +41,32 @@ def test_overlapping_library_guards_leave_stdout_printing_to_the_real_stream(cap
     assert capsys.readouterr().out == "after\n"
 
 
+def test_another_threads_print_survives_a_stream_whose_write_returns_none(monkeypatch) -> None:
+    """Regression: the proxy did `int(base.write(text))`, so a wrapper returning None made every
+    print from a thread that was not capturing raise TypeError while a capture was open."""
+    got: list[str] = []
+    monkeypatch.setattr(sys, "stdout", types.SimpleNamespace(write=got.append, flush=lambda: None))
+    errors: list[BaseException] = []
+    inside, printed = threading.Event(), threading.Event()
+
+    def other() -> None:
+        inside.wait(5)
+        try:
+            print("from the reader thread")
+        except TypeError as exc:
+            errors.append(exc)
+        printed.set()
+
+    t = threading.Thread(target=other)
+    t.start()
+    with backends.capture_stdout():
+        inside.set()
+        printed.wait(5)
+    t.join(5)
+    assert errors == []
+    assert "from the reader thread" in "".join(got)
+
+
 def test_each_thread_gets_its_own_refusal_text() -> None:
     seen: dict[str, str] = {}
     barrier = threading.Barrier(2, timeout=5)

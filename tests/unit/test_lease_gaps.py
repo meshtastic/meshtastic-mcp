@@ -79,6 +79,20 @@ def test_vendor_args_naming_a_second_port_are_refused_even_when_both_are_mine(
     assert len(forwarded) == 1
 
 
+def test_vendor_args_naming_a_leased_port_in_the_attached_short_form_are_refused(
+    server, forwarded
+) -> None:
+    leases.claim(THEIRS, holder="eval run")
+    with pytest.raises(ToolError, match="leased to eval run"):
+        _run(
+            server,
+            "vendor",
+            None,
+            {"tool": "esptool", "port": MINE, "args": ["-p" + THEIRS, "flash_id"]},
+        )
+    assert forwarded == []
+
+
 def test_wait_for_checks_its_port_when_fastmcp_fills_node_with_none(server, forwarded) -> None:
     leases.claim(MINE, holder="eval run")
     with pytest.raises(ToolError, match="leased to eval run"):

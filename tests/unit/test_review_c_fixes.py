@@ -50,7 +50,8 @@ def test_read_back_follows_an_edit_that_a_delete_shifts_down() -> None:
     edited = channel_pb2.Channel(index=3, role=channel_pb2.Channel.Role.SECONDARY)
     edited.settings.name = "five"
     channels = [channel_pb2.Channel(index=i) for i in range(8)]
-    channels[2].CopyFrom(edited)  # where the radio holds it after the delete
+    channels[2].CopyFrom(edited)  # where the radio holds it after the delete,
+    channels[2].index = 2  # renumbered as meshtastic-python's _fixupChannels does
     node = SimpleNamespace(channels=channels, localConfig=config_pb2.Config())
     iface = SimpleNamespace(
         localNode=node, myInfo=mesh_pb2.MyNodeInfo(my_node_num=1), nodesByNum={}
@@ -80,6 +81,13 @@ def test_bytes_fields_take_base64_and_hex_prefixes_like_the_cli() -> None:
     assert protopath.coerce_scalar(_bytes_field(), "0x" + key.hex()) == key
     with pytest.raises(protopath.PathError, match="base64:"):
         protopath.coerce_scalar(_bytes_field(), "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
+
+
+def test_invalid_base64_is_refused_rather_than_clearing_the_field() -> None:
+    """Regression: fromStr decodes leniently, so `base64:!!!!` became empty bytes and cleared
+    the key."""
+    with pytest.raises(protopath.PathError, match="not valid base64"):
+        protopath.coerce_scalar(_bytes_field(), "base64:!!!!")
 
 
 ME, PEER = 0x3A14AA13, 0xC2C91376

@@ -9,6 +9,8 @@ rest walk protobuf fields. Enum fields accept their names (`"US"` for `lora.regi
 
 from __future__ import annotations
 
+import base64
+import binascii
 import inspect
 from typing import Any
 
@@ -102,7 +104,13 @@ def coerce_scalar(field: pb_descriptor.FieldDescriptor, value: Any) -> Any:
             return bytes(value)
         from meshtastic.util import fromStr  # the parser `meshtastic --set` uses
 
-        parsed = fromStr(str(value))
+        text = str(value)
+        if text.startswith("base64:"):
+            try:  # fromStr decodes leniently, so junk would clear the field
+                base64.b64decode(text[len("base64:") :], validate=True)
+            except binascii.Error as exc:
+                raise PathError(f"{field.name}: `{text}` is not valid base64") from exc
+        parsed = fromStr(text)
         if isinstance(parsed, bytes):
             return parsed
         raise PathError(

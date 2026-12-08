@@ -429,7 +429,13 @@ def _read_back(plan: _Plan, iface: Any) -> tuple[dict[str, Any], dict[str, Any]]
             continue  # a delete shifts the later slots up; nothing stays to compare
         shifted = index - sum(1 for d in deleted if d < index)  # edits land before the deletes
         live = channels[shifted] if shifted < len(channels) else None
-        same = live is not None and live.SerializeToString() == new.SerializeToString()
+        if live is not None:
+            moved = type(new)()
+            moved.CopyFrom(new)
+            moved.index = live.index  # meshtastic-python renumbers the slots after a delete
+            same = live.SerializeToString() == moved.SerializeToString()
+        else:
+            same = False
         if not same:
             mismatches[f"channel.{index}"] = {
                 "wanted": _channel_dict(new),

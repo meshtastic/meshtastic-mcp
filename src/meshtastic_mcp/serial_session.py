@@ -37,7 +37,7 @@ except ImportError:  # pragma: no cover - Windows fallback
 
 _BUFFER_MAX_LINES = 10_000
 _POLL_NEW_PORT_TIMEOUT_S = 3.0
-_STARTUP_GRACE_S = 0.5
+_STARTUP_GRACE_S = 1.5  # pio with an env takes about 0.5 s to give up on a dead port
 
 # Child for hosts without pty support: argv is `port baud`, raw lines go to stdout.
 # The banner, like pio's `--- Terminal on` line, comes after open(), which discards

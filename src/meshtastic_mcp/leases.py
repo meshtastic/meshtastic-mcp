@@ -90,7 +90,7 @@ def device_key(port: str) -> str:
 
     if is_tcp_port(port):
         endpoint = normalize_tcp_endpoint(port)
-        for loopback in ("localhost", "[::1]", "127.0.0.1"):
+        for loopback in ("localhost", "127.0.0.1"):
             endpoint = endpoint.replace(f"tcp://{loopback}:", "tcp://127.0.0.1:", 1)
         return "tcp:" + endpoint
     real = _real(port)

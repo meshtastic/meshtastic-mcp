@@ -945,8 +945,7 @@ def _install(
             )
     else:
         path = str(source["file"])
-        if not os.path.isfile(path):
-            raise ToolError(f"no file at {path}")
+        _check_install_file(path)
         ext = os.path.splitext(path)[1].lower()
         if ext == ".uf2":
             method = "uf2"
@@ -959,14 +958,6 @@ def _install(
             method = "nrfutil dfu"
             res = hw_tools.nrfutil_dfu(port, path, confirm=True)
         elif ext == ".bin":
-            # Only a factory image starts at 0x0; anything else there replaces the bootloader.
-            name = os.path.basename(path)
-            if not fnmatch.fnmatch(name, "firmware-*.factory.bin"):
-                raise ToolError(
-                    f"{name} is not a factory image, and writing it at 0x0 would replace the "
-                    "bootloader: pass the release's firmware-<board>-<version>.factory.bin, "
-                    "or install a build with env"
-                )
             method = "esptool write_flash"
             args = ["write_flash"] + (["--erase-all"] if erase else []) + ["0x0", path]
             res = hw_tools.esptool_raw(args, port=port, confirm=True)
@@ -980,6 +971,20 @@ def _install(
     return {**out, **_await_radio(port)}
 
 
+def _check_install_file(path: str) -> None:
+    """Refuse a missing file, and a `.bin` that is not a factory image: only a factory image
+    starts at 0x0, and anything else there replaces the bootloader."""
+    if not os.path.isfile(path):
+        raise ToolError(f"no file at {path}")
+    name = os.path.basename(path)
+    if name.lower().endswith(".bin") and not fnmatch.fnmatch(name, "firmware-*.factory.bin"):
+        raise ToolError(
+            f"{name} is not a factory image, and writing it at 0x0 would replace the "
+            "bootloader: pass the release's firmware-<board>-<version>.factory.bin, "
+            "or install a build with env"
+        )
+
+
 def _install_irreversible(source: dict[str, Any], erase: bool) -> bool:
     """Whether `source` asks a person even with `confirm=True`, as `vendor` and
     `nrf52_flash_uf2` treat the same image: an erase, a bootloader update, a DFU package
@@ -987,6 +992,7 @@ def _install_irreversible(source: dict[str, Any], erase: bool) -> bool:
     if "file" not in source:
         return erase
     path = str(source["file"])
+    _check_install_file(path)
     ext = os.path.splitext(path)[1].lower()
     if erase and ext in (".uf2", ".zip"):
         raise ToolError(

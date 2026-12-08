@@ -40,7 +40,12 @@ class _ThreadStdout:
 
     def write(self, text: str) -> int:
         buf = getattr(self.local, "buf", None)
-        return buf.write(text) if buf is not None else int(self.base.write(text))
+        if buf is not None:
+            return buf.write(text)
+        if self.base is None:  # pythonw has no stdout
+            return len(text)
+        written = self.base.write(text)  # some wrappers return None
+        return len(text) if written is None else int(written)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.base, name)
