@@ -100,7 +100,14 @@ def coerce_scalar(field: pb_descriptor.FieldDescriptor, value: Any) -> Any:
     if t == FT.TYPE_BYTES:
         if isinstance(value, (bytes, bytearray)):
             return bytes(value)
-        return str(value).encode("utf-8")
+        from meshtastic.util import fromStr  # the parser `meshtastic --set` uses
+
+        parsed = fromStr(str(value))
+        if isinstance(parsed, bytes):
+            return parsed
+        raise PathError(
+            f"{field.name} is bytes: pass `base64:<base64>` or `0x<hex>` (empty clears it)"
+        )
     raise PathError(f"{field.name}: unsupported field type {t}")
 
 
