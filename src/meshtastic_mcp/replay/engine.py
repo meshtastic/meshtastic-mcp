@@ -428,6 +428,7 @@ class ReplaySession:
         # re-adds a node the next time it's heard, the replay keeps them gone for the rest of
         # the session: left out of the node DB on reconnect, their packets dropped.
         self._removed_nodes: set[int] = set()
+        self._injected_senders: set[int] = set()  # a node that spoke by inject() answers acks
         # Seconds between a want_ack send and the Routing packet that resolves it.
         self._ack_delay: tuple[float, float] = (0.5, 1.5)
         # Held across a sender's removed check and its write, and around a removal, so no
@@ -1023,11 +1024,8 @@ class ReplaySession:
         timer.start()
 
     def _live_node_nums(self) -> set[int]:
-        return {
-            n.num & 0xFFFFFFFF
-            for n in self.capture.nodes
-            if n.num & 0xFFFFFFFF not in self._removed_nodes
-        }
+        nums = {n.num & 0xFFFFFFFF for n in self.capture.nodes} | self._injected_senders
+        return nums - self._removed_nodes
 
     def _handle_traceroute(self, pkt: mesh_pb2.MeshPacket, send: Any) -> None:
         """Synthesise a RouteDiscovery response to a client traceroute request.
@@ -1262,6 +1260,8 @@ class ReplaySession:
         (`maybe_corrupt_frame`) still applies if the session has `fuzz` configured.
         """
         for fr in messages:
+            if fr.HasField("packet"):
+                self._injected_senders.add(getattr(fr.packet, "from") & 0xFFFFFFFF)
             self._inject_fr_q.put(fr)
         return len(messages)
 
@@ -1291,6 +1291,7 @@ class ReplaySession:
         are delivered on connect.
         """
         for mp in packets:
+            self._injected_senders.add(getattr(mp, "from") & 0xFFFFFFFF)
             self._inject_q.put((mp, channel, fuzz))
         return len(packets)
 
