@@ -13,6 +13,7 @@ reboot counter in `MyNodeInfo` only counts on ESP32, and reads 0 on nRF52.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import re
@@ -386,10 +387,18 @@ def _apply(plan: _Plan, iface: Any, node: Any = None, num: int | None = None) ->
     if transacted:
         node.beginSettingsTransaction()
         time.sleep(PACE_S)
-    for send in writes:
-        send()
+    try:
+        for send in writes:
+            send()
+            if transacted:
+                time.sleep(PACE_S)
+    except BaseException:
         if transacted:
-            time.sleep(PACE_S)
+            # The firmware has no abort and applies each write as it arrives; leaving the
+            # transaction open would hold the saves until its idle timeout, so close it.
+            with contextlib.suppress(Exception):
+                node.commitSettingsTransaction()
+        raise
     if transacted:
         node.commitSettingsTransaction()
     return transacted
@@ -414,10 +423,12 @@ def _read_back(plan: _Plan, iface: Any) -> tuple[dict[str, Any], dict[str, Any]]
         if owner.get(key) != wanted:
             mismatches[f"owner.{key}"] = {"wanted": wanted, "read_back": owner.get(key)}
     channels = (node.channels or []) if plan.channels else []
+    deleted = [i for i, ch in plan.channels.items() if ch is None]
     for index, new in plan.channels.items():
-        live = channels[index] if index < len(channels) else None
         if new is None:
             continue  # a delete shifts the later slots up; nothing stays to compare
+        shifted = index - sum(1 for d in deleted if d < index)  # edits land before the deletes
+        live = channels[shifted] if shifted < len(channels) else None
         same = live is not None and live.SerializeToString() == new.SerializeToString()
         if not same:
             mismatches[f"channel.{index}"] = {
