@@ -184,6 +184,37 @@ def test_mono_reassembles_across_chunks() -> None:
     assert canvas.complete
 
 
+def test_mono_480x320_tft_frame_is_accepted() -> None:
+    # A 3.5" 480x320 TFT under BaseUI (Makerfabs Nomad) sends 19200 B, above the old 16384 B cap,
+    # in chunks no larger than DisplayFrame.data.
+    width, height = 480, 320
+    total = width * height // 8
+    canvas = dm._MirrorCanvas()
+    for offset in range(0, total, 200):
+        size = min(200, total - offset)
+        canvas.handle(
+            _frame(
+                width=width,
+                height=height,
+                fmt=dm.FORMAT_MONO_VLSB,
+                total=total,
+                data=b"\x01" * size,
+                offset=offset,
+            )
+        )
+    assert canvas.complete
+    assert (canvas.width, canvas.height, canvas.frames) == (width, height, 1)
+
+
+def test_mono_frame_beyond_the_firmware_16_bit_size_is_rejected() -> None:
+    # 1024x1024 fits the panel-edge bound but is 131072 B, more than the firmware can ever send.
+    canvas = dm._MirrorCanvas()
+    canvas.handle(
+        _frame(width=1024, height=1024, fmt=dm.FORMAT_MONO_VLSB, total=131072, data=b"\x00" * 8)
+    )
+    assert not canvas.complete
+
+
 def test_mono_size_must_match_the_declared_geometry() -> None:
     canvas = dm._MirrorCanvas()
     # 8x8 is 8 bytes; a frame claiming 9 is lying about one of the three.

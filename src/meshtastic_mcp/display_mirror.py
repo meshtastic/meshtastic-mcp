@@ -107,8 +107,9 @@ _PIXELS_PER_PAGE = 8
 # Sanity bound on a panel edge; the largest real Meshtastic panel is 800x480.
 _MAX_PANEL_EDGE = 1024
 
-# A mono frame is 1bpp, so this is far above any real panel (320x240 = 9600 B).
-_MAX_MONO_BYTES = 16384
+# The firmware's frame size is 16-bit (ScreenMirror refuses a larger framebuffer). A 480x320 TFT
+# under BaseUI is 19200 B, so a tighter cap silently drops every frame from it.
+_MAX_MONO_BYTES = 0xFFFF
 
 # A single rect can at most cover the largest panel we accept.
 _MAX_RECT_BYTES = _MAX_PANEL_EDGE * _MAX_PANEL_EDGE * 2
