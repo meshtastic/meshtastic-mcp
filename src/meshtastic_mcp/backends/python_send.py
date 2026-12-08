@@ -52,15 +52,32 @@ def _check_dest(iface: Any, dest: str | int) -> None:
 
 
 class _Reply:
-    """The first answer to a packet. `on_response` is a plain function because meshtastic-python
-    reads the callback's `__name__`."""
+    """The answer to a packet. `on_response` is a plain function because meshtastic-python
+    reads the callback's `__name__`.
 
-    def __init__(self) -> None:
+    With `watch=(iface, my_num)` an implicit ack from our own radio (a neighbor's rebroadcast)
+    is kept but does not end the wait: meshtastic-python drops a response handler once it has
+    called it, so the handler is put back to see the destination's own ack."""
+
+    def __init__(self, watch: tuple[Any, int] | None = None) -> None:
         self.done = threading.Event()
         self.packet: dict[str, Any] | None = None
 
         def on_response(packet: dict[str, Any]) -> None:
             self.packet = packet
+            decoded = packet.get("decoded") or {}
+            routing = decoded.get("routing") or {}
+            request_id = decoded.get("requestId")
+            if (
+                watch is not None
+                and request_id is not None
+                and packet.get("from") == watch[1]
+                and routing.get("errorReason", "NONE") == "NONE"
+            ):
+                add = getattr(watch[0], "_addResponseHandler", None)
+                if add is not None:
+                    add(request_id, on_response, ackPermitted=True)
+                    return
             self.done.set()
 
         self.on_response = on_response
@@ -191,7 +208,7 @@ def send(
         my_num = iface.myInfo.my_node_num
         _check_dest(iface, dest)
         dest_num = _num(dest)
-        reply = _Reply()
+        reply = _Reply((iface, my_num) if kind == "text" and want_ack else None)
         common: dict[str, Any] = {"channelIndex": channel, "hopLimit": hop_limit}
         waits = want_ack or kind == "request"
         if kind == "text":
