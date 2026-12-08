@@ -303,7 +303,7 @@ async def app_view(
 
 
 @app_drive_tool()
-@meta("destructive", open_world=True)
+@meta("destructive", open_world=True, port="not_device")
 async def app(
     platform: Platform,
     action: Literal[

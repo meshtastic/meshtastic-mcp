@@ -138,7 +138,7 @@
   "destructive": true,
   "idempotent": false,
   "open_world": true,
-  "port": "device",
+  "port": "not_device",
   "read_only": false,
   "title": "App",
   "toolset": "app"

@@ -125,10 +125,11 @@ class _AnnotationTransform(Transform):
 _PORT_FLAGS = ("--port", "-p")
 
 
-def _port_in_args(args: Any) -> str | None:
-    """The one port `args` names; a tool takes the last of several, so two are refused."""
+def _ports_in_args(args: Any) -> list[str]:
+    """The port `args` names, to be checked besides `port`; a tool takes the last of several, so
+    two are refused."""
     if not isinstance(args, list):
-        return None
+        return []
     found = {
         value
         for flag, value in itertools.pairwise(args)
@@ -141,7 +142,7 @@ def _port_in_args(args: Any) -> str | None:
     }
     if len(found) > 1:
         raise ToolError(f"args name more than one port ({', '.join(sorted(found))}); pass one.")
-    return next(iter(found), None)
+    return sorted(found)
 
 
 def _takes_device_port(tool: Tool) -> bool:
@@ -155,17 +156,25 @@ def _takes_device_port(tool: Tool) -> bool:
 async def _with_lease_for(tool_name: str, lease: str | None, kwargs: dict[str, Any]) -> Any:
     from fastmcp.tools.tool_transform import forward
 
-    port = kwargs.get("node", kwargs.get("port")) or _port_in_args(kwargs.get("args"))
+    named = kwargs.get("node") or kwargs.get("port")
+    ports = ([named] if named else []) + _ports_in_args(kwargs.get("args"))
+    # A value that is not a port string (an int TCP port on `app`) is not a device to check.
+    targets: list[str | None] = [p for p in ports if isinstance(p, str)] or (
+        [] if named else [None]
+    )
     try:
-        # A BLE radio has no lease key until the registry records its BLE identity.
-        resolved = None if (port or "").startswith("ble:") else connection.resolve_port(port)
-    except connection.ConnectionError:
-        resolved = None  # the tool reports the missing or ambiguous port itself
-    try:
-        if resolved is not None:
-            await anyio.to_thread.run_sync(leases.check, resolved, lease)
-        elif not port and tool_meta.of(tool_name).port == "finds_own":
-            await anyio.to_thread.run_sync(leases.check_any, lease)
+        for port in targets:
+            try:
+                # A BLE radio has no lease key until the registry records its BLE identity.
+                resolved = (
+                    None if (port or "").startswith("ble:") else connection.resolve_port(port)
+                )
+            except connection.ConnectionError:
+                resolved = None  # the tool reports the missing or ambiguous port itself
+            if resolved is not None:
+                await anyio.to_thread.run_sync(leases.check, resolved, lease)
+            elif not port and tool_meta.of(tool_name).port == "finds_own":
+                await anyio.to_thread.run_sync(leases.check_any, lease)
     except leases.LeaseError as exc:
         raise ToolError(str(exc)) from exc
     token = leases.CURRENT.set(lease)
@@ -216,6 +225,11 @@ app.add_transform(_AnnotationTransform())
 
 
 # ---------- MCP resources (readable context, no tool round-trip) -----------
+def _refuse_if_leased() -> None:
+    """A resource carries no lease handle, so it reads only a radio nobody has claimed."""
+    leases.check(connection.resolve_port(None), None)
+
+
 @app.resource(
     "meshtastic://doctor",
     name="Environment doctor report",
@@ -264,6 +278,7 @@ def _resource_device_info() -> str:
     import json
 
     try:
+        _refuse_if_leased()
         read = backends.for_target(None).read(None, ["summary"], None, "brief", 8.0)
         return json.dumps(read.get("summary") or read, indent=2, default=str)
     except Exception as exc:
@@ -280,6 +295,7 @@ def _resource_device_nodes() -> str:
     import json
 
     try:
+        _refuse_if_leased()
         read = backends.for_target(None).read(None, ["nodes"], None, "brief", 8.0)
         return json.dumps(read.get("nodes") or read, indent=2, default=str)
     except Exception as exc:

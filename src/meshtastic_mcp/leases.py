@@ -79,13 +79,21 @@ def file_lock(path: Path) -> Iterator[None]:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
+def _real(port: str) -> str:
+    """Resolve symlinks of a filesystem path; a bare name such as `COM3` has no cwd to join."""
+    return os.path.realpath(port) if os.path.isabs(port) else port
+
+
 def device_key(port: str) -> str:
     """The identity a lease is held on: USB VID:PID:serial, else the resolved path or endpoint."""
     from .connection import is_tcp_port, normalize_tcp_endpoint
 
     if is_tcp_port(port):
-        return "tcp:" + normalize_tcp_endpoint(port)
-    real = os.path.realpath(port)
+        endpoint = normalize_tcp_endpoint(port)
+        for loopback in ("localhost", "[::1]", "127.0.0.1"):
+            endpoint = endpoint.replace(f"tcp://{loopback}:", "tcp://127.0.0.1:", 1)
+        return "tcp:" + endpoint
+    real = _real(port)
     # macOS lists each serial device twice; /dev/tty.X and /dev/cu.X are one board.
     if real.startswith("/dev/tty."):
         real = "/dev/cu." + real[len("/dev/tty.") :]
@@ -105,7 +113,7 @@ def _usb_key(real: str, ports: list[Any]) -> str | None:
         return f"{info.vid or 0:04x}:{info.serial_number}"
 
     for info in ports:
-        if os.path.realpath(info.device) != real or not info.serial_number:
+        if _real(info.device) != real or not info.serial_number:
             continue
         key = "usb:" + ident(info)
         # USB-UART bridges often share a placeholder serial such as `0001`; the hub path
@@ -131,7 +139,7 @@ def _key_for(port: str) -> str:
     if not key.startswith("dev:"):
         return key
     now = time.time()
-    real = os.path.realpath(port)
+    real = _real(port)
     name = os.path.basename(port)
     for path in _dir().glob("*.json"):
         record = _read(path)
@@ -140,7 +148,7 @@ def _key_for(port: str) -> str:
         assert record is not None
         serial = record.get("serial") or ""
         claimed = record.get("port", "")
-        if claimed == port or os.path.realpath(claimed) == real:
+        if claimed == port or _real(claimed) == real:
             return str(record["device"])
         if len(serial) >= 8 and serial in name:
             return str(record["device"])
@@ -178,6 +186,10 @@ def claim(
     """Take a device, or renew the lease `lease` on it. Raises `LeaseError` if another holds it."""
     if not 0 < ttl_s <= MAX_TTL_S:
         raise LeaseError(f"ttl_s must be between 1 and {MAX_TTL_S}")
+    if port.startswith("ble:"):
+        raise LeaseError(
+            "BLE radios can't be leased yet; claim the same radio's serial port or TCP endpoint."
+        )
     now = time.time()
     with _store_lock():
         key = _key_for(port)
