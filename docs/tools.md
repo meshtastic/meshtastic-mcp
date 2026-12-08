@@ -496,7 +496,6 @@ it with reading untrusted mesh content in one task without a human review. Retur
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `lease` | string | `null` | The handle from `claim` while you hold this device; omit for a device nobody has claimed. |
 | `platform` | `android` \| `ios` \| `desktop` | required | The app to drive: "android", "ios" or "desktop". |
 | `action` | `tap` \| `swipe` \| `type_text` \| `scroll` \| `key` \| `install` \| `launch` \| `clear_logcat` \| `boot` \| `open_url` \| `connect` \| `send_text` | required | What to do; the actions each platform supports are listed above. |
 | `serial` | string | `null` | Android adb serial; omit to target the emulator. |
@@ -889,9 +888,11 @@ Install firmware on a board, picking the flasher from the board, and read back i
 app and keeps config, `erase=True` does a full erase and factory flash; nRF52 and RP2040
 upload through PlatformIO, which does the bootloader touch) or `{"file": "<path>"}`
 (`.uf2` through the nRF52 UF2 drive, entering UF2 mode first; `.zip` through nrfutil DFU;
-`.bin` written at 0x0 by esptool). After a good write it waits for the board to answer and
-returns the `firmware_version` it now reports. Requires confirm=True, or the user's answer
-when the client can ask; `erase` is irreversible. Runs as a `flashes` job: after a cancel
+`.bin` written at 0x0 by esptool; `erase` is refused for `.uf2` and `.zip`). After a
+good write it waits for the board to answer and returns the `firmware_version` it now
+reports. Requires confirm=True, or the user's answer when the client can ask; `erase`, a
+bootloader update (`update-*.uf2`), a `.zip` and a `.bin` are irreversible and always ask
+a person. Runs as a `flashes` job: after a cancel
 or timeout follow its `job_id` with `job`, since a flash cannot be stopped mid-write.
 
 Returns `{job_id, method, exit_code, stdout_tail, stderr_tail, back?, firmware_version?,
@@ -1024,12 +1025,13 @@ Destructive, open world.
 
 Open a `pio device monitor` session reading from `port`.
 
-Needs PlatformIO and `MESHTASTIC_FIRMWARE_ROOT`. On Windows, where pio's monitor
-refuses to run without a terminal, the session reads the port with pyserial instead
-and applies no filters. The session holds the port until `serial_close`, so the admin
-tools cannot use it meanwhile. Returns `{session_id, resolved_baud, resolved_filters,
-env}`: the `session_id` for `serial_close`, plus the baud and filters that apply. The
-output lands in the recorder for `query`.
+Needs PlatformIO and `MESHTASTIC_FIRMWARE_ROOT`, except on Windows, where pio's monitor
+refuses to run without a terminal: there the session reads the port with pyserial
+instead, needs neither, and applies no filters. The session holds the port until
+`serial_close`, so the admin tools cannot use it meanwhile. Returns `{session_id,
+resolved_baud, resolved_filters, env}`: the `session_id` for `serial_close`, plus the
+baud and filters that apply. The output lands in the recorder for `query`. A monitor
+that exits at open (port busy, pio error) is a tool error carrying its output.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
