@@ -638,7 +638,8 @@ def send(
     want_ack and the radio's own hop limit, which firmware needs to answer. A direct text with
     `want_ack=True` waits for the routing ACK: `delivery` is `delivered` (the destination
     acknowledged), `relayed` (only our radio heard a neighbor rebroadcast it), `nak:<reason>`
-    or `no_ack`. A broadcast is never acknowledged; `wait_for_tx=True` looks for the
+    or `no_ack`; `relayed` comes only after the full `wait_s`, so pass a short one when leaving
+    the radio is enough. A broadcast is never acknowledged; `wait_for_tx=True` looks for the
     firmware's `Started Tx` log line instead, which needs `security.debug_log_api_enabled`.
     A radio cannot see its own sends in the recorder's packets; check a second radio with
     `wait_for`.

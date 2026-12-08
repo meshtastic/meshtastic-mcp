@@ -1209,7 +1209,7 @@
   "destructive": true,
   "idempotent": false,
   "open_world": true,
-  "port": "not_device",
+  "port": "hub",
   "read_only": false,
   "title": "USB Hub Port Cycle",
   "toolset": "hardware"
@@ -1227,7 +1227,7 @@
   "destructive": true,
   "idempotent": false,
   "open_world": true,
-  "port": "not_device",
+  "port": "hub",
   "read_only": false,
   "title": "USB Hub Port Power",
   "toolset": "hardware"

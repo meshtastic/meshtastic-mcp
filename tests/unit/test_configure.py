@@ -308,3 +308,23 @@ def test_a_library_exit_becomes_a_tool_error_and_prints_nothing(radio, monkeypat
     with pytest.raises(ToolError, match="No valid config with name lora"):
         core.configure(changes={"lora.region": "EU_868"})
     assert capsys.readouterr().out == ""
+
+
+def test_a_write_the_library_refuses_names_the_snapshot_to_restore(radio, monkeypatch) -> None:
+    """Regression: the error dropped the snapshot saved just before the writes, the one
+    `configure(restore=...)` needs once a half-applied transaction has been committed."""
+    store = radio.store
+
+    def refuse_mqtt(section, value):
+        if section == "mqtt":
+            print("Error: mqtt refused")
+            raise SystemExit(1)
+        store(section, value)
+
+    monkeypatch.setattr(radio, "store", refuse_mqtt)
+    with pytest.raises(ToolError) as exc:
+        core.configure(changes={"device.role": "ROUTER", "mqtt.enabled": True})
+    message = str(exc.value)
+    assert "mqtt refused" in message
+    names = [s["name"] for s in config_snapshot.list_snapshots()]
+    assert len(names) == 1 and f"configure(restore='{names[0]}')" in message

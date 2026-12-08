@@ -153,7 +153,7 @@ def _ports_in_args(args: Any) -> list[str]:
 def _takes_device_port(tool: Tool) -> bool:
     props = (tool.parameters or {}).get("properties", {})
     mode = tool_meta.of(tool.name).port
-    if mode == "finds_own":
+    if mode in ("finds_own", "hub"):
         return True
     return ("port" in props or "node" in props) and mode == "device"
 
@@ -167,6 +167,8 @@ async def _with_lease_for(tool_name: str, lease: str | None, kwargs: dict[str, A
     targets: list[str | None] = [p for p in ports if isinstance(p, str)] or (
         [] if named else [None]
     )
+    if tool_meta.of(tool_name).port == "hub":
+        targets = []  # its port is a hub port; the tool checks the boards behind it
     try:
         for port in targets:
             try:
@@ -232,7 +234,13 @@ app.add_transform(_AnnotationTransform())
 # ---------- MCP resources (readable context, no tool round-trip) -----------
 def _refuse_if_leased() -> None:
     """A resource carries no lease handle, so it reads only a radio nobody has claimed."""
-    leases.check(connection.resolve_port(None), None)
+    try:
+        leases.check(connection.resolve_port(None), None)
+    except leases.LeaseError as exc:
+        raise leases.LeaseError(
+            f"{exc} A resource cannot carry a lease: the holder reads it with "
+            "`inspect` and its lease handle."
+        ) from exc
 
 
 @app.resource(

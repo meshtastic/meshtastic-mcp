@@ -31,8 +31,8 @@ class BackendError(RuntimeError):
 
 
 class _ThreadStdout:
-    """A `sys.stdout` that sends a thread's writes to its capture buffer, else to the stream
-    it replaced, so overlapping captures in a threaded server never restore a stale stdout."""
+    """A `sys.stdout` that sends a thread's writes to its capture buffer, else to stderr, so
+    overlapping captures in a threaded server never restore a stale stdout."""
 
     def __init__(self, base: Any) -> None:
         self.base = base
@@ -42,9 +42,12 @@ class _ThreadStdout:
         buf = getattr(self.local, "buf", None)
         if buf is not None:
             return buf.write(text)
-        if self.base is None:  # pythonw has no stdout
+        # Another thread's print (the library's reader thread) goes to stderr: on stdio, stdout
+        # is the MCP stream, and keeping it off depends on mcp diverting fd 1.
+        err = sys.stderr
+        if err is None:  # pythonw has no stderr
             return len(text)
-        written = self.base.write(text)  # some wrappers return None
+        written = err.write(text)  # some wrappers return None
         return len(text) if written is None else int(written)
 
     def __getattr__(self, name: str) -> Any:

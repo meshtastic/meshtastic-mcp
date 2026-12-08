@@ -9,9 +9,9 @@ All notable changes are documented here. Format loosely follows
 - `install` asks a person before a bootloader `.uf2`, a `.zip` DFU or a `.bin` at 0x0, refuses `erase` with a `.uf2` or `.zip`, and takes device names.
 - Vendor and remote `admin` prompts name the port, args and local radio, so a retry with other arguments is asked again.
 - `serial_open` raises with the monitor's output when it exits at open, instead of returning a dead session.
-- The lease check covers a `--port` in `vendor` args, `wait_for(port=...)` and the `meshtastic://device/*` resources; `app` no longer crashes it; `localhost` and `127.0.0.1` share a lease; a `ble:` claim is refused.
-- A radio whose port vanished before close no longer stays marked as open over serial, and overlapping connections capture library output per thread.
-- A failed `configure` write still closes the settings transaction, and an edit read back after a lower channel delete compares the shifted slot.
+- The lease check covers `uhubctl_power` off and `uhubctl_cycle` on the hub port behind a leased board, a `--port` in `vendor` args, `wait_for(port=...)` and the `meshtastic://device/*` resources; `app` no longer crashes it; `localhost` and `127.0.0.1` share a lease; a `ble:` claim is refused.
+- A radio whose port vanished before close no longer stays marked as open over serial, and overlapping connections capture library output per thread; another thread's prints go to stderr, never the MCP stream.
+- A failed `configure` write still closes the settings transaction and names the snapshot to restore, and an edit read back after a lower channel delete compares the shifted slot.
 - A direct `send` with `want_ack` waits for the destination's ack instead of stopping at our own radio's implicit one.
 - `configure` takes bytes values as `base64:` or `0x` hex, as the meshtastic CLI does.
 - The replay sim acks a reply to a node that injected a packet instead of answering `MAX_RETRANSMIT`.

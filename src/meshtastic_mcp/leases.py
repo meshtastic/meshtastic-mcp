@@ -285,6 +285,17 @@ def check(port: str, lease: str | None) -> None:
         raise LeaseError(_held_message(record, now))
 
 
+def check_others(port: str, lease: str | None) -> None:
+    """Refuse when someone other than `lease` holds `port`; an unleased port passes either way,
+    for a call such as a hub power cut that reaches every board behind it."""
+    now = time.time()
+    record = _read(_path(_key_for(port)))
+    if _live(record, now):
+        assert record is not None
+        if record["lease"] != lease:
+            raise LeaseError(_held_message(record, now))
+
+
 def check_any(lease: str | None) -> None:
     """Refuse a device call that names no port while someone else leases a device here."""
     now = time.time()

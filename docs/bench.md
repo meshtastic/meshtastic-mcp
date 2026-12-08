@@ -11,7 +11,7 @@ When the server runs as a systemd unit, its `PATH` comes from the unit, not your
 ## Names, leases and calls
 
 - Each radio gets a stable name, `<model>-<last four hex of its node id>`, the first time a connection reaches it. Every tool takes the name in place of a port, and it follows the board across re-enumeration. `devices()` lists them without opening a port. Rename one with `meshtastic-mcp devices --name`.
-- `claim` takes a radio for one session. Another session's device calls on it are refused until `release`, or until the lease runs out. A lease follows the board into its bootloader. Pass the handle `claim` returned as `lease` on your own calls. A person can list leases with `meshtastic-mcp leases` and end one with `meshtastic-mcp leases --break <name>`.
+- `claim` takes a radio for one session. Another session's device calls on it are refused until `release`, or until the lease runs out. A lease follows the board into its bootloader, and covers `uhubctl_power` off and `uhubctl_cycle` on the hub port behind it. Pass the handle `claim` returned as `lease` on your own calls. A person can list leases with `meshtastic-mcp leases` and end one with `meshtastic-mcp leases --break <name>`.
 - One call per serial port runs at a time. A second call fails at once with a "busy" error rather than queuing, so retry it.
 - Anything longer than a minute runs as a job. The tool returns a `job_id`, and `job` follows it.
 

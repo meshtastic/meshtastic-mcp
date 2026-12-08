@@ -227,7 +227,7 @@ def uhubctl_list() -> list[dict[str, Any]]:
 
 
 @app.tool()
-@meta("destructive", open_world=True, title="USB Hub Port Power", port="not_device")
+@meta("destructive", open_world=True, title="USB Hub Port Power", port="hub")
 async def uhubctl_power(
     ctx: Context,
     action: str,
@@ -242,7 +242,8 @@ async def uhubctl_power(
     Target the port by either (`location`, `port`), e.g. `location="1-1.3", port=2` as
     `uhubctl_list` reports it, OR by `role`, never both. `action="off"` requires
     `confirm=True`, or the user's answer when the client can ask: the attached device
-    disappears from the OS at once. `on` never asks.
+    disappears from the OS at once. `on` never asks. `off` is refused while another session
+    leases a board behind the port.
 
     Returns `{action, location, port, delay_s, duration_s, ...}`.
 
@@ -264,6 +265,7 @@ async def uhubctl_power(
         raise ValueError(f"action must be 'on' or 'off', got {action!r}")
     loc, p = _resolve_uhubctl_target(location, port, role)
     if action_lower == "off":
+        await _off_loop(lambda: _check_hub_leases(loc, p))
         pending = await confirm_mod.gate(ctx, f"cut power to the USB hub port {loc}:{p}", confirm)
         if pending is not None:
             return cast(dict[str, Any], pending)
@@ -273,7 +275,7 @@ async def uhubctl_power(
 
 
 @app.tool()
-@meta("destructive", open_world=True, title="USB Hub Port Cycle", port="not_device")
+@meta("destructive", open_world=True, title="USB Hub Port Cycle", port="hub")
 async def uhubctl_cycle(
     ctx: Context,
     location: str | None = None,
@@ -288,7 +290,7 @@ async def uhubctl_cycle(
     "Power-cycle it (uhubctl_cycle)"). One call instead of off+on, with the timing handled
     in-process. Target by (location, port) from `uhubctl_list`, or by role (see
     `uhubctl_power`). Requires `confirm=True`, or the user's answer when the client can
-    ask.
+    ask. Refused while another session leases a board behind the port.
 
     Returns `{action, location, port, delay_s, duration_s, ...}`.
 
@@ -305,10 +307,41 @@ async def uhubctl_cycle(
     if delay_s < 0 or delay_s > 60:
         raise ValueError(f"delay_s must be 0..60, got {delay_s}")
     loc, p = _resolve_uhubctl_target(location, port, role)
+    await _off_loop(lambda: _check_hub_leases(loc, p))
     pending = await confirm_mod.gate(ctx, f"power-cycle the USB hub port {loc}:{p}", confirm)
     if pending is not None:
         return cast(dict[str, Any], pending)
     return cast(dict[str, Any], await _off_loop(lambda: uhubctl_mod.cycle(loc, p, delay_s=delay_s)))
+
+
+def _check_hub_leases(location: str, port: int) -> None:
+    """Refuse cutting a hub port's power under a board another session leases. Every serial
+    device whose USB location is behind the port is checked; a populated port that maps to
+    none (a board in UF2 mode, or a Windows PnP location) is checked against every lease."""
+    from serial.tools import list_ports
+
+    from .. import leases
+    from .. import uhubctl as uhubctl_mod
+
+    behind = f"{location}.{port}"
+    devices = [
+        info.device
+        for info in list_ports.comports()
+        if info.location and (str(info.location).split(":")[0] + ".").startswith(behind + ".")
+    ]
+    lease = leases.CURRENT.get()
+    try:
+        for device in devices:
+            leases.check_others(device, lease)
+        if not devices:
+            try:
+                populated = uhubctl_mod.device_on_port(location, port)
+            except uhubctl_mod.UhubctlError:
+                populated = True  # can't see the slot: assume a board is there
+            if populated:
+                leases.check_any(lease)
+    except leases.LeaseError as exc:
+        raise ToolError(f"{exc} It is behind hub port {location}:{port}.") from exc
 
 
 def _resolve_uhubctl_target(

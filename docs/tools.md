@@ -349,7 +349,8 @@ Pass exactly one of `text`, `position`, `waypoint` or `request`. A request waits
 want_ack and the radio's own hop limit, which firmware needs to answer. A direct text with
 `want_ack=True` waits for the routing ACK: `delivery` is `delivered` (the destination
 acknowledged), `relayed` (only our radio heard a neighbor rebroadcast it), `nak:<reason>`
-or `no_ack`. A broadcast is never acknowledged; `wait_for_tx=True` looks for the
+or `no_ack`; `relayed` comes only after the full `wait_s`, so pass a short one when leaving
+the radio is enough. A broadcast is never acknowledged; `wait_for_tx=True` looks for the
 firmware's `Started Tx` log line instead, which needs `security.debug_log_api_enabled`.
 A radio cannot see its own sends in the recorder's packets; check a second radio with
 `wait_for`.
@@ -1071,12 +1072,13 @@ The hard reset for a board whose USB serial has wedged (calls to it fail with
 "Power-cycle it (uhubctl_cycle)"). One call instead of off+on, with the timing handled
 in-process. Target by (location, port) from `uhubctl_list`, or by role (see
 `uhubctl_power`). Requires `confirm=True`, or the user's answer when the client can
-ask.
+ask. Refused while another session leases a board behind the port.
 
 Returns `{action, location, port, delay_s, duration_s, ...}`.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
+| `lease` | string | `null` | The handle from `claim` while you hold this device; omit for a device nobody has claimed. |
 | `location` | string | `null` | The hub location from `uhubctl_list`. |
 | `port` | integer | `null` | The port number on that hub. |
 | `role` | string | `null` | A device role, resolved as in `uhubctl_power`; not with `location`/`port`. |
@@ -1106,12 +1108,14 @@ Power a USB hub port on or off (`uhubctl -a on|off`, or `vhfilter
 Target the port by either (`location`, `port`), e.g. `location="1-1.3", port=2` as
 `uhubctl_list` reports it, OR by `role`, never both. `action="off"` requires
 `confirm=True`, or the user's answer when the client can ask: the attached device
-disappears from the OS at once. `on` never asks.
+disappears from the OS at once. `on` never asks. `off` is refused while another session
+leases a board behind the port.
 
 Returns `{action, location, port, delay_s, duration_s, ...}`.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
+| `lease` | string | `null` | The handle from `claim` while you hold this device; omit for a device nobody has claimed. |
 | `action` | string | required | `on` or `off`. |
 | `location` | string | `null` | The hub location from `uhubctl_list`: uhubctl notation, or a PnP device path on Windows. |
 | `port` | integer | `null` | The port number on that hub. |

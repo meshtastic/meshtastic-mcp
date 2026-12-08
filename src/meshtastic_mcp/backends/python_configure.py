@@ -28,7 +28,7 @@ from google.protobuf.message import Message
 from meshtastic.protobuf import localonly_pb2, portnums_pb2, telemetry_pb2
 
 from .. import connection
-from . import BackendError, protopath
+from . import BackendError, library_guard, protopath
 from .protodict import to_dict
 
 PACE_S = 0.25  # between writes inside a transaction
@@ -508,7 +508,15 @@ def configure(
             return out
         out["snapshot"] = save_snapshot(str(port), full_snapshot(iface))
         before = _uptime(iface)
-        out["transaction"] = _apply(plan, iface)
+        try:
+            with library_guard():
+                out["transaction"] = _apply(plan, iface)
+        except Exception as exc:
+            name = out["snapshot"].get("name")
+            raise BackendError(
+                f"{exc}. Writes before it may have landed; the config before this call is "
+                f"snapshot {name}, and configure(restore={name!r}) puts it back."
+            ) from exc
         time.sleep(2.5)  # let the radio finish its flash write before the port closes
     # Wait out the firmware's restart timer, then read back over a fresh connection.
     time.sleep(max(0.0, min(REBOOT_DELAY_S + BOOT_S - 2.5, deadline - time.monotonic())))
