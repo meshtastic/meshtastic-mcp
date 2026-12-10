@@ -190,19 +190,24 @@ def test_java_comes_from_path_when_java_home_holds_none(tmp_path, monkeypatch):
 
 def test_a_cli_on_path_counts_only_as_an_install_launcher(tmp_path, monkeypatch):
     monkeypatch.setattr(sdk_cli, "_launcher_on_path", _launcher_on_path)
-    stray = tmp_path / "tools" / "cli"
+    stray = tmp_path / "tools" / "bin" / "cli"
     launcher = tmp_path / "install" / "cli" / "bin" / "cli"
-    for path in (stray, launcher):
+    for path, jar in ((stray, "clikt-jvm-5.0.3.jar"), (launcher, "cli-0.1.1-SNAPSHOT.jar")):
         path.parent.mkdir(parents=True)
         path.write_text("#!/bin/sh\n")
         path.chmod(0o755)
-    (launcher.parent.parent / "lib").mkdir()
-    (launcher.parent.parent / "lib" / "cli-0.1.1-SNAPSHOT.jar").write_bytes(b"")
+        (path.parent.parent / "lib").mkdir()
+        (path.parent.parent / "lib" / jar).write_bytes(b"")
+    linked = tmp_path / "home" / "bin" / "cli"
+    linked.parent.mkdir(parents=True)
+    linked.symlink_to(launcher)
     found = {"cli": str(stray)}
     monkeypatch.setattr(sdk_cli.shutil, "which", found.get)
     assert sdk_cli.cli_path() is None
     found["cli"] = str(launcher)
     assert sdk_cli.cli_path() == str(launcher)
+    found["cli"] = str(linked)
+    assert sdk_cli.cli_path() == str(linked)
 
 
 @pytest.mark.parametrize(
@@ -217,3 +222,12 @@ def test_a_cli_on_path_counts_only_as_an_install_launcher(tmp_path, monkeypatch)
 def test_an_sdk_tool_without_the_cli_is_a_tool_error(call):
     with pytest.raises(ToolError, match=sdk_cli.CLI_ENV):
         call()
+
+
+def test_a_cli_that_cannot_be_executed_is_a_tool_error(tmp_path, monkeypatch):
+    launcher = tmp_path / "cli"
+    launcher.write_text("#!/bin/sh\n")
+    launcher.chmod(0o644)
+    monkeypatch.setenv(sdk_cli.CLI_ENV, str(launcher))
+    with pytest.raises(ToolError, match="could not be started"):
+        sdk_tools.sdk_device_info("tcp:host")

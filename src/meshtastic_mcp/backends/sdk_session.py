@@ -31,8 +31,20 @@ class SdkSession:
         self._lock = threading.Lock()
         self.target: str | None = None
 
-    def _run(self, coro: Any, timeout_s: float) -> Any:
-        return asyncio.run_coroutine_threadsafe(coro, self._loop).result(timeout_s)
+    def _run(self, coro: Any, timeout_s: float, what: str) -> Any:
+        """Run on the session's loop; a call that fails or never answers is a backend error."""
+        try:
+            return asyncio.run_coroutine_threadsafe(coro, self._loop).result(timeout_s)
+        except TimeoutError as exc:
+            raise BackendError(
+                f"the SDK CLI did not {what} in {timeout_s:g}s; "
+                "retry, with a longer timeout if the radio is slow"
+            ) from exc
+        except Exception as exc:
+            raise BackendError(
+                f"the SDK CLI's session failed to {what}: {exc}; "
+                "restart the server to start a new one"
+            ) from exc
 
     async def _open(self) -> None:
         from fastmcp import Client
@@ -47,8 +59,12 @@ class SdkSession:
     def call(self, tool: str, args: dict[str, Any], timeout_s: float = 60.0) -> dict[str, Any]:
         with self._lock:
             if self._client is None:
-                self._run(self._open(), 60.0)
-            result = self._run(self._client.call_tool(tool, args, raise_on_error=False), timeout_s)
+                self._run(self._open(), 60.0, "start")
+            result = self._run(
+                self._client.call_tool(tool, args, raise_on_error=False),
+                timeout_s,
+                f"answer {tool}",
+            )
         text = result.content[0].text if result.content else ""
         if result.is_error:
             raise BackendError(f"the SDK CLI's {tool} failed: {text}")

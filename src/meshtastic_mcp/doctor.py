@@ -344,17 +344,17 @@ def _sdk_cli_check() -> Check:
         )
     if len(argv) > 1:
         major, line = _java_version(argv[0])
-        if major is None:
+        if major is None and line:
             return Check(
                 "sdk-cli",
                 "sdk",
                 STATUS_DEGRADED,
                 needed_for,
-                detail=f"{argv[0]} reported no Java version: {line or 'it did not run'}",
+                detail=f"{argv[0]} printed no Java version: {line}",
                 fix=jdk_fix,
                 env_override="JAVA_HOME",
             )
-        if major < jdk:
+        if major is not None and major < jdk:
             return Check(
                 "sdk-cli",
                 "sdk",
@@ -753,26 +753,29 @@ def _java_check() -> Check:
 
 
 def _java_version(java: str) -> tuple[int | None, str]:
-    """The major version and the first line `java -version` prints, best effort.
+    """The major version and the line of `java -version` that carries it, best effort.
 
-    The major is `None` when the line has no version to parse, and the line is
-    empty when `java` could not be run.
+    With no version on any line the major is `None` and the line is the first
+    one printed, or empty when `java` printed nothing or could not be run.
     """
     try:
         out = subprocess.run([java, "-version"], capture_output=True, text=True, timeout=5)
-        ver_line = (out.stderr or out.stdout).splitlines()[0]
     except Exception:
         return None, ""
-    # e.g. 'openjdk version "21.0.3" ...' or 'java version "17.0.10" ...'
-    m = re.search(r'"(\d+)(?:\.(\d+))?', ver_line)
-    if not m:
-        return None, ver_line
-    major = int(m.group(1))
-    # Java 9+: version string is just the major (11, 17, 21…)
-    # Java 8: "1.8.0_xxx", so major==1 and minor==8
-    if major == 1 and m.group(2):
-        major = int(m.group(2))
-    return major, ver_line
+    lines = (out.stderr or out.stdout).splitlines()
+    # e.g. 'openjdk version "21.0.3" ...' or 'java version "17.0.10" ...'; a
+    # 'Picked up JAVA_TOOL_OPTIONS: ...' line comes first when that variable is set.
+    for line in lines:
+        m = re.search(r'"(\d+)(?:\.(\d+))?', line)
+        if not m:
+            continue
+        major = int(m.group(1))
+        # Java 9+: version string is just the major (11, 17, 21…)
+        # Java 8: "1.8.0_xxx", so major==1 and minor==8
+        if major == 1 and m.group(2):
+            major = int(m.group(2))
+        return major, line
+    return None, lines[0] if lines else ""
 
 
 def _android_sdk_check() -> Check:

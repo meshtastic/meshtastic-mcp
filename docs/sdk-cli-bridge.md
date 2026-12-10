@@ -16,7 +16,7 @@ Then point the server at it with either:
 - `MESHTASTIC_MCP_SDK_CLI`: the absolute path to the jar (`build/tasks/_cli_executableJarJvm/cli-jvm-executable.jar`), or to a launcher script.
 - `MESHTASTIC_SDK_ROOT`: a meshtastic-sdk checkout; the jar's path is derived from it.
 
-With neither set, a `cli` on `PATH` is used when it is an `installDist` launcher (`bin/cli` beside `lib/cli*.jar`).
+With neither set, a `cli` on `PATH` is used when it is an `installDist` launcher (`bin/cli` beside `lib/cli-<version>.jar`).
 
 The jar runs under `$JAVA_HOME/bin/java`, or the `java` on `PATH`, and needs Java 21 or later. `meshtastic-mcp doctor` prints the command it resolved.
 

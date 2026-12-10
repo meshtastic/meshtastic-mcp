@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import stat
 import subprocess
@@ -110,3 +111,27 @@ def test_a_cli_that_times_out_is_a_tool_error(tmp_path, monkeypatch) -> None:
         core.inspect(node="ble:Heltec")
     with pytest.raises(ToolError, match="timed out"):
         core.send(node="ble:Heltec", to="!c2c91376", text="hi")
+
+
+class _Client:
+    def __init__(self, answer) -> None:
+        self._answer = answer
+
+    async def call_tool(self, tool, args, raise_on_error=False):
+        return await self._answer()
+
+
+def test_a_session_call_that_never_answers_or_fails_is_a_backend_error() -> None:
+    async def never():
+        await asyncio.sleep(30)
+
+    async def closed():
+        raise RuntimeError("Connection closed")
+
+    live = sdk_session.SdkSession("cli")
+    live._client = _Client(never)
+    with pytest.raises(backends.BackendError, match=r"did not answer nodes in 0\.05s"):
+        live.call("nodes", {}, 0.05)
+    live._client = _Client(closed)
+    with pytest.raises(backends.BackendError, match="failed to answer nodes: Connection closed"):
+        live.call("nodes", {}, 5.0)
