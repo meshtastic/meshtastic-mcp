@@ -150,6 +150,11 @@ ENV_VARS: tuple[EnvVar, ...] = (
     EnvVar("MESHTASTIC_VHFILTER_BIN", "Tool binaries", "`vhfilter` to use."),
     EnvVar("MESHTASTIC_MCP_MVGRIND", "Tool binaries", "`mvgrind` to use for vanity keys."),
     EnvVar(
+        "JAVA_HOME",
+        "Tool binaries",
+        "The JDK whose `java` runs the SDK CLI's jar. `java` on `PATH` is used when this is unset.",
+    ),
+    EnvVar(
         "MESHTASTIC_MCP_BLE_SNIFFER",
         "Tool binaries",
         "Nordic's `nrfutil-ble-sniffer` plugin binary.",

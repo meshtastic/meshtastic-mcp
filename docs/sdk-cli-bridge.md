@@ -1,6 +1,6 @@
 # Kotlin SDK device backend
 
-An optional backend that drives a radio through the [Meshtastic Kotlin SDK](https://github.com/meshtastic/meshtastic-sdk)'s headless JVM sample CLI instead of the Python `meshtastic` library. It gives the SDK's engine (BLE, TCP, USB serial, two-stage handshake, NodeDB, ACK correlation) as an alternate path for `inspect` and `send`. It is available only when the CLI launcher resolves, so a plain install is unaffected.
+An optional backend that drives a radio through the [Meshtastic Kotlin SDK](https://github.com/meshtastic/meshtastic-sdk)'s headless JVM sample CLI instead of the Python `meshtastic` library. It gives the SDK's engine (BLE, TCP, USB serial, two-stage handshake, NodeDB, ACK correlation) as an alternate path for `inspect` and `send`. It is available only when the CLI resolves, so a plain install is unaffected.
 
 ## Setup
 

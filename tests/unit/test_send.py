@@ -174,3 +174,14 @@ def test_a_library_exit_while_sending_becomes_a_tool_error(radio, monkeypatch) -
     monkeypatch.setattr(radio, "_record", lambda **kw: our_exit("Warning: NodeId not found"))
     with pytest.raises(ToolError, match="NodeId not found"):
         core.send(text="hi", to="!c2c91376")
+
+
+def test_an_sdk_send_from_a_jar_without_java_is_a_tool_error(radio, tmp_path, monkeypatch) -> None:
+    jar = tmp_path / "cli-jvm-executable.jar"
+    jar.write_bytes(b"")
+    monkeypatch.setenv(backends.BACKEND_ENV, "sdk")
+    monkeypatch.setenv(sdk_cli.CLI_ENV, str(jar))
+    monkeypatch.delenv("JAVA_HOME", raising=False)
+    monkeypatch.setattr(sdk_cli.shutil, "which", lambda _: None)
+    with pytest.raises(ToolError, match="JAVA_HOME"):
+        core.send(node="ble:Heltec", to="!c2c91376", text="hi")

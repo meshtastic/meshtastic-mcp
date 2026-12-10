@@ -172,3 +172,12 @@ def test_a_toolchain_checkout_resolves_its_jar_and_never_a_stale_launcher(tmp_pa
     jar.parent.mkdir(parents=True)
     jar.write_bytes(b"")
     assert sdk_cli.cli_path() == str(jar)
+
+
+def test_java_comes_from_path_when_java_home_holds_none(tmp_path, monkeypatch):
+    monkeypatch.setenv("JAVA_HOME", str(tmp_path / "no-jdk-here"))
+    monkeypatch.setattr(
+        sdk_cli.shutil, "which", lambda name: "/opt/jdk/bin/java" if name == "java" else None
+    )
+    jar = _empty_jar(tmp_path)
+    assert sdk_cli.launch_argv(jar) == ["/opt/jdk/bin/java", "-jar", jar]

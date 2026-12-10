@@ -51,6 +51,7 @@ reads them when it starts, so restart it after a change.
 | `MESHTASTIC_UHUBCTL_BIN` | `uhubctl` to use. |
 | `MESHTASTIC_VHFILTER_BIN` | `vhfilter` to use. |
 | `MESHTASTIC_MCP_MVGRIND` | `mvgrind` to use for vanity keys. |
+| `JAVA_HOME` | The JDK whose `java` runs the SDK CLI's jar. `java` on `PATH` is used when this is unset. |
 | `MESHTASTIC_MCP_BLE_SNIFFER` | Nordic's `nrfutil-ble-sniffer` plugin binary. |
 
 ## Apps

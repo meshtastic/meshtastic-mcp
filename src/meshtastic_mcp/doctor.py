@@ -328,6 +328,8 @@ def _sdk_cli_check() -> Check:
             ),
             env_override=sdk_cli.CLI_ENV,
         )
+    jdk = sdk_cli.JAVA_VERSION
+    jdk_fix = _pkg(f"brew install --cask temurin@{jdk}", f"apt install openjdk-{jdk}-jdk")
     try:
         argv = sdk_cli.launch_argv(path)
     except sdk_cli.SdkCliError:
@@ -337,9 +339,21 @@ def _sdk_cli_check() -> Check:
             STATUS_MISSING,
             needed_for,
             detail=f"{path} needs Java, and none is on PATH or in JAVA_HOME",
-            fix=f"install a JDK {sdk_cli.JAVA_VERSION} or later, or set JAVA_HOME to one",
-            env_override=sdk_cli.CLI_ENV,
+            fix=jdk_fix,
+            env_override="JAVA_HOME",
         )
+    if len(argv) > 1:
+        major, _ = _java_version(argv[0])
+        if major is not None and major < jdk:
+            return Check(
+                "sdk-cli",
+                "sdk",
+                STATUS_DEGRADED,
+                needed_for,
+                detail=f"JDK {major} found at {argv[0]}; the SDK CLI's jar needs ≥{jdk}",
+                fix=jdk_fix,
+                env_override="JAVA_HOME",
+            )
     return Check(
         "sdk-cli",
         "sdk",
@@ -710,36 +724,45 @@ def _java_check() -> Check:
             ),
             env_override="JAVA_HOME",
         )
-    # Best-effort version check — non-fatal if we can't parse it.
+    major, ver_line = _java_version(java)
+    if major is not None and major < 17:
+        return Check(
+            "java",
+            "android",
+            STATUS_DEGRADED,
+            "build APK from source",
+            detail=f"JDK {major} found at {java}; Gradle needs ≥17",
+            fix=_pkg(
+                "brew install --cask temurin@21",
+                "apt install openjdk-21-jdk",
+            ),
+            env_override="JAVA_HOME",
+        )
+    detail = f"{java}  ({ver_line})" if ver_line else java
+    return Check("java", "android", STATUS_OK, "build APK from source", detail=detail)
+
+
+def _java_version(java: str) -> tuple[int | None, str]:
+    """The major version and the first line `java -version` prints, best effort.
+
+    The major is `None` when the line has no version to parse, and the line is
+    empty when `java` could not be run.
+    """
     try:
         out = subprocess.run([java, "-version"], capture_output=True, text=True, timeout=5)
         ver_line = (out.stderr or out.stdout).splitlines()[0]
-        # e.g. 'openjdk version "21.0.3" ...' or 'java version "17.0.10" ...'
-        m = re.search(r'"(\d+)(?:\.(\d+))?', ver_line)
-        if m:
-            major = int(m.group(1))
-            # Java 9+: version string is just the major (11, 17, 21…)
-            # Java 8: "1.8.0_xxx", so major==1 and minor==8
-            if major == 1 and m.group(2):
-                major = int(m.group(2))
-            if major < 17:
-                return Check(
-                    "java",
-                    "android",
-                    STATUS_DEGRADED,
-                    "build APK from source",
-                    detail=f"JDK {major} found at {java}; Gradle needs ≥17",
-                    fix=_pkg(
-                        "brew install --cask temurin@21",
-                        "apt install openjdk-21-jdk",
-                    ),
-                    env_override="JAVA_HOME",
-                )
-        return Check(
-            "java", "android", STATUS_OK, "build APK from source", detail=f"{java}  ({ver_line})"
-        )
     except Exception:
-        return Check("java", "android", STATUS_OK, "build APK from source", detail=java)
+        return None, ""
+    # e.g. 'openjdk version "21.0.3" ...' or 'java version "17.0.10" ...'
+    m = re.search(r'"(\d+)(?:\.(\d+))?', ver_line)
+    if not m:
+        return None, ver_line
+    major = int(m.group(1))
+    # Java 9+: version string is just the major (11, 17, 21…)
+    # Java 8: "1.8.0_xxx", so major==1 and minor==8
+    if major == 1 and m.group(2):
+        major = int(m.group(2))
+    return major, ver_line
 
 
 def _android_sdk_check() -> Check:
