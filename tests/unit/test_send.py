@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -147,19 +149,88 @@ def test_the_sdk_backend_sends_text(radio, monkeypatch) -> None:
 
     monkeypatch.setattr(sdk_cli, "send_text", send_text)
     result = core.send(node="ble:Heltec", to="!c2c91376", text="hi")
-    assert calls == [("ble:Heltec", "hi", str(PEER))]
+    # The CLI parses a decimal --to as a signed Int and rejects 3267957622; it takes 0xHEX.
+    assert calls == [("ble:Heltec", "hi", "0xc2c91376")]
     assert result["delivery"] == "delivered" and result["packet_id"] == "77"
+    assert result["destination"] == "!c2c91376"
 
 
-def test_an_sdk_timeout_is_no_ack(radio, monkeypatch) -> None:
+def _sdk_cli_prints(monkeypatch, tmp_path, returncode: int, *envelopes: tuple[str, dict]) -> None:
+    """The SDK backend's one-shot CLI run prints these envelopes and exits `returncode`."""
+    launcher = tmp_path / "cli"
+    launcher.write_text("#!/bin/sh\n")
+    launcher.chmod(0o755)
+    monkeypatch.setenv(backends.BACKEND_ENV, "sdk")
+    monkeypatch.setenv(sdk_cli.CLI_ENV, str(launcher))
+    stdout = "".join(json.dumps({"type": t, "ts": 1, "data": d}) + "\n" for t, d in envelopes)
+    monkeypatch.setattr(
+        sdk_cli.subprocess,
+        "run",
+        lambda argv, **kw: subprocess.CompletedProcess(argv, returncode, stdout, ""),
+    )
+
+
+_QUEUED = ("info", {"kind": "send-queued", "messageId": "77", "to": "BROADCAST", "channel": 0})
+_SEND_TIMEOUT = ("error", {"code": "timeout", "message": "send did not reach terminal state"})
+_HANDSHAKE_TIMEOUT = (
+    "error",
+    {"code": "timeout", "message": "handshake did not complete within 2000ms"},
+)
+_DONE_TIMEOUT = ("done", {"reason": "timeout", "exit": 3})
+
+
+@pytest.mark.parametrize(
+    ("returncode", "envelopes"),
+    [
+        (3, (_QUEUED, _SEND_TIMEOUT, _DONE_TIMEOUT)),
+        # The CLI at sdk 67d7e338 catches its own exit and reports a second failure.
+        (
+            1,
+            (
+                _QUEUED,
+                _SEND_TIMEOUT,
+                _DONE_TIMEOUT,
+                ("error", {"code": "send", "message": "ProgramResult: null"}),
+                ("done", {"reason": "send", "exit": 1}),
+            ),
+        ),
+    ],
+    ids=["one-timeout-error", "sdk-67d7e338"],
+)
+def test_an_sdk_send_that_is_never_acked_is_no_ack(
+    radio, tmp_path, monkeypatch, returncode, envelopes
+) -> None:
+    _sdk_cli_prints(monkeypatch, tmp_path, returncode, *envelopes)
+    result = core.send(node="ble:Heltec", text="hi")
+    assert result["delivery"] == "no_ack" and result["packet_id"] == "77"
+
+
+@pytest.mark.parametrize(
+    "envelopes",
+    [
+        (_HANDSHAKE_TIMEOUT, _DONE_TIMEOUT),
+        # The CLI at sdk 67d7e338 reports the cancellation as a handshake error first.
+        (
+            ("error", {"code": "handshake", "message": "TimeoutCancellationException: Timed out"}),
+            _HANDSHAKE_TIMEOUT,
+            _DONE_TIMEOUT,
+        ),
+    ],
+    ids=["one-timeout-error", "sdk-67d7e338"],
+)
+def test_an_sdk_handshake_that_times_out_sent_nothing(
+    radio, tmp_path, monkeypatch, envelopes
+) -> None:
+    _sdk_cli_prints(monkeypatch, tmp_path, 3, *envelopes)
+    with pytest.raises(ToolError, match="could not send"):
+        core.send(node="ble:Heltec", text="hi")
+
+
+def test_an_sdk_send_to_a_malformed_node_id_is_a_tool_error(radio, monkeypatch) -> None:
     monkeypatch.setenv(backends.BACKEND_ENV, "sdk")
     monkeypatch.setattr(sdk_cli, "available", lambda: True)
-    monkeypatch.setattr(
-        sdk_cli,
-        "send_text",
-        lambda *a, **k: {"ok": False, "error": {"code": "timeout"}, "by_type": {}},
-    )
-    assert core.send(node="ble:Heltec", text="hi")["delivery"] == "no_ack"
+    with pytest.raises(ToolError, match="!zz is not a node id"):
+        core.send(node="ble:Heltec", to="!zz", text="hi")
 
 
 def test_a_name_missing_from_the_node_db_is_refused_not_exited(radio) -> None:

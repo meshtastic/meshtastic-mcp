@@ -58,6 +58,24 @@ def _cli_errors(fn: Callable[P, R]) -> Callable[P, R]:
     return wrapped
 
 
+def _destination(to: str | int | None) -> tuple[str, str]:
+    """A destination as the result reports it and as the CLI's `--to` takes it.
+
+    The CLI reads a decimal `--to` as a signed Int, so a node number goes as `0xHEX`.
+    """
+    if to in (None, "", "^all"):
+        return "BROADCAST", "BROADCAST"
+    if isinstance(to, int):
+        return f"!{to:08x}", f"0x{to:08x}"
+    if not to.startswith("!"):
+        return to, to
+    try:
+        num = int(to[1:], 16)
+    except ValueError as exc:
+        raise BackendError(f"{to} is not a node id; use !hex, such as !c2c91376") from exc
+    return f"!{num:08x}", f"0x{num:08x}"
+
+
 def _require_java() -> None:
     """Fail before a session is tried when the CLI is a jar and no Java is found to run it."""
     cli = sdk_cli.cli_path()
@@ -213,16 +231,15 @@ class SdkBackend:
         if not target or not sdk_cli.available():
             raise BackendError(f"sending over {target} needs the SDK CLI; set {sdk_cli.CLI_ENV}")
         _require_java()
-        dest = "BROADCAST" if to in (None, "", "^all") else str(to)
-        if dest.startswith("!"):
-            dest = str(int(dest[1:], 16))
+        dest, cli_to = _destination(to)
         res = sdk_cli.send_text(
-            target, str(value), to=dest, channel=channel, await_ms=int(wait_s * 1000)
+            target, str(value), to=cli_to, channel=channel, await_ms=int(wait_s * 1000)
         )
         error = res.get("error") or {}
         results = [i for i in res["by_type"].get("info", []) if i.get("kind") == "send-result"]
         queued = [i for i in res["by_type"].get("info", []) if i.get("kind") == "send-queued"]
-        if error.get("code") == "timeout":
+        # The CLI reports a handshake that timed out with the same code; nothing was sent then.
+        if error.get("code") == "timeout" and queued:
             delivery = "no_ack"
         elif results and results[-1].get("outcome") == "success":
             delivery = "delivered"
