@@ -22,9 +22,11 @@ Every tool and subcommand takes a `db` path (a file, or a directory holding `mes
 Without one they use `$MESHTASTIC_MCP_MESHMAP_DB`, then `/var/lib/meshtasticd/meshmap.db`.
 `doctor` reports whether that database is readable and its schema version.
 
-Supported schema versions are 1 and 2. A newer version is refused by number; upgrade
+Supported schema versions are 1, 2 and 3. A newer version is refused by number; upgrade
 meshtastic-mcp. Version 1 has no `session` table, so our own node, our own echoes and
-airtime are unknown, and each result's `notes` says so.
+airtime are unknown, every `self` flag is false, and each result's `notes` says so. Before
+version 3 there is no `nodedb` table, so a relay that never originates a frame usually stays
+unresolved; `notes` says so.
 
 ## Permissions on a Pi
 
@@ -49,19 +51,57 @@ authorizer that allows only SELECT; a live database in WAL mode reads while mesh
 | `meshmap_links` | `meshmap links` | Directed links with evidence `direct` (sender heard with no hops taken), `relay` (last relay of a relayed frame, named by its relay byte) or `traceroute` (consecutive route hops), each with sample count and SNR. |
 | `meshmap_relays` | `meshmap relays` | One entry per relay byte: candidate nodes and roles, copies split into first, redundant and self echoes, median delay behind the first copy, SNR, hop limit left, airtime of all and of redundant copies. |
 | `meshmap_traceroutes` | `meshmap traceroutes` | Each traceroute copy with its forward and return routes from their origin, unknown hops marked, per-hop SNR. |
+| `meshmap_topology` | `meshmap topology` | A graph: `nodes` (kind `self`, `neighbour`, `ambiguous_neighbour`, `origin`, with role, hardware and names) and `links` (`neighbour` → self with inbound SNR, outbound SNR, frame counts and self echoes; `path` origin → neighbour with count and hops used). |
+| `meshmap_packet` | `meshmap packet SENDER ID` | Every copy of one packet: time, delay behind the first, direct or the resolved relay, hops used, SNR, RSSI, MQTT, decode state, self echo. |
+| `meshmap_redundancy` | `meshmap redundancy` | Copies per packet over LoRa: extra copies of all frames from other nodes, echoes of our own apart, a copies histogram, busiest packets first. |
 | `meshmap_query` | `meshmap query SQL` | One SELECT or WITH ... SELECT, at most 1000 rows and 10 s. BLOBs come back as hex. |
 | `meshmap_snapshot` | `meshmap snapshot` | A consistent single-file copy via the SQLite backup API, by default under `<MCP data dir>/meshmap/`. Never overwrites. |
 
-`nodes`, `links`, `relays` and `traceroutes` take `since_hours` (counted back from the newest
-frame, so a copied database works) and `limit` (1-1000; results report `total` and
-`truncated`). Every CLI subcommand takes `--db` and `--json`.
+`nodes`, `links`, `relays`, `traceroutes`, `topology` and `redundancy` take a window:
+
+- `since` / `until` (CLI `--since` / `--until`), inclusive, each one of:
+  - relative, `-2h`, `-30m`, `-1d`, `-45s` (the minus is optional; on the CLI write
+    `--since=-2h` or `--since 2h`), counted back from the newest frame in the database, not
+    from now, so a copied database still has a window;
+  - ISO 8601, with or without a zone (no zone is read as UTC);
+  - epoch milliseconds.
+- Results echo `window_start_ms`, `window_end_ms` and their ISO forms, and `notes` says how a
+  relative or zoneless time was read.
+
+The list tools also take `limit` (1-1000; results report `total` and `truncated`).
+`meshmap_packet` takes `sender` (`!89abcdef`, `0x89abcdef` or a number) and `packet_id` (a
+number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
 
 ## Definitions
 
 - **Direct reception**: `hop_start` = `hop_limit`, heard over LoRa, not via MQTT.
-- **Relay byte**: the low byte of the last relay's node number. It is resolved to the known
-  nodes (senders and traceroute hops) with that low byte; `ambiguous` is true unless exactly
-  one matches. Byte 0 means unknown and is counted as `unknown_relay_copies`.
+- **Relay byte**: the low byte of the last relay's node number. Byte 0 means unknown and is
+  counted as `unknown_relay_copies`. Candidates are the known nodes with that low byte (the
+  `node` and `nodedb` tables and traceroute hops, never our own node), ranked by evidence
+  drawn from the whole database. `method` says how `resolved` was chosen, first match wins:
+  1. `traceroute`: exactly one candidate was the last hop of a traceroute copy we heard via
+     this byte (relays add themselves before rebroadcasting).
+  2. `direct_sender`: exactly one candidate was heard with no hops used.
+  3. `nodedb_direct` (v3): exactly one candidate has a nodedb row with `hops_away` 0 and
+     `heard_rf` 1.
+  4. `sole_candidate`: exactly one candidate.
+  5. `ambiguous` (several, none settled) or `no_candidate`: `resolved` is null.
+
+  `possible_collision` is true when the byte's SNRs split into two clusters at a gap of at
+  least 10 dB (`snr_clusters` gives count, mean, min and max of each), or when two candidates
+  each have traceroute or direct evidence: probably two nodes share the byte. `our_byte` is
+  true when the byte equals our own node's low byte; our radio does not hear itself, so that
+  is another node.
+- **Self**: frames, routes and hops of our own node (from the session table) carry
+  `self`, `src_self` / `dst_self`, `sender_self` / `destination_self`, `origin_self` or
+  `self_echo`, and our node is kind `self` in the topology. On schema v1 the flags are false.
+- **Topology**: a neighbour is a node heard with no hops used or a resolved relay byte; an
+  unresolved byte is an `ambiguous_neighbour` with id `relay:0xNN`. An origin is a node heard
+  only through relays. A neighbour link's `outbound_snr` is the SNR a traceroute hop recorded
+  at that neighbour right after our node: how it heard us. On schema v1 our node is the
+  placeholder `self`.
+- **Extra copies**: per (sender, packet id), every LoRa copy after the first; every copy of
+  our own packet is an echo and counts apart. MQTT frames are left out.
 - **First / redundant copy**: per (sender, packet id), the earliest LoRa copy we heard is the
   first; every later one is redundant. Copies of our own packets are `self_echoes` instead.
 - **Airtime**: Semtech's LoRa formula with the session's spreading factor, bandwidth, coding
@@ -82,7 +122,9 @@ frame, so a copied database works) and `limit` (1-1000; results report `total` a
 | `remote_report` | TRACEROUTE, NEIGHBORINFO, TELEMETRY and ROUTING payloads, once per copy, with `request_id`. |
 | `route_hop` | Traceroute routes: `direction` (0 towards, 1 back), `idx`, `nodenum` (null unknown), `snr_q4` (SNR x 4, null unknown). |
 | `session` (v2) | One per daemon start or radio change: `our_nodenum`, firmware, region, modem preset (null custom), frequency, bandwidth, spreading factor, coding rate (x in 4/x), preamble. |
+| `nodedb` (v3) | meshtasticd's NodeDB, upserted every few minutes: `updated_at` (epoch ms), `last_heard`, `long_name`, `short_name`, `hw_model`, `role`, `hops_away`, `next_hop` (low byte), `snr`, `via_mqtt`, `heard_rf`. Names, role and hardware are taken from here ahead of `node`. |
 | `link`, `position` | Not written yet. |
 
-`*_ms` columns are epoch milliseconds; other times are epoch seconds. Node numbers are
+`*_ms` columns and `nodedb.updated_at` are epoch milliseconds; other times are epoch
+seconds. Node numbers are
 unsigned 32-bit values.

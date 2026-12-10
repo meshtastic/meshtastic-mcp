@@ -227,10 +227,13 @@ from .tools.local_model import triage_window as triage_window
 from .tools.local_model import vision_oracle as vision_oracle
 from .tools.meshmap import meshmap_links as meshmap_links
 from .tools.meshmap import meshmap_nodes as meshmap_nodes
+from .tools.meshmap import meshmap_packet as meshmap_packet
 from .tools.meshmap import meshmap_query as meshmap_query
+from .tools.meshmap import meshmap_redundancy as meshmap_redundancy
 from .tools.meshmap import meshmap_relays as meshmap_relays
 from .tools.meshmap import meshmap_snapshot as meshmap_snapshot
 from .tools.meshmap import meshmap_summary as meshmap_summary
+from .tools.meshmap import meshmap_topology as meshmap_topology
 from .tools.meshmap import meshmap_traceroutes as meshmap_traceroutes
 from .tools.replay import _COT_LOCK as _COT_LOCK
 from .tools.replay import _COT_RELAY as _COT_RELAY
@@ -499,6 +502,9 @@ _READ_ONLY: set[str] = {
     "meshmap_links",
     "meshmap_relays",
     "meshmap_traceroutes",
+    "meshmap_topology",
+    "meshmap_packet",
+    "meshmap_redundancy",
     "meshmap_query",
     "meshmap_snapshot",
     "ble_sniff_poll",  # reads capture-job state + parses the pcap on disk
@@ -637,6 +643,8 @@ _OPEN_WORLD = {
     "discord_pins",
     "discord_member",
     "meshmap_query",  # can return mesh-sourced payload BLOBs (as hex)
+    "meshmap_nodes",  # long/short names come from remote nodes (nodedb, schema v3)
+    "meshmap_topology",
     "android_docs_search",  # queries the live Android Knowledge Base
     "android_docs_fetch",
     "android_version_lookup",  # queries live maven/Android version metadata
@@ -772,6 +780,9 @@ _TITLE_OVERRIDES: dict[str, str] = {
     "meshmap_links": "MeshMap Links",
     "meshmap_relays": "MeshMap Relays",
     "meshmap_traceroutes": "MeshMap Traceroutes",
+    "meshmap_topology": "MeshMap Topology",
+    "meshmap_packet": "MeshMap Packet Copies",
+    "meshmap_redundancy": "MeshMap Redundancy",
     "meshmap_query": "MeshMap SQL Query",
     "meshmap_snapshot": "MeshMap Snapshot",
     "ble_sniff_start": "BLE Capture (Async Start)",

@@ -18,10 +18,13 @@ from .. import meshmap as mm
 from ..schemas import (
     MeshmapLinks,
     MeshmapNodes,
+    MeshmapPacket,
     MeshmapQueryResult,
+    MeshmapRedundancy,
     MeshmapRelays,
     MeshmapSnapshot,
     MeshmapSummary,
+    MeshmapTopology,
     MeshmapTraceroutes,
 )
 from ._app import app
@@ -55,79 +58,98 @@ def meshmap_summary(db: str | None = None) -> MeshmapSummary:
 
 @app.tool()
 def meshmap_nodes(
-    since_hours: float | None = None, limit: int = 50, db: str | None = None
+    since: str | int | None = None,
+    until: str | int | None = None,
+    limit: int = 50,
+    db: str | None = None,
 ) -> MeshmapNodes:
     """List the nodes a MeshMap database heard, busiest first, our own node left out.
 
     `direct` counts frames heard straight from the node (no hops taken, over LoRa) with
-    their SNR and RSSI at our radio. A null in `hop_starts` means a pre-2.3 sender.
+    their SNR and RSSI at our radio. A null in `hop_starts` means a pre-2.3 sender. Names,
+    role and hardware come from the nodedb table (schema v3) ahead of NODEINFO.
 
-    Returns `{total, truncated, nodes: [{nodenum, node_id, role_name, hw_model_name,
-    first_heard_ms, last_heard_ms, frames, direct: {count, snr, rssi}, decode_failures,
-    hop_starts, pre_2_3}], notes}`.
+    Returns `{window_start_ms, window_end_ms, total, truncated, nodes: [{nodenum, node_id,
+    role_name, hw_model_name, long_name, short_name, first_heard_ms, last_heard_ms, frames,
+    direct: {count, snr, rssi}, decode_failures, hop_starts, pre_2_3}], notes}`.
 
     Args:
-        since_hours: Only frames this many hours before the newest one; omit for all.
+        since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
+            (no zone = UTC) or epoch ms; omit for the first frame.
+        until: Window end, in the same forms; omit for the newest frame.
         limit: Most nodes to return (1-1000).
         db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
             /var/lib/meshtasticd/meshmap.db.
     """
-    return cast(MeshmapNodes, _run(lambda m: m.nodes(since_hours, limit), db))
+    return cast(MeshmapNodes, _run(lambda m: m.nodes(since, until, limit), db))
 
 
 @app.tool()
 def meshmap_links(
-    since_hours: float | None = None, limit: int = 50, db: str | None = None
+    since: str | int | None = None,
+    until: str | int | None = None,
+    limit: int = 50,
+    db: str | None = None,
 ) -> MeshmapLinks:
     """List directed radio links seen in a MeshMap database, most samples first.
 
     `direct` links are senders heard with no hops taken. `relay` links name the last relay
-    of a relayed frame by its relay byte, the low byte of its node number, so `src` is null
-    and `ambiguous` true unless exactly one known node matches. `traceroute` links are
-    consecutive hops of traceroute routes; each hop's SNR was measured by `dst`. Unknown
-    hops never form a link.
+    of a relayed frame by its one-byte relay byte; `src` is the node it resolves to and
+    `method` says how (traceroute, direct_sender, nodedb_direct, sole_candidate), or null
+    with method ambiguous / no_candidate. `possible_collision` flags a byte that looks like
+    two nodes. `traceroute` links are consecutive traceroute hops; each hop's SNR was
+    measured by `dst`. `src_self` / `dst_self` mark our own node.
 
-    Returns `{total, truncated, links: [{evidence, src, src_id, dst, dst_id, relay_byte,
-    src_candidates, ambiguous, samples, snr: {n, mean, median, min, max}, first_seen_ms,
-    last_seen_ms}], notes}`.
+    Returns `{total, truncated, links: [{evidence, src_id, src_self, dst_id, dst_self,
+    relay_byte, method, candidates, possible_collision, snr_clusters, our_byte, samples,
+    snr: {n, mean, median, min, max}, first_seen_ms, last_seen_ms}], notes}`.
 
     Args:
-        since_hours: Only frames this many hours before the newest one; omit for all.
+        since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
+            (no zone = UTC) or epoch ms; omit for the first frame.
+        until: Window end, in the same forms; omit for the newest frame.
         limit: Most links to return (1-1000).
         db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
             /var/lib/meshtasticd/meshmap.db.
     """
-    return cast(MeshmapLinks, _run(lambda m: m.links(since_hours, limit), db))
+    return cast(MeshmapLinks, _run(lambda m: m.links(since, until, limit), db))
 
 
 @app.tool()
 def meshmap_relays(
-    since_hours: float | None = None, limit: int = 50, db: str | None = None
+    since: str | int | None = None,
+    until: str | int | None = None,
+    limit: int = 50,
+    db: str | None = None,
 ) -> MeshmapRelays:
     """Rank the relays our radio heard by the airtime they spent on copies we already had.
 
-    One entry per relay byte, with the known nodes that byte could be and their roles: the
-    view for asking whether a ROUTER is harming the mesh. A copy is first if it was the
-    first we heard of that packet, redundant otherwise; copies of our own packets count
-    as self echoes. Airtime uses the session's modem settings and needs schema v2.
+    One entry per relay byte, resolved to a node where the database allows (`resolved`,
+    `method`, ranked `candidates` with their evidence): the view for asking whether a ROUTER
+    is harming the mesh. `possible_collision` with `snr_clusters` flags a byte shared by two
+    nodes. A copy is first if it was the first we heard of that packet, redundant
+    otherwise; copies of our own packets count as self echoes. Airtime needs schema v2.
 
-    Returns `{airtime_available, unknown_relay_copies, total, truncated, relays:
-    [{relay_byte, candidates, ambiguous, copies, first_copies, redundant_copies,
-    self_echoes, redundant_fraction, median_delay_ms, snr, hop_limit_left, airtime_ms,
-    redundant_airtime_ms}], notes}`.
+    Returns `{airtime_available, unknown_relay_copies, total, truncated, relays: [{relay_byte,
+    resolved_id, method, candidates, possible_collision, snr_clusters, our_byte, copies,
+    first_copies, redundant_copies, self_echoes, redundant_fraction, median_delay_ms, snr,
+    hop_limit_left, airtime_ms, redundant_airtime_ms}], notes}`.
 
     Args:
-        since_hours: Only frames this many hours before the newest one; omit for all.
+        since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
+            (no zone = UTC) or epoch ms; omit for the first frame.
+        until: Window end, in the same forms; omit for the newest frame.
         limit: Most relays to return (1-1000).
         db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
             /var/lib/meshtasticd/meshmap.db.
     """
-    return cast(MeshmapRelays, _run(lambda m: m.relays(since_hours, limit), db))
+    return cast(MeshmapRelays, _run(lambda m: m.relays(since, until, limit), db))
 
 
 @app.tool()
 def meshmap_traceroutes(
-    since_hours: float | None = None,
+    since: str | int | None = None,
+    until: str | int | None = None,
     limit: int = 50,
     unknown_only: bool = False,
     db: str | None = None,
@@ -137,13 +159,17 @@ def meshmap_traceroutes(
     Each copy carries its forward route (`towards`) and, for a reply, its return route
     (`back`), each starting at its origin node. An `unknown` hop is a relay that forwarded
     without adding itself, usually firmware too old to; `snr_db` was measured by that hop.
+    `*_self` and a hop's `self` mark our own node.
 
-    Returns `{total, truncated, traceroutes: [{rx_time_ms, sender_id, destination_id,
-    packet_id, request_id, is_reply, towards: {origin_id, hops: [{nodenum, node_id, snr_db,
-    unknown}]}, back, unknown_hops}], notes}`.
+    Returns `{total, truncated, traceroutes: [{rx_time_ms, sender_id, sender_self,
+    destination_id, destination_self, packet_id, request_id, is_reply, towards: {origin_id,
+    origin_self, hops: [{nodenum, node_id, snr_db, unknown, self}]}, back, unknown_hops}],
+    notes}`.
 
     Args:
-        since_hours: Only copies this many hours before the newest frame; omit for all.
+        since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
+            (no zone = UTC) or epoch ms; omit for the first frame.
+        until: Window end, in the same forms; omit for the newest frame.
         limit: Most copies to return (1-1000).
         unknown_only: Only copies with at least one unknown hop.
         db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
@@ -151,8 +177,87 @@ def meshmap_traceroutes(
     """
     return cast(
         MeshmapTraceroutes,
-        _run(lambda m: m.traceroutes(since_hours, limit, unknown_only), db),
+        _run(lambda m: m.traceroutes(since, until, limit, unknown_only), db),
     )
+
+
+@app.tool()
+def meshmap_topology(
+    since: str | int | None = None,
+    until: str | int | None = None,
+    db: str | None = None,
+) -> MeshmapTopology:
+    """Build the mesh graph our radio sees: us, the neighbours we hear transmit, their origins.
+
+    Ready for a graph template. Node `kind`: self; neighbour (heard with 0 hops used, or a
+    resolved relay byte); ambiguous_neighbour (an unresolved relay byte, id `relay:0xNN`,
+    with `candidates`); origin (heard only through relays). `neighbour` links run
+    neighbour -> self with inbound `snr`, `outbound_snr` (how it heard us, from
+    traceroutes), frame counts and `self_echoes`; `path` links run origin -> neighbour with
+    `count` and the `hops_used` values seen.
+
+    Returns `{window_start_ms, window_end_ms, node_counts, nodes: [{id, nodenum, kind, self,
+    role_name, hw_model_name, long_name, short_name, frames, pre_2_3}], links: [{source,
+    target, kind, frames, direct_frames, relayed_frames, self_echoes, snr, outbound_snr,
+    count, hops_used}], notes}`.
+
+    Args:
+        since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
+            (no zone = UTC) or epoch ms; omit for the first frame.
+        until: Window end, in the same forms; omit for the newest frame.
+        db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
+            /var/lib/meshtasticd/meshmap.db.
+    """
+    return cast(MeshmapTopology, _run(lambda m: m.topology(since, until), db))
+
+
+@app.tool()
+def meshmap_packet(sender: str | int, packet_id: str | int, db: str | None = None) -> MeshmapPacket:
+    """Show every copy of one packet our radio heard, oldest first, with who relayed each.
+
+    `delay_ms` is behind the first LoRa copy; `relay` resolves the copy's relay byte;
+    `self_echo` marks copies of our own packet, which are all extra.
+
+    Returns `{sender_id, self, packet_id_hex, copy_count, lora_copies, extra_copies,
+    relay_bytes, copies: [{rx_time_iso, delay_ms, first, hops_used, direct, relay: {relay_byte,
+    resolved_id, method, our_byte}, snr, rssi, via_mqtt, decoded, self_echo}], notes}`.
+
+    Args:
+        sender: The sending node: !89abcdef, 0x89abcdef or its number.
+        packet_id: The packet id: a number or 0x... .
+        db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
+            /var/lib/meshtasticd/meshmap.db.
+    """
+    return cast(MeshmapPacket, _run(lambda m: m.packet(sender, packet_id), db))
+
+
+@app.tool()
+def meshmap_redundancy(
+    since: str | int | None = None,
+    until: str | int | None = None,
+    limit: int = 50,
+    db: str | None = None,
+) -> MeshmapRedundancy:
+    """Count how many LoRa copies of each packet our radio heard: how much was repeats.
+
+    `summary_line` reads "N of M LoRa frames from other nodes were extra copies"; echoes of
+    our own packets and MQTT frames are counted apart. `packet_list` is busiest first;
+    inspect one with meshmap_packet.
+
+    Returns `{frames, packets, extra_copies, extra_fraction, self_echo_frames,
+    mqtt_frames_excluded, copies_histogram, summary_line, total, truncated, packet_list:
+    [{sender_id, self, packet_id_hex, copies, direct_copies, extra_copies, relay_bytes,
+    span_ms}], notes}`.
+
+    Args:
+        since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
+            (no zone = UTC) or epoch ms; omit for the first frame.
+        until: Window end, in the same forms; omit for the newest frame.
+        limit: Most packets to list (1-1000).
+        db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
+            /var/lib/meshtasticd/meshmap.db.
+    """
+    return cast(MeshmapRedundancy, _run(lambda m: m.redundancy(since, until, limit), db))
 
 
 @app.tool()
@@ -161,7 +266,8 @@ def meshmap_query(sql: str, limit: int = 200, db: str | None = None) -> MeshmapQ
 
     Only a single SELECT or WITH ... SELECT runs; writes, ATTACH and PRAGMA writes are
     refused, and a query stops after 10 s. Tables: rx_frame, node, link, remote_report,
-    route_hop, position, session (v2). `*_ms` columns are epoch ms, other times epoch s.
+    route_hop, position, session (v2), nodedb (v3). `*_ms` columns and nodedb.updated_at are
+    epoch ms, other times epoch s.
 
     Returns `{columns, rows, row_count, truncated}`; BLOBs come back as hex.
 

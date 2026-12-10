@@ -18,15 +18,18 @@ meshtastic-mcp.
 2. Not found or permission denied: pass `db=` (a file or its directory), set
    `MESHTASTIC_MCP_MESHMAP_DB`, or take a copy: `meshmap_snapshot()` (or
    `sudo sqlite3 /var/lib/meshtasticd/meshmap.db '.backup /tmp/meshmap.db'`) and pass its path.
-3. Prefer the CLI from a shell (no schema tokens): `meshtastic-mcp meshmap summary|nodes|links|relays|traceroutes|query|snapshot [--db PATH] [--json]`.
+3. Prefer the CLI from a shell (no schema tokens): `meshtastic-mcp meshmap summary|nodes|links|relays|traceroutes|topology|packet|redundancy|query|snapshot [--db PATH] [--since T] [--until T] [--json]`.
 
-`since_hours` counts back from the newest frame, not from now, so a copy analysed later still
-has a window. Lists are capped by `limit`; check `truncated`.
+Windows: `since` / `until` take `-2h`, `-30m`, `-1d` (counted back from the newest frame, not
+from now, so a copy analysed later still has a window; on the CLI write `--since=-2h` or
+`--since 2h`), ISO 8601 (no zone = UTC) or epoch ms. Results echo the resolved window in ms
+and ISO. Lists are capped by `limit`; check `truncated`.
 
 ## What is and is not recorded
 
 - Recorded: every copy (sender, packet id, hop start/limit, relay byte, next-hop byte, SNR,
-  RSSI, size, port, decode state); roles and hardware from NODEINFO; TRACEROUTE,
+  RSSI, size, port, decode state); roles and hardware from NODEINFO; from schema v3, a
+  snapshot of meshtasticd's NodeDB (`nodedb`: names, role, hops away, heard over RF); TRACEROUTE,
   NEIGHBORINFO, TELEMETRY and ROUTING payloads in `remote_report`; traceroute routes in
   `route_hop`; from schema v2, a `session` row per start or radio change.
 - Not yet: positions (`position` is empty), the `link` table, `rx_frame.airtime_ms` and
@@ -37,8 +40,16 @@ has a window. Lists are capped by `limit`; check `truncated`.
 ## Caveats
 
 - **Relay bytes are one byte.** The relay of a relayed copy is known only by the low byte of
-  its node number. `candidates` lists the known nodes with that byte; with more than one,
-  `ambiguous` is true and attribution is a guess. Byte 0 means unknown.
+  its node number. `resolved` names the node and `method` says how sure: `traceroute`
+  (confirmed by full node number) > `direct_sender` (the only candidate heard with 0 hops) >
+  `nodedb_direct` (v3: the only 0-hop radio neighbour in meshtasticd's NodeDB) >
+  `sole_candidate` (the only known node with that byte). `ambiguous` / `no_candidate` leave
+  it null. Treat `possible_collision` as two nodes sharing the byte; `snr_clusters` shows the
+  two SNR groups. Byte 0 means unknown. Before schema v3, relays that never send a frame of
+  their own rarely resolve.
+- **Our own node.** Never read our node as a remote one: rows carry `self`, `*_self`,
+  `self_echo` or kind `self`, from the session table (schema v2+). On v1 every flag is false;
+  `notes` says so.
 - **Self echoes.** Copies of our own packets coming back from relays are `self_echoes`, not
   redundant copies; they show a relay forwarding us. Schema v1 cannot tell them apart.
 - **SNR is measured by the receiver.** A direct or relay link's SNR is what our radio measured;
@@ -57,10 +68,17 @@ has a window. Lists are capped by `limit`; check `truncated`.
 
 ## Recipes
 
-### Link map
-`meshmap_links(limit=1000)`. Use `direct` and `traceroute` links as edges with their SNR mean
-and `samples`; draw `relay` links only when `ambiguous` is false. Weight by samples, and treat
-an edge with a handful of samples as unconfirmed.
+### Network map
+`meshmap_topology()` returns `{nodes, links}` ready for a graph: colour neighbour links by
+inbound `snr` mean and compare with `outbound_snr` (how the neighbour heard us) for
+asymmetric links; draw `path` links origin → neighbour weighted by `count`. Show
+`ambiguous_neighbour` nodes as unconfirmed, with their `candidates`. For the full set of
+directed links with evidence, `meshmap_links(limit=1000)`; draw `relay` links only when `src`
+is set, and treat an edge with a handful of samples as unconfirmed.
+
+### Redundancy
+`meshmap_redundancy()` gives "N of M frames were extra copies" and the busiest packets;
+`meshmap_packet(sender, packet_id)` shows each copy of one packet with its delay and relay.
 
 ### Unreliable links
 - In `meshmap_nodes`, senders with many frames but few `direct` receptions are heard mostly

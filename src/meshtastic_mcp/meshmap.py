@@ -20,6 +20,8 @@ import time
 from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -28,7 +30,7 @@ DB_ENV = "MESHTASTIC_MCP_MESHMAP_DB"
 DEFAULT_DB = Path("/var/lib/meshtasticd/meshmap.db")
 DB_FILENAME = "meshmap.db"
 
-SUPPORTED_VERSIONS = (1, 2)
+SUPPORTED_VERSIONS = (1, 2, 3)
 BUSY_TIMEOUT_S = 5.0
 ANALYSIS_TIME_LIMIT_S = 30.0
 QUERY_TIME_LIMIT_S = 10.0
@@ -40,11 +42,29 @@ TRACEROUTE_APP = 70
 LORA_TRANSPORTS = (1, 2, 3, 4)  # MeshPacket.TransportMechanism LORA .. LORA_ALT3
 HEADER_BYTES = 16  # the Meshtastic radio header; rx_frame.size is what follows it
 DECODED_STATES = {0: "no_channel", 1: "decoded", 2: "decode_failed"}
-TABLES = ("rx_frame", "node", "link", "remote_report", "route_hop", "position", "session")
+TABLES = (
+    "rx_frame",
+    "node",
+    "link",
+    "remote_report",
+    "route_hop",
+    "position",
+    "session",
+    "nodedb",
+)
+CLUSTER_GAP_DB = 10.0  # a gap this wide in one relay byte's SNRs suggests two nodes
 
 _V1_NOTE = (
     "schema v1: no session table, so our own node and the modem settings are unknown; our own "
-    "echoes are not set apart and airtime is unavailable"
+    "frames are not set apart (every self flag is false) and airtime is unavailable"
+)
+_NO_SESSION_NOTE = (
+    "no session row yet, so our own node and the modem settings are unknown (every self flag "
+    "is false)"
+)
+_NO_NODEDB_NOTE = (
+    "no nodedb table (schema v3): relay bytes resolve only from traceroutes, direct receptions "
+    "and nodes that sent a NODEINFO, so relays that never originate a frame stay unresolved"
 )
 
 
@@ -163,6 +183,14 @@ def node_id(nodenum: int | None) -> str | None:
     return None if nodenum is None else f"!{nodenum & 0xFFFFFFFF:08x}"
 
 
+def iso_ms(ms: int | None) -> str | None:
+    """Epoch ms as an ISO 8601 UTC time, or None."""
+    if ms is None:
+        return None
+    t = datetime.fromtimestamp(ms / 1000, tz=UTC).isoformat(timespec="milliseconds")
+    return t.replace("+00:00", "Z")
+
+
 def _enum_name(enum: Any, value: int | None) -> str | None:
     if value is None:
         return None
@@ -209,6 +237,28 @@ def stats(values: list[float]) -> dict[str, Any] | None:
     }
 
 
+def snr_clusters(
+    values: list[float], gap_db: float = CLUSTER_GAP_DB
+) -> list[dict[str, Any]] | None:
+    """Split SNRs at their widest gap when it is at least `gap_db`: two `{count, mean, min, max}`
+    clusters, low first, or None when the values form one cluster."""
+    ordered = sorted(values)
+    if len(ordered) < 2:
+        return None
+    gap, i = max((ordered[k + 1] - ordered[k], k) for k in range(len(ordered) - 1))
+    if gap < gap_db:
+        return None
+    return [
+        {
+            "count": len(part),
+            "mean": round(statistics.fmean(part), 2),
+            "min": round(min(part), 2),
+            "max": round(max(part), 2),
+        }
+        for part in (ordered[: i + 1], ordered[i + 1 :])
+    ]
+
+
 def lora_airtime_ms(
     payload_bytes: int,
     spread_factor: int,
@@ -225,6 +275,47 @@ def lora_airtime_ms(
     return (preamble_symbols + 4.25) * tsym + payload_symbols * tsym
 
 
+def parse_nodenum(value: int | str) -> int:
+    """A node number from an int, `!89abcdef`, `0x89abcdef` or a decimal string."""
+    if isinstance(value, bool):
+        raise MeshMapError(f"not a node number: {value!r}")
+    try:
+        if isinstance(value, int):
+            num = value
+        else:
+            text = value.strip().lower()
+            if text.startswith("!"):
+                num = int(text[1:], 16)
+            elif text.startswith("0x"):
+                num = int(text, 16)
+            else:
+                num = int(text, 10)
+    except ValueError as exc:
+        raise MeshMapError(
+            f"not a node number: {value!r} (use an integer, !89abcdef or 0x89abcdef)"
+        ) from exc
+    if not 0 <= num <= 0xFFFFFFFF:
+        raise MeshMapError(f"node number out of range: {value!r}")
+    return num
+
+
+def parse_packet_id(value: int | str) -> int:
+    """A packet id from an int, `0x...` or a decimal string."""
+    if isinstance(value, bool):
+        raise MeshMapError(f"not a packet id: {value!r}")
+    try:
+        if isinstance(value, int):
+            num = value
+        else:
+            text = value.strip().lower()
+            num = int(text, 16) if text.startswith("0x") else int(text, 10)
+    except ValueError as exc:
+        raise MeshMapError(f"not a packet id: {value!r} (use an integer or 0x...)") from exc
+    if not 0 <= num <= 0xFFFFFFFF:
+        raise MeshMapError(f"packet id out of range: {value!r}")
+    return num
+
+
 def _check_limit(limit: int, cap: int = MAX_LIMIT) -> None:
     if not 1 <= limit <= cap:
         raise MeshMapError(f"limit must be between 1 and {cap}, got {limit}")
@@ -235,6 +326,8 @@ def _cell(value: Any) -> Any:
 
 
 _COMMENT = re.compile(r"\A\s*(?:--[^\n]*(?:\n|\Z)|/\*.*?\*/)", re.S)
+_RELATIVE = re.compile(r"\A-?\s*(\d+(?:\.\d+)?)\s*([smhd])\Z", re.I)
+_UNIT_MS = {"s": 1000, "m": 60_000, "h": 3_600_000, "d": 86_400_000}
 
 
 def _first_keyword(sql: str) -> str:
@@ -248,6 +341,138 @@ def _first_keyword(sql: str) -> str:
     return word.group(1).lower() if word else ""
 
 
+TimeArg = str | int | None
+
+
+@dataclass
+class Window:
+    """A resolved analysis window: inclusive epoch-ms bounds (None: unbounded)."""
+
+    since: TimeArg
+    until: TimeArg
+    start: int | None
+    end: int | None
+    notes: list[str] = field(default_factory=list)
+
+    def params(self) -> tuple[int | None, int | None, int | None, int | None]:
+        """Bind values for `_in_window()`."""
+        return (self.start, self.start, self.end, self.end)
+
+
+def _in_window(col: str = "rx_time_ms") -> str:
+    return f"(? IS NULL OR {col} >= ?) AND (? IS NULL OR {col} <= ?)"
+
+
+class _Resolver:
+    """Names the node behind a one-byte relay byte from what the database holds.
+
+    Evidence comes from the whole database, not the analysis window: a node's identity does
+    not change with the window."""
+
+    def __init__(self, mm: MeshMap) -> None:
+        self.our = mm.our_nodes
+        self.our_bytes = frozenset(n & 0xFF for n in mm.our_nodes)
+        self.info = mm.node_info()
+        self.has_nodedb = mm.has_nodedb
+        self.direct: dict[int, int] = {
+            r[0]: r[1]
+            for r in mm._rows(
+                f"SELECT sender, COUNT(*) FROM rx_frame WHERE {_DIRECT} GROUP BY sender"
+            )
+        }
+        self.traceroute: dict[int, int] = defaultdict(int)
+        last: dict[tuple[int, int, int], tuple[int, int | None]] = {}
+        for r in mm._rows(
+            "SELECT f.rx_time_ms, f.sender, f.packet_id, f.relay_byte, h.nodenum"
+            " FROM rx_frame f"
+            " JOIN remote_report r ON r.sender = f.sender AND r.packet_id = f.packet_id"
+            "  AND r.rx_time_ms = f.rx_time_ms"
+            " JOIN route_hop h ON h.sender = f.sender AND h.packet_id = f.packet_id"
+            "  AND h.rx_time_ms = f.rx_time_ms"
+            "  AND h.direction = (CASE WHEN r.request_id != 0 THEN 1 ELSE 0 END)"
+            f" WHERE f.portnum = {TRACEROUTE_APP} AND f.hop_start > f.hop_limit"
+            f" AND f.relay_byte IS NOT NULL AND f.relay_byte != 0"
+            f" AND f.transport IN {LORA_TRANSPORTS} AND f.via_mqtt = 0"
+            " ORDER BY f.rx_time_ms, f.sender, f.packet_id, h.idx"
+        ):
+            # The relay that sent us a traceroute copy added itself last to the active route.
+            last[(r[0], r[1], r[2])] = (r[3], r[4])
+        for byte, node in last.values():
+            if node is not None and node & 0xFF == byte and node not in self.our:
+                self.traceroute[node] += 1
+        self._cache: dict[int, dict[str, Any]] = {}
+
+    def _candidates(self, byte: int) -> list[dict[str, Any]]:
+        cands = []
+        for num, info in self.info.items():
+            if num & 0xFF != byte or num in self.our:
+                continue
+            cands.append(
+                {
+                    "nodenum": num,
+                    "node_id": node_id(num),
+                    "role": info["role"],
+                    "role_name": role_name(info["role"]),
+                    "traceroute_evidence": self.traceroute.get(num, 0),
+                    "direct_evidence": self.direct.get(num, 0),
+                    "hops_away": info["hops_away"],
+                    "heard_rf": info["heard_rf"],
+                }
+            )
+        cands.sort(
+            key=lambda c: (
+                -c["traceroute_evidence"],
+                -c["direct_evidence"],
+                c["hops_away"] if c["hops_away"] is not None else 99,
+                c["nodenum"],
+            )
+        )
+        return cands
+
+    def resolve(self, byte: int, snrs: list[float] | None = None) -> dict[str, Any]:
+        """`{relay_byte, resolved, resolved_id, method, candidates, possible_collision,
+        snr_clusters, our_byte}` for one relay byte; `snrs` enables the SNR cluster check."""
+        base = self._cache.get(byte)
+        if base is None:
+            cands = self._candidates(byte)
+            resolved: int | None = None
+            traced = [c for c in cands if c["traceroute_evidence"]]
+            direct = [c for c in cands if c["direct_evidence"]]
+            nodedb_direct = [c for c in cands if c["hops_away"] == 0 and c["heard_rf"]]
+            if traced:
+                method = "traceroute" if len(traced) == 1 else "ambiguous"
+                resolved = traced[0]["nodenum"] if len(traced) == 1 else None
+            elif direct:
+                method = "direct_sender" if len(direct) == 1 else "ambiguous"
+                resolved = direct[0]["nodenum"] if len(direct) == 1 else None
+            elif len(nodedb_direct) == 1:
+                method, resolved = "nodedb_direct", nodedb_direct[0]["nodenum"]
+            elif len(cands) == 1:
+                method, resolved = "sole_candidate", cands[0]["nodenum"]
+            else:
+                method = "ambiguous" if cands else "no_candidate"
+            evidenced = sum(1 for c in cands if c["traceroute_evidence"] or c["direct_evidence"])
+            base = self._cache[byte] = {
+                "relay_byte": byte,
+                "resolved": resolved,
+                "resolved_id": node_id(resolved),
+                "method": method,
+                "candidates": cands,
+                "_evidenced": evidenced,
+                "our_byte": byte in self.our_bytes,
+            }
+        out = {k: v for k, v in base.items() if k != "_evidenced"}
+        clusters = snr_clusters(snrs) if snrs else None
+        out["snr_clusters"] = clusters
+        out["possible_collision"] = clusters is not None or base["_evidenced"] >= 2
+        return out
+
+    def short(self, byte: int) -> dict[str, Any]:
+        """The resolution without candidates or SNR clusters, for per-copy rows."""
+        r = self.resolve(byte)
+        return {k: r[k] for k in ("relay_byte", "resolved", "resolved_id", "method", "our_byte")}
+
+
 class MeshMap:
     """An open, read-only meshmap database. Use `open_db`, ideally as a context manager."""
 
@@ -258,6 +483,10 @@ class MeshMap:
         self.sessions: list[dict[str, Any]] = self._load_sessions() if version >= 2 else []
         self.our_nodes: frozenset[int] = frozenset(s["our_nodenum"] for s in self.sessions)
         self._session_starts_ms = [s["started_at"] * 1000 for s in self.sessions]
+        self.has_nodedb = version >= 3 and self._has_table("nodedb")
+        self._newest: int | None = None
+        self._newest_read = False
+        self._info: dict[int, dict[str, Any]] | None = None
 
     def __enter__(self) -> MeshMap:
         return self
@@ -283,12 +512,20 @@ class MeshMap:
         except sqlite3.OperationalError as exc:
             if "interrupted" in str(exc):
                 raise MeshMapError(
-                    f"stopped after {limit_s:g} s; narrow since_hours, or analyse a snapshot"
+                    f"stopped after {limit_s:g} s; narrow since/until, or analyse a snapshot"
                 ) from exc
             raise MeshMapError(f"query failed: {exc}") from exc
 
     def _one(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Row:
         return next(self._rows(sql, params))
+
+    def _has_table(self, name: str) -> bool:
+        return (
+            self._one("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", (name,))[
+                0
+            ]
+            > 0
+        )
 
     def _load_sessions(self) -> list[dict[str, Any]]:
         out = []
@@ -319,46 +556,119 @@ class MeshMap:
             s["preamble_symbols"],
         )
 
-    def _cutoff_ms(self, since_hours: float | None) -> int | None:
-        """Window start: `since_hours` before the newest frame, so a copied database still works."""
-        if since_hours is None:
-            return None
-        if since_hours <= 0:
-            raise MeshMapError(f"since_hours must be positive, got {since_hours}")
-        newest = self._one("SELECT MAX(rx_time_ms) FROM rx_frame")[0]
-        return None if newest is None else int(newest - since_hours * 3_600_000)
+    def newest_ms(self) -> int | None:
+        """The newest frame's rx time: relative window bounds count back from it."""
+        if not self._newest_read:
+            self._newest = self._one("SELECT MAX(rx_time_ms) FROM rx_frame")[0]
+            self._newest_read = True
+        return self._newest
 
-    def _notes(self) -> list[str]:
+    def _time_ms(self, value: TimeArg, name: str, notes: list[str]) -> int | None:
+        if value is None:
+            return None
+        if isinstance(value, bool):
+            raise MeshMapError(f"{name} must be a time, got {value!r}")
+        if isinstance(value, int | float):
+            return int(value)
+        text = value.strip()
+        if re.fullmatch(r"\d+", text):
+            return int(text)
+        rel = _RELATIVE.match(text)
+        if rel:
+            newest = self.newest_ms()
+            notes.append(
+                f"{name} {text!r} counts back from the newest frame "
+                f"({iso_ms(newest) or 'none yet'}), not from now"
+            )
+            if newest is None:
+                return None
+            return int(newest - float(rel.group(1)) * _UNIT_MS[rel.group(2).lower()])
+        try:
+            dt = datetime.fromisoformat(text)
+        except ValueError as exc:
+            raise MeshMapError(
+                f"{name} must be relative (-2h, -30m, -1d), ISO 8601 or epoch ms; got {text!r}"
+            ) from exc
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+            notes.append(f"{name} {text!r} has no zone; read as UTC")
+        return int(dt.timestamp() * 1000)
+
+    def window(self, since: TimeArg = None, until: TimeArg = None) -> Window:
+        """Resolve `since`/`until` into inclusive epoch-ms bounds."""
+        notes: list[str] = []
+        start = self._time_ms(since, "since", notes)
+        end = self._time_ms(until, "until", notes)
+        if start is not None and end is not None and start > end:
+            raise MeshMapError(f"since ({iso_ms(start)}) is after until ({iso_ms(end)})")
+        return Window(since, until, start, end, notes)
+
+    def _notes(self, w: Window | None = None, *, resolving: bool = False) -> list[str]:
         notes = [] if self.version >= 2 else [_V1_NOTE]
         if self.version >= 2 and not self.sessions:
-            notes.append("no session row yet, so our own node and the modem settings are unknown")
-        return notes
+            notes.append(_NO_SESSION_NOTE)
+        if resolving and not self.has_nodedb:
+            notes.append(_NO_NODEDB_NOTE)
+        return notes + (w.notes if w is not None else [])
 
-    def _header(self, since_hours: float | None, cutoff: int | None) -> dict[str, Any]:
+    def _header(self, w: Window) -> dict[str, Any]:
         return {
             "db": str(self.path),
             "schema_version": self.version,
-            "since_hours": since_hours,
-            "window_start_ms": cutoff,
+            "since": w.since,
+            "until": w.until,
+            "window_start_ms": w.start,
+            "window_end_ms": w.end,
+            "window_start_iso": iso_ms(w.start),
+            "window_end_iso": iso_ms(w.end),
         }
 
-    def _known_nodes(self) -> dict[int, int | None]:
-        """Every nodenum we know, mapped to its role: senders, plus traceroute hops."""
-        known: dict[int, int | None] = {}
+    def node_info(self) -> dict[int, dict[str, Any]]:
+        """Every nodenum the database knows, from `nodedb` (v3) ahead of `node`, plus
+        traceroute hops: `{role, hw_model, long_name, short_name, hops_away, heard_rf}`."""
+        if self._info is not None:
+            return self._info
+        empty = {
+            "role": None,
+            "hw_model": None,
+            "long_name": None,
+            "short_name": None,
+            "hops_away": None,
+            "heard_rf": None,
+        }
+        info: dict[int, dict[str, Any]] = {}
         for r in self._rows(
             "SELECT nodenum FROM route_hop WHERE nodenum IS NOT NULL GROUP BY nodenum"
         ):
-            known[r[0]] = None
-        for r in self._rows("SELECT nodenum, role FROM node"):
-            known[r[0]] = r[1]
-        return known
+            info[r[0]] = dict(empty)
+        for r in self._rows("SELECT nodenum, role, hw_model FROM node"):
+            entry = info.setdefault(r[0], dict(empty))
+            entry.update(role=r[1], hw_model=r[2])
+        if self.has_nodedb:
+            for r in self._rows(
+                "SELECT nodenum, long_name, short_name, hw_model, role, hops_away, heard_rf"
+                " FROM nodedb"
+            ):
+                entry = info.setdefault(r["nodenum"], dict(empty))
+                for key in ("long_name", "short_name", "hops_away"):
+                    entry[key] = r[key]
+                entry["heard_rf"] = bool(r["heard_rf"])
+                for key in ("role", "hw_model"):
+                    if r[key] is not None:
+                        entry[key] = r[key]
+        self._info = info
+        return info
 
-    def _candidates(self, relay_byte: int, known: dict[int, int | None]) -> list[dict[str, Any]]:
-        return [
-            {"nodenum": n, "node_id": node_id(n), "role": role, "role_name": role_name(role)}
-            for n, role in sorted(known.items())
-            if n & 0xFF == relay_byte and n not in self.our_nodes
-        ]
+    def _describe(self, num: int) -> dict[str, Any]:
+        i = self.node_info().get(num, {})
+        return {
+            "role": i.get("role"),
+            "role_name": role_name(i.get("role")),
+            "hw_model": i.get("hw_model"),
+            "hw_model_name": hw_model_name(i.get("hw_model")),
+            "long_name": i.get("long_name"),
+            "short_name": i.get("short_name"),
+        }
 
     def _our_node(self, rx_time_ms: int) -> int | None:
         s = self.session_at(rx_time_ms)
@@ -391,34 +701,34 @@ class MeshMap:
             "our_nodenums": ours,
             "first_rx_ms": first,
             "last_rx_ms": last,
+            "first_rx_iso": iso_ms(first),
+            "last_rx_iso": iso_ms(last),
             "span_hours": None if first is None else round((last - first) / 3_600_000, 2),
             "tables": tables,
             "frames_by_decoded": by_state,
             "senders": senders,
             "self_frames": self_frames,
-            "notes": self._notes(),
+            "notes": self._notes(resolving=True),
         }
 
-    def nodes(self, since_hours: float | None = None, limit: int = DEFAULT_LIMIT) -> dict[str, Any]:
+    def nodes(
+        self, since: TimeArg = None, until: TimeArg = None, limit: int = DEFAULT_LIMIT
+    ) -> dict[str, Any]:
         _check_limit(limit)
-        cutoff = self._cutoff_ms(since_hours)
-        window = (cutoff, cutoff)
+        w = self.window(since, until)
         nodes: dict[int, dict[str, Any]] = {}
         for r in self._rows(
             "SELECT sender, COUNT(*) AS frames, MIN(rx_time_ms) AS first_ms,"
             " MAX(rx_time_ms) AS last_ms, SUM(decoded = 2) AS failures"
-            f" FROM rx_frame WHERE {_IN_WINDOW} GROUP BY sender",
-            window,
+            f" FROM rx_frame WHERE {_in_window()} GROUP BY sender",
+            w.params(),
         ):
             if r["sender"] in self.our_nodes:
                 continue
             nodes[r["sender"]] = {
                 "nodenum": r["sender"],
                 "node_id": node_id(r["sender"]),
-                "role": None,
-                "role_name": None,
-                "hw_model": None,
-                "hw_model_name": None,
+                **self._describe(r["sender"]),
                 "first_heard_ms": r["first_ms"],
                 "last_heard_ms": r["last_ms"],
                 "frames": r["frames"],
@@ -427,15 +737,10 @@ class MeshMap:
                 "hop_starts": [],
                 "pre_2_3": False,
             }
-        for r in self._rows("SELECT nodenum, role, hw_model FROM node"):
-            n = nodes.get(r["nodenum"])
-            if n is not None:
-                n.update(role=r["role"], role_name=role_name(r["role"]))
-                n.update(hw_model=r["hw_model"], hw_model_name=hw_model_name(r["hw_model"]))
         for r in self._rows(
-            "SELECT sender, hop_start FROM rx_frame WHERE (? IS NULL OR rx_time_ms >= ?)"
+            f"SELECT sender, hop_start FROM rx_frame WHERE {_in_window()}"
             " GROUP BY sender, hop_start ORDER BY sender, hop_start",
-            window,
+            w.params(),
         ):
             n = nodes.get(r["sender"])
             if n is not None:
@@ -445,8 +750,8 @@ class MeshMap:
         rssi: dict[int, list[float]] = defaultdict(list)
         count: dict[int, int] = defaultdict(int)
         for r in self._rows(
-            f"SELECT sender, snr, rssi FROM rx_frame WHERE {_DIRECT} AND {_IN_WINDOW}",
-            window,
+            f"SELECT sender, snr, rssi FROM rx_frame WHERE {_DIRECT} AND {_in_window()}",
+            w.params(),
         ):
             count[r["sender"]] += 1
             if r["snr"] is not None:
@@ -457,18 +762,19 @@ class MeshMap:
             n["direct"] = {"count": count[num], "snr": stats(snr[num]), "rssi": stats(rssi[num])}
         ranked = sorted(nodes.values(), key=lambda n: (-n["frames"], n["nodenum"]))
         return {
-            **self._header(since_hours, cutoff),
+            **self._header(w),
             "total": len(ranked),
             "truncated": len(ranked) > limit,
             "nodes": ranked[:limit],
-            "notes": self._notes(),
+            "notes": self._notes(w),
         }
 
-    def links(self, since_hours: float | None = None, limit: int = DEFAULT_LIMIT) -> dict[str, Any]:
+    def links(
+        self, since: TimeArg = None, until: TimeArg = None, limit: int = DEFAULT_LIMIT
+    ) -> dict[str, Any]:
         _check_limit(limit)
-        cutoff = self._cutoff_ms(since_hours)
-        window = (cutoff, cutoff)
-        known = self._known_nodes()
+        w = self.window(since, until)
+        resolver = _Resolver(self)
         links: dict[tuple[Any, ...], dict[str, Any]] = {}
 
         def add(
@@ -490,34 +796,35 @@ class MeshMap:
             link["last_seen_ms"] = max(link["last_seen_ms"], at_ms)
 
         for r in self._rows(
-            f"SELECT sender, snr, rx_time_ms FROM rx_frame WHERE {_DIRECT} AND {_IN_WINDOW}",
-            window,
+            f"SELECT sender, snr, rx_time_ms FROM rx_frame WHERE {_DIRECT} AND {_in_window()}",
+            w.params(),
         ):
             if r["sender"] in self.our_nodes:
                 continue
             dst = self._our_node(r["rx_time_ms"])
-            base = _link("direct", r["sender"], dst)
-            add(("direct", r["sender"], dst), base, r["snr"], r["rx_time_ms"])
+            add(
+                ("direct", r["sender"], dst),
+                self._link("direct", r["sender"], dst),
+                r["snr"],
+                r["rx_time_ms"],
+            )
 
         for r in self._rows(
             f"SELECT relay_byte, snr, rx_time_ms FROM rx_frame WHERE {_RELAYED} AND relay_byte != 0"
-            f" AND {_IN_WINDOW}",
-            window,
+            f" AND {_in_window()}",
+            w.params(),
         ):
             dst = self._our_node(r["rx_time_ms"])
             key = ("relay", r["relay_byte"], dst)
-            if key not in links:
-                cands = self._candidates(r["relay_byte"], known)
-                base = _link("relay", cands[0]["nodenum"] if len(cands) == 1 else None, dst)
-                base.update(
-                    relay_byte=r["relay_byte"], src_candidates=cands, ambiguous=len(cands) != 1
-                )
-            else:
-                base = {}
+            base = (
+                {}
+                if key in links
+                else {**self._link("relay", None, dst), "relay_byte": r["relay_byte"]}
+            )
             add(key, base, r["snr"], r["rx_time_ms"])
 
         seen: set[tuple[Any, ...]] = set()
-        for path in self._paths(cutoff):
+        for path in self._paths(w):
             prev = path["origin"]
             for hop in path["hops"]:
                 node = hop["nodenum"]
@@ -527,7 +834,7 @@ class MeshMap:
                         seen.add(sample)
                         add(
                             ("traceroute", prev, node),
-                            _link("traceroute", prev, node),
+                            self._link("traceroute", prev, node),
                             hop["snr_db"],
                             path["rx_time_ms"],
                         )
@@ -535,18 +842,36 @@ class MeshMap:
 
         out = []
         for link in links.values():
-            link["snr"] = stats(link.pop("_snr"))
+            snrs = link.pop("_snr")
+            if link["evidence"] == "relay":
+                res = resolver.resolve(link["relay_byte"], snrs)
+                link["src"], link["src_id"] = res["resolved"], res["resolved_id"]
+                link["src_self"] = False
+                for k in ("method", "candidates", "possible_collision", "snr_clusters", "our_byte"):
+                    link[k] = res[k]
+            link["snr"] = stats(snrs)
             out.append(link)
         out.sort(key=lambda link: (-link["samples"], link["evidence"]))
         return {
-            **self._header(since_hours, cutoff),
+            **self._header(w),
             "total": len(out),
             "truncated": len(out) > limit,
             "links": out[:limit],
-            "notes": self._notes(),
+            "notes": self._notes(w, resolving=True),
         }
 
-    def _paths(self, cutoff: int | None) -> Iterator[dict[str, Any]]:
+    def _link(self, evidence: str, src: int | None, dst: int | None) -> dict[str, Any]:
+        return {
+            "evidence": evidence,
+            "src": src,
+            "src_id": node_id(src),
+            "src_self": src in self.our_nodes,
+            "dst": dst,
+            "dst_id": node_id(dst),
+            "dst_self": dst is not None and dst in self.our_nodes,
+        }
+
+    def _paths(self, w: Window) -> Iterator[dict[str, Any]]:
         """Each direction of each traceroute copy as `{origin, hops, trip, ...}`, oldest first.
 
         A request's forward route starts at its sender; a reply's forward route at the reply's
@@ -558,9 +883,9 @@ class MeshMap:
             " h.direction, h.idx, h.nodenum, h.snr_q4"
             " FROM remote_report r LEFT JOIN route_hop h"
             "  ON h.sender = r.sender AND h.packet_id = r.packet_id AND h.rx_time_ms = r.rx_time_ms"
-            f" WHERE r.portnum = {TRACEROUTE_APP} AND (? IS NULL OR r.rx_time_ms >= ?)"
+            f" WHERE r.portnum = {TRACEROUTE_APP} AND {_in_window('r.rx_time_ms')}"
             " ORDER BY r.rx_time_ms, r.sender, r.packet_id, h.direction, h.idx",
-            (cutoff, cutoff),
+            w.params(),
         ):
             direction = r["direction"]
             key = (r["rx_time_ms"], r["sender"], r["packet_id"], direction)
@@ -592,11 +917,11 @@ class MeshMap:
             yield current
 
     def relays(
-        self, since_hours: float | None = None, limit: int = DEFAULT_LIMIT
+        self, since: TimeArg = None, until: TimeArg = None, limit: int = DEFAULT_LIMIT
     ) -> dict[str, Any]:
         _check_limit(limit)
-        cutoff = self._cutoff_ms(since_hours)
-        known = self._known_nodes()
+        w = self.window(since, until)
+        resolver = _Resolver(self)
         relays: dict[int, dict[str, Any]] = {}
         unknown = 0
         airtime_known = bool(self.sessions)
@@ -604,11 +929,8 @@ class MeshMap:
         def entry(byte: int) -> dict[str, Any]:
             e = relays.get(byte)
             if e is None:
-                cands = self._candidates(byte, known)
                 e = relays[byte] = {
                     "relay_byte": byte,
-                    "candidates": cands,
-                    "ambiguous": len(cands) != 1,
                     "copies": 0,
                     "first_copies": 0,
                     "redundant_copies": 0,
@@ -626,8 +948,8 @@ class MeshMap:
         for r in self._rows(
             "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr, size"
             f" FROM rx_frame WHERE transport IN {LORA_TRANSPORTS} AND via_mqtt = 0"
-            " AND (? IS NULL OR rx_time_ms >= ?) ORDER BY sender, packet_id, rx_time_ms",
-            (cutoff, cutoff),
+            f" AND {_in_window()} ORDER BY sender, packet_id, rx_time_ms",
+            w.params(),
         ):
             this = (r["sender"], r["packet_id"])
             is_first = this != group
@@ -661,9 +983,11 @@ class MeshMap:
         for e in relays.values():
             heard = e["first_copies"] + e["redundant_copies"]
             delays = e.pop("_delays")
+            snrs = e.pop("_snr")
+            e.update(resolver.resolve(e["relay_byte"], snrs))
             e["redundant_fraction"] = round(e["redundant_copies"] / heard, 3) if heard else None
             e["median_delay_ms"] = statistics.median(delays) if delays else None
-            e["snr"] = stats(e.pop("_snr"))
+            e["snr"] = stats(snrs)
             e["hop_limit_left"] = dict(sorted(e.pop("_hops").items()))
             for k in ("airtime_ms", "redundant_airtime_ms"):
                 if e[k] is not None:
@@ -676,7 +1000,7 @@ class MeshMap:
                 e["relay_byte"],
             )
         )
-        notes = self._notes()
+        notes = self._notes(w, resolving=True)
         if self.sessions and self.sessions[0]["started_at"] * 1000 > (
             self._one("SELECT MIN(rx_time_ms) FROM rx_frame")[0] or 0
         ):
@@ -684,7 +1008,7 @@ class MeshMap:
                 "frames older than the first session row use its modem settings for airtime"
             )
         return {
-            **self._header(since_hours, cutoff),
+            **self._header(w),
             "airtime_available": airtime_known,
             "unknown_relay_copies": unknown,
             "total": len(out),
@@ -695,14 +1019,16 @@ class MeshMap:
 
     def traceroutes(
         self,
-        since_hours: float | None = None,
+        since: TimeArg = None,
+        until: TimeArg = None,
         limit: int = DEFAULT_LIMIT,
         unknown_only: bool = False,
     ) -> dict[str, Any]:
         _check_limit(limit)
-        cutoff = self._cutoff_ms(since_hours)
+        w = self.window(since, until)
+        ours = self.our_nodes
         copies: dict[tuple[int, int, int], dict[str, Any]] = {}
-        for path in self._paths(cutoff):
+        for path in self._paths(w):
             row = path["_row"]
             key = (row["rx_time_ms"], row["sender"], row["packet_id"])
             tr = copies.get(key)
@@ -711,8 +1037,10 @@ class MeshMap:
                     "rx_time_ms": row["rx_time_ms"],
                     "sender": row["sender"],
                     "sender_id": node_id(row["sender"]),
+                    "sender_self": row["sender"] in ours,
                     "destination": row["destination"],
                     "destination_id": node_id(row["destination"]),
+                    "destination_self": row["destination"] in ours,
                     "packet_id": row["packet_id"],
                     "request_id": row["request_id"],
                     "is_reply": row["request_id"] != 0,
@@ -728,6 +1056,7 @@ class MeshMap:
                     "node_id": node_id(h["nodenum"]),
                     "snr_db": h["snr_db"],
                     "unknown": h["nodenum"] is None,
+                    "self": h["nodenum"] in ours,
                 }
                 for h in path["hops"]
             ]
@@ -735,17 +1064,330 @@ class MeshMap:
             tr["towards" if path["direction"] == 0 else "back"] = {
                 "origin": path["origin"],
                 "origin_id": node_id(path["origin"]),
+                "origin_self": path["origin"] in ours,
                 "hops": hops,
             }
         out = [t for t in copies.values() if t["unknown_hops"] or not unknown_only]
         out.reverse()
         return {
-            **self._header(since_hours, cutoff),
+            **self._header(w),
             "unknown_only": unknown_only,
             "total": len(out),
             "truncated": len(out) > limit,
             "traceroutes": out[:limit],
-            "notes": self._notes(),
+            "notes": self._notes(w),
+        }
+
+    def topology(self, since: TimeArg = None, until: TimeArg = None) -> dict[str, Any]:
+        """Our node, the neighbours we hear transmit, and the origins they carry, as a graph."""
+        w = self.window(since, until)
+        resolver = _Resolver(self)
+        nodes: dict[str, dict[str, Any]] = {}
+        links: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+        def real(num: int, kind: str) -> str:
+            key = node_id(num) or ""
+            n = nodes.get(key)
+            if n is None:
+                n = nodes[key] = {
+                    "id": key,
+                    "nodenum": num,
+                    "node_id": key,
+                    "kind": kind,
+                    "self": num in self.our_nodes,
+                    **self._describe(num),
+                    "frames": 0,
+                    "pre_2_3": False,
+                }
+            elif _KIND_RANK[kind] < _KIND_RANK[n["kind"]]:
+                n["kind"] = kind
+            return key
+
+        def us(at_ms: int) -> str:
+            num = self._our_node(at_ms)
+            if num is not None:
+                return real(num, "self")
+            if SELF_ID not in nodes:
+                nodes[SELF_ID] = {
+                    "id": SELF_ID,
+                    "nodenum": None,
+                    "node_id": None,
+                    "kind": "self",
+                    "self": True,
+                    **self._describe(-1),
+                    "frames": 0,
+                    "pre_2_3": False,
+                }
+            return SELF_ID
+
+        def neighbour_link(src: str, dst: str) -> dict[str, Any]:
+            key = (src, dst, "neighbour")
+            link = links.get(key)
+            if link is None:
+                link = links[key] = {
+                    "source": src,
+                    "target": dst,
+                    "kind": "neighbour",
+                    "frames": 0,
+                    "direct_frames": 0,
+                    "relayed_frames": 0,
+                    "self_echoes": 0,
+                    "_snr": [],
+                    "_out": [],
+                }
+            return link
+
+        for r in self._rows(
+            "SELECT sender, rx_time_ms, hop_start, hop_limit, relay_byte, snr FROM rx_frame"
+            f" WHERE transport IN {LORA_TRANSPORTS} AND via_mqtt = 0 AND {_in_window()}"
+            " ORDER BY rx_time_ms",
+            w.params(),
+        ):
+            sender, hs, hl = r["sender"], r["hop_start"], r["hop_limit"]
+            target = us(r["rx_time_ms"])
+            if sender in self.our_nodes:
+                if hs is not None and hl is not None and hs > hl and r["relay_byte"]:
+                    nb = self._neighbour(resolver, r["relay_byte"], nodes, real)
+                    link = neighbour_link(nb, target)
+                    link["self_echoes"] += 1
+                    link["relayed_frames"] += 1
+                    link["frames"] += 1
+                    if r["snr"] is not None:
+                        link["_snr"].append(r["snr"])
+                continue
+            if hs is None or hl is None:
+                key = real(sender, "origin")
+                nodes[key]["frames"] += 1
+                nodes[key]["pre_2_3"] = True
+                continue
+            if hs == hl:
+                key = real(sender, "neighbour")
+                nodes[key]["frames"] += 1
+                link = neighbour_link(key, target)
+                link["direct_frames"] += 1
+            elif r["relay_byte"]:
+                key = real(sender, "origin")
+                nodes[key]["frames"] += 1
+                nb = self._neighbour(resolver, r["relay_byte"], nodes, real)
+                link = neighbour_link(nb, target)
+                link["relayed_frames"] += 1
+                if nb != key:
+                    pkey = (key, nb, "path")
+                    path = links.get(pkey)
+                    if path is None:
+                        path = links[pkey] = {
+                            "source": key,
+                            "target": nb,
+                            "kind": "path",
+                            "count": 0,
+                            "_hops": set(),
+                        }
+                    path["count"] += 1
+                    path["_hops"].add(hs - hl)
+            else:
+                key = real(sender, "origin")
+                nodes[key]["frames"] += 1
+                continue
+            link["frames"] += 1
+            if r["snr"] is not None:
+                link["_snr"].append(r["snr"])
+
+        # How each neighbour heard us: a traceroute hop at the neighbour right after our node.
+        for path in self._paths(w):
+            prev = path["origin"]
+            for hop in path["hops"]:
+                node = hop["nodenum"]
+                if prev in self.our_nodes and node is not None and hop["snr_db"] is not None:
+                    heard = links.get((node_id(node) or "", node_id(prev) or "", "neighbour"))
+                    if heard is not None:
+                        heard["_out"].append(hop["snr_db"])
+                prev = node
+
+        out_links = []
+        for link in links.values():
+            if link["kind"] == "neighbour":
+                link["snr"] = stats(link.pop("_snr"))
+                link["outbound_snr"] = stats(link.pop("_out"))
+            else:
+                link["hops_used"] = sorted(link.pop("_hops"))
+            out_links.append(link)
+        out_links.sort(key=lambda k: (k["kind"] != "neighbour", k["source"], k["target"]))
+        out_nodes = sorted(nodes.values(), key=lambda n: (_KIND_RANK[n["kind"]], n["id"]))
+        counts = {k: sum(1 for n in out_nodes if n["kind"] == k) for k in _KIND_RANK}
+        return {
+            **self._header(w),
+            "node_counts": counts,
+            "nodes": out_nodes,
+            "links": out_links,
+            "notes": self._notes(w, resolving=True),
+        }
+
+    def _neighbour(
+        self,
+        resolver: _Resolver,
+        byte: int,
+        nodes: dict[str, dict[str, Any]],
+        real: Callable[[int, str], str],
+    ) -> str:
+        res = resolver.resolve(byte)
+        if res["resolved"] is not None:
+            return real(res["resolved"], "neighbour")
+        key = f"relay:0x{byte:02x}"
+        if key not in nodes:
+            nodes[key] = {
+                "id": key,
+                "nodenum": None,
+                "node_id": None,
+                "kind": "ambiguous_neighbour",
+                "self": False,
+                **self._describe(-1),
+                "frames": 0,
+                "pre_2_3": False,
+                "relay_byte": byte,
+                "method": res["method"],
+                "candidates": [c["node_id"] for c in res["candidates"]],
+            }
+        return key
+
+    def packet(self, sender: int | str, packet_id: int | str) -> dict[str, Any]:
+        """Every copy of one packet our radio heard, first first."""
+        snd, pid = parse_nodenum(sender), parse_packet_id(packet_id)
+        resolver = _Resolver(self)
+        is_self = snd in self.our_nodes
+        copies: list[dict[str, Any]] = []
+        first: int | None = None
+        for r in self._rows(
+            "SELECT rx_time_ms, destination, hop_start, hop_limit, relay_byte, snr, rssi, size,"
+            " via_mqtt, transport, decoded, portnum FROM rx_frame"
+            " WHERE sender = ? AND packet_id = ? ORDER BY rx_time_ms",
+            (snd, pid),
+        ):
+            lora = r["transport"] in LORA_TRANSPORTS and not r["via_mqtt"]
+            hs, hl = r["hop_start"], r["hop_limit"]
+            relayed = lora and hs is not None and hl is not None and hs > hl
+            if lora and first is None:
+                first = r["rx_time_ms"]
+            copies.append(
+                {
+                    "rx_time_ms": r["rx_time_ms"],
+                    "rx_time_iso": iso_ms(r["rx_time_ms"]),
+                    "delay_ms": None if first is None or not lora else r["rx_time_ms"] - first,
+                    "first": lora
+                    and r["rx_time_ms"] == first
+                    and not any(c["first"] for c in copies),
+                    "destination": r["destination"],
+                    "destination_id": node_id(r["destination"]),
+                    "hop_start": hs,
+                    "hop_limit": hl,
+                    "hops_used": None if hs is None or hl is None else hs - hl,
+                    "direct": lora and hs is not None and hs == hl,
+                    "relay": resolver.short(r["relay_byte"])
+                    if relayed and r["relay_byte"]
+                    else None,
+                    "snr": r["snr"],
+                    "rssi": r["rssi"],
+                    "size": r["size"],
+                    "via_mqtt": bool(r["via_mqtt"]),
+                    "transport": r["transport"],
+                    "decoded": DECODED_STATES.get(r["decoded"], str(r["decoded"])),
+                    "portnum": r["portnum"],
+                    "self_echo": is_self,
+                }
+            )
+        if not copies:
+            raise MeshMapError(f"no copy of packet 0x{pid:08x} from {node_id(snd)} in {self.path}")
+        lora_copies = [c for c in copies if not c["via_mqtt"] and c["transport"] in LORA_TRANSPORTS]
+        relays = sorted({c["relay"]["relay_byte"] for c in copies if c["relay"]})
+        return {
+            "db": str(self.path),
+            "schema_version": self.version,
+            "sender": snd,
+            "sender_id": node_id(snd),
+            "self": is_self,
+            "packet_id": pid,
+            "packet_id_hex": f"0x{pid:08x}",
+            "copy_count": len(copies),
+            "lora_copies": len(lora_copies),
+            "extra_copies": len(lora_copies) if is_self else max(len(lora_copies) - 1, 0),
+            "relay_bytes": relays,
+            "first_rx_ms": first,
+            "copies": copies,
+            "notes": self._notes(resolving=True),
+        }
+
+    def redundancy(
+        self, since: TimeArg = None, until: TimeArg = None, limit: int = DEFAULT_LIMIT
+    ) -> dict[str, Any]:
+        """Copies per packet over LoRa: how much of what we heard was repeats."""
+        _check_limit(limit)
+        w = self.window(since, until)
+        packets: dict[tuple[int, int], dict[str, Any]] = {}
+        mqtt = self._one(
+            f"SELECT COUNT(*) FROM rx_frame WHERE NOT (transport IN {LORA_TRANSPORTS}"
+            f" AND via_mqtt = 0) AND {_in_window()}",
+            w.params(),
+        )[0]
+        for r in self._rows(
+            "SELECT sender, packet_id, rx_time_ms, relay_byte, hop_start, hop_limit FROM rx_frame"
+            f" WHERE transport IN {LORA_TRANSPORTS} AND via_mqtt = 0 AND {_in_window()}"
+            " ORDER BY rx_time_ms",
+            w.params(),
+        ):
+            key = (r["sender"], r["packet_id"])
+            p = packets.get(key)
+            if p is None:
+                p = packets[key] = {
+                    "sender": r["sender"],
+                    "sender_id": node_id(r["sender"]),
+                    "self": r["sender"] in self.our_nodes,
+                    "packet_id": r["packet_id"],
+                    "packet_id_hex": f"0x{r['packet_id']:08x}",
+                    "copies": 0,
+                    "direct_copies": 0,
+                    "_relays": set(),
+                    "first_rx_ms": r["rx_time_ms"],
+                    "last_rx_ms": r["rx_time_ms"],
+                }
+            p["copies"] += 1
+            p["last_rx_ms"] = r["rx_time_ms"]
+            hs, hl = r["hop_start"], r["hop_limit"]
+            if hs is not None and hs == hl:
+                p["direct_copies"] += 1
+            elif hs is not None and hl is not None and r["relay_byte"]:
+                p["_relays"].add(r["relay_byte"])
+        rows = []
+        frames = extra = self_frames = 0
+        histogram: dict[str, int] = defaultdict(int)
+        for p in packets.values():
+            p["relay_bytes"] = sorted(p.pop("_relays"))
+            p["extra_copies"] = p["copies"] if p["self"] else p["copies"] - 1
+            p["span_ms"] = p["last_rx_ms"] - p["first_rx_ms"]
+            if p["self"]:
+                self_frames += p["copies"]
+            else:
+                frames += p["copies"]
+                extra += p["extra_copies"]
+                histogram[str(p["copies"])] += 1
+            rows.append(p)
+        rows.sort(key=lambda p: (-p["copies"], p["first_rx_ms"]))
+        remote_packets = sum(1 for p in rows if not p["self"])
+        return {
+            **self._header(w),
+            "frames": frames,
+            "packets": remote_packets,
+            "extra_copies": extra,
+            "extra_fraction": round(extra / frames, 3) if frames else None,
+            "self_echo_frames": self_frames,
+            "mqtt_frames_excluded": mqtt,
+            "copies_histogram": dict(sorted(histogram.items(), key=lambda kv: int(kv[0]))),
+            "summary_line": (
+                f"{extra} of {frames} LoRa frames from other nodes were extra copies"
+                f" ({remote_packets} packets); {self_frames} more were echoes of our own"
+            ),
+            "total": len(rows),
+            "truncated": len(rows) > limit,
+            "packet_list": rows[:limit],
+            "notes": self._notes(w),
         }
 
     def query(self, sql: str, limit: int = 200) -> dict[str, Any]:
@@ -777,8 +1419,10 @@ class MeshMap:
         }
 
 
-# The analysis window; bind the cutoff (or None) twice.
-_IN_WINDOW = "(? IS NULL OR rx_time_ms >= ?)"
+SELF_ID = "self"
+# Graph node kinds, strongest first: a node seen as more than one keeps the stronger kind.
+_KIND_RANK = {"self": 0, "neighbour": 1, "ambiguous_neighbour": 2, "origin": 3}
+
 # A frame our radio heard straight from its sender: no hops taken, over LoRa, not via MQTT.
 _DIRECT = (
     "hop_start IS NOT NULL AND hop_start = hop_limit"
@@ -789,16 +1433,6 @@ _RELAYED = (
     f"hop_start IS NOT NULL AND hop_start > hop_limit AND relay_byte IS NOT NULL"
     f" AND transport IN {LORA_TRANSPORTS} AND via_mqtt = 0"
 )
-
-
-def _link(evidence: str, src: int | None, dst: int | None) -> dict[str, Any]:
-    return {
-        "evidence": evidence,
-        "src": src,
-        "src_id": node_id(src),
-        "dst": dst,
-        "dst_id": node_id(dst),
-    }
 
 
 def default_snapshot_path() -> Path:

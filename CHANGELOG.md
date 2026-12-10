@@ -7,11 +7,15 @@ All notable changes are documented here. Format loosely follows
 
 ### Added
 - **MeshMap analysis** - `meshmap_summary`, `meshmap_nodes`, `meshmap_links`, `meshmap_relays`,
-  `meshmap_traceroutes`, `meshmap_query` and `meshmap_snapshot` (toolset `meshmap`) and
-  `meshtastic-mcp meshmap` read the SQLite database meshtasticd's MeshMap module records:
-  direct, relay and traceroute links with SNR, relays ranked by the airtime they spend on
-  copies we already had, traceroute routes with unknown hops, and single SELECTs behind a
-  read-only authorizer. Schema v1 and v2 are read; a newer one is refused. The
+  `meshmap_traceroutes`, `meshmap_topology`, `meshmap_packet`, `meshmap_redundancy`,
+  `meshmap_query` and `meshmap_snapshot` (toolset `meshmap`) and `meshtastic-mcp meshmap` read
+  the SQLite database meshtasticd's MeshMap module records: direct, relay and traceroute links
+  with SNR, relay bytes resolved to nodes with the method and a collision check, relays ranked
+  by the airtime they spend on copies we already had, a {nodes, links} graph of our
+  neighbours and the origins they carry, every copy of one packet, extra-copy counts,
+  traceroute routes with unknown hops, and single SELECTs behind a read-only authorizer.
+  Windows take `since` / `until` as relative times, ISO 8601 or epoch ms; our own node is
+  labelled in every result. Schema v1 to v3 are read; a newer one is refused. The
   `meshtastic-meshmap` skill holds the caveats and recipes, and `doctor` reports the
   database. See docs/meshmap.md.
 

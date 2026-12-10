@@ -33,6 +33,9 @@ TYPED = {
     "meshmap_links",
     "meshmap_relays",
     "meshmap_traceroutes",
+    "meshmap_topology",
+    "meshmap_packet",
+    "meshmap_redundancy",
     "meshmap_query",
     "meshmap_snapshot",
 }

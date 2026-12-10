@@ -254,13 +254,15 @@ core capability but list under `hardware`. See [docs/toolsets.md](docs/toolsets.
 
 meshtasticd's MeshMap module records every copy of every frame its radio hears into
 `/var/lib/meshtasticd/meshmap.db`. The read-only `meshmap_*` tools and `meshtastic-mcp meshmap`
-derive nodes, directed links, relay redundancy and airtime, and traceroute routes from it, and
-run SELECTs against it. Run meshtastic-mcp on the meshtasticd host, or point `db` /
+derive nodes, directed links with relay bytes resolved to nodes, a topology graph, relay
+redundancy and airtime, per-packet copies and traceroute routes from it, and run SELECTs
+against it. Run meshtastic-mcp on the meshtasticd host, or point `db` /
 `MESHTASTIC_MCP_MESHMAP_DB` at a copy. See [docs/meshmap.md](docs/meshmap.md).
 
 ```bash
 meshtastic-mcp meshmap summary
-meshtastic-mcp meshmap relays --since-hours 24
+meshtastic-mcp meshmap relays --since 24h
+meshtastic-mcp meshmap topology --json
 ```
 
 ## Hardware-free e2e (emulator + TCP)

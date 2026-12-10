@@ -20,7 +20,8 @@ Subcommands:
     boards get ENV                          show full metadata for one board env
   info PORT [--json]                        firmware version / region / node info
   nodes PORT [--json]                       mesh peers visible to this node
-  meshmap summary|nodes|links|relays|traceroutes|query|snapshot [--db PATH] [--json]
+  meshmap summary|nodes|links|relays|traceroutes|topology|packet|redundancy|query|snapshot
+          [--db PATH] [--since T] [--until T] [--json]
                                             analyse meshtasticd's MeshMap database
 
 Examples:
@@ -649,18 +650,64 @@ def _meshmap_text(cmd: str, r: dict) -> None:
             )
     elif cmd == "links":
         for k in r["links"]:
-            src = k["src_id"] or "/".join(c["node_id"] for c in k.get("src_candidates", [])) or "?"
+            src = k["src_id"] or "/".join(c["node_id"] for c in k.get("candidates", [])) or "?"
+            how = f" ({k['method']})" if "method" in k else ""
+            flag = "  POSSIBLE COLLISION" if k.get("possible_collision") else ""
             print(
-                f"  {k['evidence']:<10} {src} -> {k['dst_id'] or 'us'}  "
-                f"samples {k['samples']:>5}  {_fmt_snr(k['snr'])}"
+                f"  {k['evidence']:<10} {src}{how} -> {k['dst_id'] or 'us'}  "
+                f"samples {k['samples']:>5}  {_fmt_snr(k['snr'])}{flag}"
             )
     elif cmd == "relays":
         for e in r["relays"]:
-            who = ", ".join(f"{c['node_id']} {c['role_name'] or '?'}" for c in e["candidates"])
+            who = e["resolved_id"] or "/".join(c["node_id"] for c in e["candidates"]) or "unknown"
+            flag = "  POSSIBLE COLLISION" if e["possible_collision"] else ""
             print(
-                f"  0x{e['relay_byte']:02x} [{who or 'unknown'}]  copies {e['copies']}  "
+                f"  0x{e['relay_byte']:02x} {who} ({e['method']})  copies {e['copies']}  "
                 f"redundant {e['redundant_copies']}  self {e['self_echoes']}  "
-                f"airtime {e['airtime_ms']} ms (redundant {e['redundant_airtime_ms']})"
+                f"airtime {e['airtime_ms']} ms (redundant {e['redundant_airtime_ms']}){flag}"
+            )
+    elif cmd == "topology":
+        print(f"  nodes: {r['node_counts']}")
+        for n in r["nodes"]:
+            name = n["short_name"] or n["long_name"] or ""
+            print(f"  {n['kind']:<19} {n['id']:<12} {name:<6} {n['role_name'] or ''}")
+        for k in r["links"]:
+            if k["kind"] == "neighbour":
+                print(
+                    f"  {k['source']} -> {k['target']}  frames {k['frames']}  "
+                    f"in {_fmt_snr(k['snr'])}  out {_fmt_snr(k['outbound_snr'])}  "
+                    f"echoes {k['self_echoes']}"
+                )
+            else:
+                print(
+                    f"  {k['source']} => {k['target']}  count {k['count']}  hops {k['hops_used']}"
+                )
+    elif cmd == "packet":
+        print(
+            f"  {r['sender_id']} {r['packet_id_hex']}  copies {r['copy_count']}  "
+            f"extra {r['extra_copies']}{'  (ours)' if r['self'] else ''}"
+        )
+        for c in r["copies"]:
+            relay = c["relay"]
+            via = (
+                "direct"
+                if c["direct"]
+                else f"0x{relay['relay_byte']:02x} {relay['resolved_id'] or '?'}"
+                if relay
+                else "?"
+            )
+            print(
+                f"  {c['rx_time_iso']}  +{c['delay_ms']} ms  {via:<22} "
+                f"hops {c['hops_used']}  snr {c['snr']}  {'mqtt' if c['via_mqtt'] else ''}"
+            )
+    elif cmd == "redundancy":
+        print(f"  {r['summary_line']}")
+        print(f"  copies per packet: {r['copies_histogram']}")
+        for p in r["packet_list"]:
+            relays = ",".join(f"0x{b:02x}" for b in p["relay_bytes"])
+            print(
+                f"  {p['sender_id']} {p['packet_id_hex']}  copies {p['copies']}  "
+                f"direct {p['direct_copies']}  relays {relays}{'  (ours)' if p['self'] else ''}"
             )
     elif cmd == "traceroutes":
         for t in r["traceroutes"]:
@@ -677,7 +724,8 @@ def _meshmap_text(cmd: str, r: dict) -> None:
     else:
         _print_result(r, as_json=False)
     if r.get("truncated"):
-        shown = r.get("row_count") or len(r.get(cmd, []))
+        listed = "packet_list" if cmd == "redundancy" else cmd
+        shown = r.get("row_count") or len(r.get(listed, []))
         print(f"(showing {shown} of {r.get('total', 'more')}; raise --limit)")
 
 
@@ -695,10 +743,15 @@ def _cmd_meshmap(args) -> int:
             result = mm.run(lambda m: m.query(args.sql, args.limit), args.db)
         elif cmd == "traceroutes":
             result = mm.run(
-                lambda m: m.traceroutes(args.since_hours, args.limit, args.unknown_only), args.db
+                lambda m: m.traceroutes(args.since, args.until, args.limit, args.unknown_only),
+                args.db,
             )
+        elif cmd == "topology":
+            result = mm.run(lambda m: m.topology(args.since, args.until), args.db)
+        elif cmd == "packet":
+            result = mm.run(lambda m: m.packet(args.sender, args.packet_id), args.db)
         else:
-            result = mm.run(lambda m: getattr(m, cmd)(args.since_hours, args.limit), args.db)
+            result = mm.run(lambda m: getattr(m, cmd)(args.since, args.until, args.limit), args.db)
     except mm.MeshMapError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -932,6 +985,9 @@ def main(argv=None) -> None:
         ("links", "directed links with their evidence and SNR"),
         ("relays", "relays ranked by redundant airtime"),
         ("traceroutes", "traceroute copies with their routes"),
+        ("topology", "graph of us, our neighbours and the origins they carry"),
+        ("packet", "every copy of one packet"),
+        ("redundancy", "copies per packet: how much was repeats"),
         ("query", "run one SELECT"),
         ("snapshot", "copy the database to a new file"),
     ):
@@ -940,9 +996,18 @@ def main(argv=None) -> None:
             "--db", help="meshmap.db or its directory (default: $MESHTASTIC_MCP_MESHMAP_DB)"
         )
         m.add_argument("--json", action="store_true", help="emit JSON")
-        if name in ("nodes", "links", "relays", "traceroutes"):
-            m.add_argument("--since-hours", type=float, help="hours before the newest frame")
+        if name in ("nodes", "links", "relays", "traceroutes", "topology", "redundancy"):
+            m.add_argument(
+                "--since",
+                help="window start: 2h / 30m / 1d back from the newest frame (or --since=-2h),"
+                " ISO 8601 (no zone = UTC), or epoch ms",
+            )
+            m.add_argument("--until", help="window end, same forms")
+        if name in ("nodes", "links", "relays", "traceroutes", "redundancy"):
             m.add_argument("--limit", type=int, default=50, help="most entries (1-1000)")
+        if name == "packet":
+            m.add_argument("sender", help="!89abcdef, 0x89abcdef or a node number")
+            m.add_argument("packet_id", help="a number or 0x...")
         if name == "traceroutes":
             m.add_argument(
                 "--unknown-only", action="store_true", help="only copies with unknown hops"

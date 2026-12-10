@@ -87,7 +87,16 @@ HOPS = [
 REPORTS = [(20000, A, T, 400, 0), (21000, T, A, 401, 400)]
 
 
-def _build(path: Path, version: int) -> Path:
+def _build(
+    path: Path,
+    version: int,
+    *,
+    frames: list[tuple] = FRAMES,
+    nodes: list[tuple] = NODES,
+    hops: list[tuple] = HOPS,
+    reports: list[tuple] = REPORTS,
+    nodedb: list[tuple] = (),
+) -> Path:
     conn = sqlite3.connect(path)
     conn.executescript((SCHEMA_DIR / "schema_v1.sql").read_text())
     if version >= 2:
@@ -96,8 +105,15 @@ def _build(path: Path, version: int) -> Path:
             "INSERT INTO session VALUES (?, ?, '2.8.0.test', 1, 0, 906.875, 250, 11, 5, 16)",
             (T0 // 1000 - 100, US),
         )
+    if version >= 3:
+        conn.executescript((SCHEMA_DIR / "schema_v3.sql").read_text())
+        for num, long_name, short_name, hw, role, hops_away, heard_rf in nodedb:
+            conn.execute(
+                "INSERT INTO nodedb VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?)",
+                (num, T0, T0 // 1000, long_name, short_name, hw, role, hops_away, heard_rf),
+            )
     conn.execute(f"PRAGMA user_version={version}")
-    for dt, snd, dst, pid, hs, hl, relay, snr, rssi, size, dec, port in FRAMES:
+    for dt, snd, dst, pid, hs, hl, relay, snr, rssi, size, dec, port in frames:
         next_hop = None if hs is None else 0
         conn.execute(
             "INSERT INTO rx_frame(rx_time_ms, sender, destination, packet_id, hop_start,"
@@ -105,17 +121,17 @@ def _build(path: Path, version: int) -> Path:
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
             (T0 + dt, snd, dst, pid, hs, hl, relay, next_hop, snr, rssi, size, port, dec),
         )
-    for num, role, hw in NODES:
+    for num, role, hw in nodes:
         conn.execute(
             "INSERT INTO node(nodenum, first_heard, last_heard, role, hw_model) VALUES (?,?,?,?,?)",
             (num, T0 // 1000, T0 // 1000 + 21, role, hw),
         )
-    for dt, snd, dst, pid, req in REPORTS:
+    for dt, snd, dst, pid, req in reports:
         conn.execute(
             "INSERT INTO remote_report VALUES (?, ?, ?, ?, ?, 70, x'0a00')",
             (T0 + dt, snd, dst, pid, req),
         )
-    for dt, snd, pid, direction, idx, node, q4 in HOPS:
+    for dt, snd, pid, direction, idx, node, q4 in hops:
         conn.execute(
             "INSERT INTO route_hop VALUES (?, ?, ?, ?, ?, ?, ?)",
             (snd, pid, T0 + dt, direction, idx, node, q4),
@@ -171,7 +187,8 @@ def test_summary_counts_tables_decode_states_senders_and_self_frames(v2_db) -> N
     assert s["senders"] == 3
     assert s["self_frames"] == 2
     assert s["span_hours"] == round(21000 / 3_600_000, 2)
-    assert s["notes"] == []
+    assert s["last_rx_iso"] == "2023-11-14T22:15:21.000Z"
+    assert [n for n in s["notes"] if "no nodedb table" not in n] == []
 
 
 def test_v1_summary_says_our_node_and_self_frames_are_unknown(v1_db) -> None:
@@ -206,13 +223,6 @@ def test_nodes_drop_self_and_report_direct_failures_and_old_firmware(v2_db) -> N
     assert old["direct"] == {"count": 0, "snr": None, "rssi": None}
 
 
-def test_nodes_window_counts_back_from_the_newest_frame(v2_db) -> None:
-    with meshmap.open_db(v2_db) as db:
-        r = db.nodes(since_hours=2000 / 3_600_000)
-    assert r["window_start_ms"] == T0 + 19000
-    assert [(n["nodenum"], n["frames"]) for n in r["nodes"]] == [(A, 1), (T, 1)]
-
-
 def test_nodes_limit_truncates(v2_db) -> None:
     with meshmap.open_db(v2_db) as db:
         r = db.nodes(limit=1)
@@ -242,11 +252,17 @@ def test_links_from_direct_relay_and_traceroute_evidence(v2_db) -> None:
     assert direct["snr"]["mean"] == 5.5
 
     relay = _by(by_kind["relay"], "relay_byte")
-    assert (relay[0xA1]["src"], relay[0xA1]["samples"], relay[0xA1]["ambiguous"]) == (R1, 5, False)
-    assert relay[0xB2]["samples"] == 2
+    assert (relay[0xA1]["src"], relay[0xA1]["samples"], relay[0xA1]["method"]) == (
+        R1,
+        5,
+        "traceroute",
+    )
+    assert (relay[0xB2]["src"], relay[0xB2]["samples"]) == (R2, 2)
+    assert relay[0xB2]["method"] == "sole_candidate"
     assert relay[0xC3]["src"] is None
-    assert relay[0xC3]["ambiguous"] is True
-    assert [c["nodenum"] for c in relay[0xC3]["src_candidates"]] == [X1, X2]
+    assert relay[0xC3]["method"] == "ambiguous"
+    assert [c["nodenum"] for c in relay[0xC3]["candidates"]] == [X1, X2]
+    assert all(link["dst_self"] and not link["src_self"] for link in by_kind["relay"])
     assert 0 not in relay
 
     # The reply repeats the request's forward hops: each counts once, and the unknown return
@@ -279,7 +295,9 @@ def test_relays_split_first_redundant_and_self_echo_copies(v2_db) -> None:
 
     r1 = relay[0xA1]
     assert [c["role_name"] for c in r1["candidates"]] == ["ROUTER"]
-    assert r1["ambiguous"] is False
+    assert (r1["resolved"], r1["method"]) == (R1, "traceroute")
+    assert r1["candidates"][0]["traceroute_evidence"] == 2
+    assert r1["possible_collision"] is False
     assert (r1["copies"], r1["first_copies"], r1["redundant_copies"], r1["self_echoes"]) == (
         5,
         3,
@@ -303,7 +321,7 @@ def test_relays_split_first_redundant_and_self_echo_copies(v2_db) -> None:
     assert r2["snr"]["min"] == -3.0
 
     amb = relay[0xC3]
-    assert amb["ambiguous"] is True
+    assert (amb["resolved"], amb["method"]) == (None, "ambiguous")
     assert {c["nodenum"] for c in amb["candidates"]} == {X1, X2}
     assert amb["median_delay_ms"] == 600
     assert amb["redundant_airtime_ms"] == round(LONGFAST_216_MS, 1)
@@ -342,6 +360,7 @@ def test_traceroutes_decode_both_directions_and_mark_unknown_hops(v2_db) -> None
         "node_id": None,
         "snr_db": None,
         "unknown": True,
+        "self": False,
     }
     assert reply["unknown_hops"] == 1
 
@@ -350,6 +369,352 @@ def test_traceroutes_unknown_only_keeps_copies_with_unknown_hops(v2_db) -> None:
     with meshmap.open_db(v2_db) as db:
         r = db.traceroutes(unknown_only=True)
     assert [t["packet_id"] for t in r["traceroutes"]] == [401]
+
+
+# ---------- time windows -----------------------------------------------------
+
+
+def _iso(ms: int, zone: str = "Z") -> str:
+    from datetime import UTC, datetime
+
+    t = datetime.fromtimestamp(ms / 1000, tz=UTC).isoformat(timespec="milliseconds")
+    return t.replace("+00:00", zone)
+
+
+@pytest.mark.parametrize(
+    "since",
+    [
+        "-2s",
+        "2s",
+        _iso(T0 + 19000),
+        _iso(T0 + 19000, "+00:00"),
+        _iso(T0 + 19000, ""),
+        T0 + 19000,
+        str(T0 + 19000),
+    ],
+)
+def test_since_accepts_relative_iso_and_epoch_ms(v2_db, since) -> None:
+    with meshmap.open_db(v2_db) as db:
+        r = db.nodes(since=since)
+    assert r["window_start_ms"] == T0 + 19000
+    assert r["window_start_iso"] == _iso(T0 + 19000)
+    assert r["window_end_ms"] is None
+    assert [(n["nodenum"], n["frames"]) for n in r["nodes"]] == [(A, 1), (T, 1)]
+
+
+def test_window_notes_say_how_relative_and_zoneless_times_were_read(v2_db) -> None:
+    with meshmap.open_db(v2_db) as db:
+        rel = db.nodes(since="-2s")["notes"]
+        bare = db.nodes(since=_iso(T0 + 19000, ""))["notes"]
+        zoned = db.nodes(since=_iso(T0 + 19000))["notes"]
+    assert any("newest frame" in n and _iso(T0 + 21000) in n for n in rel)
+    assert any("read as UTC" in n for n in bare)
+    assert zoned == []
+
+
+def test_until_closes_the_window_inclusively(v2_db) -> None:
+    with meshmap.open_db(v2_db) as db:
+        r = db.nodes(since=T0 + 5000, until=T0 + 9000)
+    assert (r["window_start_ms"], r["window_end_ms"]) == (T0 + 5000, T0 + 9000)
+    assert [(n["nodenum"], n["frames"]) for n in r["nodes"]] == [(A, 3)]
+
+
+@pytest.mark.parametrize(
+    ("since", "until", "match"),
+    [
+        ("yesterday", None, "relative"),
+        ("-2w", None, "relative"),
+        (T0 + 9000, T0 + 5000, "is after until"),
+    ],
+)
+def test_bad_windows_are_refused(v2_db, since, until, match) -> None:
+    with meshmap.open_db(v2_db) as db, pytest.raises(meshmap.MeshMapError, match=match):
+        db.nodes(since=since, until=until)
+
+
+# ---------- relay-byte resolution ---------------------------------------------
+
+# A second capture for relay resolution. Our node US (low byte 0xda) hears:
+# - N1 and N2, both ending in 0xf0, each once with no hops used; then 23 copies from ORIG via
+#   relay byte 0xf0 at +6 dB and one at -20 dB: two nodes behind one byte.
+# - D (0xd4) once direct; E also ends in 0xd4 but is only known from NODEINFO. Copies via
+#   0xd4 resolve to D, the only one heard direct.
+# - Q (0x7b) once direct, and a traceroute request from ORIG whose route ends at P (0x7b) when
+#   it reaches us via 0x7b: the traceroute names P over the direct sender Q.
+# - One copy via 0x99, which no known node ends in, and one via 0xda, our own low byte.
+# - D's traceroute reply to us (heard direct) whose forward route starts at us: D heard us
+#   at -8 dB.
+N1, N2, ORIG = 0x0E807CF0, 0xE66788F0, 0x0A0A0A0A
+D, E = 0x123400D4, 0x567800D4
+P, Q = 0x1234007B, 0x9999007B
+BYTE_FRAMES = [
+    (0, N1, 0xFFFFFFFF, 1, 3, 3, 0xF0, 7.0, -80, 40, 1, 1),
+    (10, N2, 0xFFFFFFFF, 2, 3, 3, 0xF0, -19.0, -125, 40, 1, 1),
+    *[(100 + i, ORIG, 0xFFFFFFFF, 10 + i, 3, 2, 0xF0, 6.0, -85, 40, 1, 1) for i in range(23)],
+    (200, ORIG, 0xFFFFFFFF, 40, 3, 2, 0xF0, -20.0, -126, 40, 1, 1),
+    (300, D, 0xFFFFFFFF, 50, 3, 3, 0xD4, -10.75, -115, 40, 1, 1),
+    (400, ORIG, 0xFFFFFFFF, 51, 3, 1, 0xD4, -11.0, -116, 40, 1, 1),
+    (410, US, 0xFFFFFFFF, 52, 3, 2, 0xD4, -12.0, -117, 40, 1, 1),
+    (500, Q, 0xFFFFFFFF, 60, 3, 3, 0x7B, 1.0, -100, 40, 1, 1),
+    (600, ORIG, 0x01020304, 900, 3, 2, 0x7B, 2.0, -99, 40, 1, 70),
+    (700, ORIG, 0xFFFFFFFF, 61, 3, 1, 0x99, 0.0, -101, 40, 1, 1),
+    (800, ORIG, 0xFFFFFFFF, 62, 3, 1, 0xDA, 0.0, -101, 40, 1, 1),
+    (900, D, US, 501, 3, 3, 0xD4, -10.0, -114, 40, 1, 70),
+]
+BYTE_NODES = [(N1, 0, 9), (N2, 0, 9), (ORIG, 0, 9), (D, 0, 9), (E, 2, 9), (Q, 0, 9)]
+BYTE_HOPS = [(600, ORIG, 900, 0, 0, P, 8), (900, D, 501, 0, 0, D, -32)]
+BYTE_REPORTS = [(600, ORIG, 0x01020304, 900, 0), (900, D, US, 501, 500)]
+
+
+@pytest.fixture
+def bytes_db(tmp_path) -> Path:
+    return _build(
+        tmp_path / "bytes.db",
+        2,
+        frames=BYTE_FRAMES,
+        nodes=BYTE_NODES,
+        hops=BYTE_HOPS,
+        reports=BYTE_REPORTS,
+    )
+
+
+def test_relay_byte_resolution_methods_in_priority_order(bytes_db) -> None:
+    with meshmap.open_db(bytes_db) as db:
+        relay = _by(db.relays()["relays"], "relay_byte")
+    assert (relay[0x7B]["resolved"], relay[0x7B]["method"]) == (P, "traceroute")
+    assert [c["nodenum"] for c in relay[0x7B]["candidates"]] == [P, Q]
+    assert relay[0x7B]["candidates"][0]["traceroute_evidence"] == 1
+    assert relay[0x7B]["candidates"][1]["direct_evidence"] == 1
+    # Both have evidence, so the byte may be two nodes even though the traceroute settles it.
+    assert relay[0x7B]["possible_collision"] is True
+
+    d4 = relay[0xD4]
+    assert (d4["resolved"], d4["method"]) == (D, "direct_sender")
+    assert [c["nodenum"] for c in d4["candidates"]] == [D, E]
+    assert d4["possible_collision"] is False
+    assert d4["snr_clusters"] is None
+
+    assert (relay[0x99]["resolved"], relay[0x99]["method"]) == (None, "no_candidate")
+    assert relay[0x99]["candidates"] == []
+    assert relay[0xDA]["our_byte"] is True
+    assert relay[0xD4]["our_byte"] is False
+
+
+def test_one_byte_with_two_snr_clusters_and_two_direct_senders_is_a_collision(bytes_db) -> None:
+    with meshmap.open_db(bytes_db) as db:
+        f0 = _by(db.relays()["relays"], "relay_byte")[0xF0]
+        link = next(k for k in db.links()["links"] if k.get("relay_byte") == 0xF0)
+    assert (f0["resolved"], f0["method"]) == (None, "ambiguous")
+    assert {c["nodenum"] for c in f0["candidates"]} == {N1, N2}
+    assert all(c["direct_evidence"] == 1 for c in f0["candidates"])
+    assert f0["possible_collision"] is True
+    assert f0["snr_clusters"] == [
+        {"count": 1, "mean": -20.0, "min": -20.0, "max": -20.0},
+        {"count": 23, "mean": 6.0, "min": 6.0, "max": 6.0},
+    ]
+    assert (link["src"], link["possible_collision"]) == (None, True)
+    assert link["snr_clusters"] == f0["snr_clusters"]
+
+
+def test_snr_clusters_split_only_at_a_gap_of_ten_db() -> None:
+    assert meshmap.snr_clusters([1.0, 2.0, 10.9]) is None
+    assert meshmap.snr_clusters([1.0, 2.0, 12.0]) == [
+        {"count": 2, "mean": 1.5, "min": 1.0, "max": 2.0},
+        {"count": 1, "mean": 12.0, "min": 12.0, "max": 12.0},
+    ]
+    assert meshmap.snr_clusters([5.0]) is None
+
+
+def test_without_a_nodedb_table_results_say_relay_resolution_is_limited(v2_db) -> None:
+    with meshmap.open_db(v2_db) as db:
+        assert any("no nodedb table" in n for n in db.relays()["notes"])
+        assert any("no nodedb table" in n for n in db.links()["notes"])
+
+
+# ---------- schema v3: nodedb -------------------------------------------------
+
+# Main capture plus a nodedb: X1 is a 0-hop radio neighbour and X2 is 2 hops away, so relay
+# byte 0xc3 resolves to X1. X3 (also 0xc3) is 0 hops away but only over MQTT, so it does not
+# count. A's nodedb entry overrides its NODEINFO role and adds names.
+NODEDB = [
+    (A, "Alpha base", "ALF", 43, ROLE_ROUTER, 0, 1),
+    (X1, "Hilltop", "HIL", 9, ROLE_CLIENT, 0, 1),
+    (X2, None, None, 9, None, 2, 1),
+    (0x999900C3, "Over MQTT", "MQT", 9, ROLE_CLIENT, 0, 0),
+]
+
+
+@pytest.fixture
+def v3_db(tmp_path) -> Path:
+    return _build(tmp_path / "meshmap-v3.db", 3, nodedb=NODEDB)
+
+
+def test_v3_nodedb_resolves_a_relay_byte_no_frame_settles(v3_db) -> None:
+    with meshmap.open_db(v3_db) as db:
+        r = db.relays()
+        c3 = _by(r["relays"], "relay_byte")[0xC3]
+    assert (c3["resolved"], c3["method"]) == (X1, "nodedb_direct")
+    assert c3["candidates"][0]["hops_away"] == 0
+    assert {c["nodenum"] for c in c3["candidates"]} == {X1, X2, 0x999900C3}
+    assert not any("no nodedb table" in n for n in r["notes"])
+
+
+def test_v3_names_and_role_come_from_nodedb_ahead_of_nodeinfo(v3_db) -> None:
+    with meshmap.open_db(v3_db) as db:
+        a = _by(db.nodes()["nodes"], "nodenum")[A]
+        topo = _by(db.topology()["nodes"], "id")
+    assert (a["long_name"], a["short_name"], a["role_name"]) == ("Alpha base", "ALF", "ROUTER")
+    assert topo["!11110001"]["short_name"] == "ALF"
+    assert topo["!444400c3"]["kind"] == "neighbour"
+
+
+def test_schema_v3_opens_and_v4_is_refused(v3_db) -> None:
+    with meshmap.open_db(v3_db) as db:
+        assert db.summary()["tables"]["nodedb"] == len(NODEDB)
+    conn = sqlite3.connect(v3_db)
+    conn.execute("PRAGMA user_version=4")
+    conn.close()
+    with pytest.raises(meshmap.MeshMapError, match="schema v4"):
+        meshmap.open_db(v3_db)
+
+
+# ---------- topology ------------------------------------------------------------
+
+
+def test_topology_places_self_neighbours_ambiguous_relays_and_origins(v2_db) -> None:
+    with meshmap.open_db(v2_db) as db:
+        r = db.topology()
+    nodes = _by(r["nodes"], "id")
+    kinds = {k: n["kind"] for k, n in nodes.items()}
+    assert kinds == {
+        "!cd9e2dda": "self",
+        "!11110001": "neighbour",
+        "!222200a1": "neighbour",
+        "!333300b2": "neighbour",
+        "relay:0xc3": "ambiguous_neighbour",
+        "!66660066": "origin",
+        "!77770077": "origin",
+    }
+    assert r["node_counts"] == {"self": 1, "neighbour": 3, "ambiguous_neighbour": 1, "origin": 2}
+    assert nodes["!cd9e2dda"]["self"] is True
+    assert nodes["relay:0xc3"]["candidates"] == ["!444400c3", "!555500c3"]
+    assert nodes["!66660066"]["pre_2_3"] is True
+    assert nodes["!222200a1"]["role_name"] == "ROUTER"
+
+    nb = {k["source"]: k for k in r["links"] if k["kind"] == "neighbour"}
+    assert set(nb) == {"!11110001", "!222200a1", "!333300b2", "relay:0xc3"}
+    assert all(k["target"] == "!cd9e2dda" for k in nb.values())
+    assert (nb["!11110001"]["direct_frames"], nb["!11110001"]["snr"]["mean"]) == (2, 5.5)
+    r1 = nb["!222200a1"]
+    assert (r1["frames"], r1["relayed_frames"], r1["self_echoes"]) == (5, 5, 1)
+    assert r1["snr"]["mean"] == 3.0
+    assert r1["outbound_snr"] is None
+
+    path = {(k["source"], k["target"]): k for k in r["links"] if k["kind"] == "path"}
+    assert set(path) == {
+        ("!11110001", "!222200a1"),
+        ("!11110001", "!333300b2"),
+        ("!11110001", "relay:0xc3"),
+        ("!77770077", "!222200a1"),
+    }
+    assert (
+        path[("!11110001", "!222200a1")]["count"],
+        path[("!11110001", "!222200a1")]["hops_used"],
+    ) == (3, [1, 2])
+    assert path[("!11110001", "relay:0xc3")]["hops_used"] == [2]
+
+
+def test_topology_outbound_snr_comes_from_traceroute_hops_after_us(bytes_db) -> None:
+    with meshmap.open_db(bytes_db) as db:
+        r = db.topology()
+    link = next(k for k in r["links"] if k["kind"] == "neighbour" and k["source"] == "!123400d4")
+    assert link["outbound_snr"]["mean"] == -8.0
+    assert link["snr"]["mean"] == pytest.approx((-10.75 - 11.0 - 12.0 - 10.0) / 4, abs=0.01)
+    assert link["self_echoes"] == 1
+
+
+def test_v1_topology_uses_a_placeholder_self_node(v1_db) -> None:
+    with meshmap.open_db(v1_db) as db:
+        r = db.topology()
+    nodes = _by(r["nodes"], "id")
+    assert nodes["self"]["kind"] == "self"
+    assert nodes["self"]["nodenum"] is None
+    assert all(k["target"] == "self" for k in r["links"] if k["kind"] == "neighbour")
+    assert any("every self flag is false" in n for n in r["notes"])
+
+
+# ---------- packet and redundancy -----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("sender", "packet_id"), [(A, 100), ("!11110001", "100"), ("0x11110001", "0x64")]
+)
+def test_packet_lists_every_copy_with_delay_and_resolved_relay(v2_db, sender, packet_id) -> None:
+    with meshmap.open_db(v2_db) as db:
+        r = db.packet(sender, packet_id)
+    assert (r["sender"], r["packet_id_hex"], r["self"]) == (A, "0x00000064", False)
+    assert (r["copy_count"], r["extra_copies"], r["relay_bytes"]) == (3, 2, [0xA1, 0xB2])
+    first, via_r1, via_r2 = r["copies"]
+    assert (first["first"], first["direct"], first["delay_ms"], first["relay"]) == (
+        True,
+        True,
+        0,
+        None,
+    )
+    assert (via_r1["delay_ms"], via_r1["hops_used"]) == (400, 1)
+    assert via_r1["relay"] == {
+        "relay_byte": 0xA1,
+        "resolved": R1,
+        "resolved_id": "!222200a1",
+        "method": "traceroute",
+        "our_byte": False,
+    }
+    assert (via_r2["delay_ms"], via_r2["first"], via_r2["self_echo"]) == (900, False, False)
+
+
+def test_packet_marks_our_own_packet_and_its_echoes(v2_db) -> None:
+    with meshmap.open_db(v2_db) as db:
+        r = db.packet(US, 200)
+    assert (r["self"], r["extra_copies"]) == (True, 2)
+    assert all(c["self_echo"] for c in r["copies"])
+
+
+@pytest.mark.parametrize(
+    ("sender", "packet_id", "match"),
+    [("!zz", 1, "not a node number"), (A, "ten", "not a packet id"), (A, 999, "no copy")],
+)
+def test_packet_errors(v2_db, sender, packet_id, match) -> None:
+    with meshmap.open_db(v2_db) as db, pytest.raises(meshmap.MeshMapError, match=match):
+        db.packet(sender, packet_id)
+
+
+def test_redundancy_counts_extra_copies_apart_from_our_echoes(v2_db) -> None:
+    with meshmap.open_db(v2_db) as db:
+        r = db.redundancy()
+    assert (r["frames"], r["packets"], r["extra_copies"], r["self_echo_frames"]) == (10, 7, 3, 2)
+    assert r["extra_fraction"] == 0.3
+    assert r["copies_histogram"] == {"1": 5, "2": 1, "3": 1}
+    assert r["summary_line"].startswith("3 of 10 LoRa frames from other nodes were extra copies")
+    top = r["packet_list"][0]
+    assert (top["sender"], top["packet_id"], top["copies"], top["direct_copies"]) == (A, 100, 3, 1)
+    assert top["relay_bytes"] == [0xA1, 0xB2]
+    ours = next(p for p in r["packet_list"] if p["self"])
+    assert (ours["packet_id"], ours["extra_copies"]) == (200, 2)
+
+
+# ---------- self labelling ------------------------------------------------------
+
+
+def test_traceroute_rows_mark_our_own_node(bytes_db) -> None:
+    with meshmap.open_db(bytes_db) as db:
+        tr = db.traceroutes()["traceroutes"]
+        links = db.links()["links"]
+    reply = next(t for t in tr if t["packet_id"] == 501)
+    assert (reply["sender_self"], reply["destination_self"]) == (False, True)
+    assert reply["towards"]["origin_self"] is True
+    assert [h["self"] for h in reply["towards"]["hops"]] == [False]
+    us_to_d = next(k for k in links if k["evidence"] == "traceroute" and k["src"] == US)
+    assert (us_to_d["src_self"], us_to_d["dst"], us_to_d["snr"]["mean"]) == (True, D, -8.0)
 
 
 # ---------- guarded connection ----------------------------------------------
@@ -419,14 +784,6 @@ def test_query_time_limit_stops_a_runaway_query(v2_db, monkeypatch) -> None:
 
 
 # ---------- opening ----------------------------------------------------------
-
-
-def test_newer_schema_version_is_refused_by_number(v2_db) -> None:
-    conn = sqlite3.connect(v2_db)
-    conn.execute("PRAGMA user_version=3")
-    conn.close()
-    with pytest.raises(meshmap.MeshMapError, match="schema v3"):
-        meshmap.open_db(v2_db)
 
 
 def test_missing_file_says_how_to_enable_meshmap(tmp_path) -> None:
@@ -518,14 +875,17 @@ def _call(server, name: str, args: dict):
     ("name", "args"),
     [
         ("meshmap_summary", {}),
-        ("meshmap_nodes", {"since_hours": 1}),
+        ("meshmap_nodes", {"since": "-1h"}),
+        ("meshmap_topology", {}),
+        ("meshmap_packet", {"sender": "!11110001", "packet_id": 100}),
+        ("meshmap_redundancy", {"until": T0 + 9000}),
         ("meshmap_links", {}),
         ("meshmap_relays", {}),
         ("meshmap_traceroutes", {"unknown_only": True}),
         ("meshmap_query", {"sql": "SELECT * FROM remote_report"}),
     ],
 )
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 3])
 def test_tool_results_satisfy_their_schemas(server, tmp_path, name, args, version) -> None:
     db = _build(tmp_path / "meshmap.db", version)
     result = _call(server, name, {**args, "db": str(db)})
