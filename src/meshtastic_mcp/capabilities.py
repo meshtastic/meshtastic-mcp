@@ -105,7 +105,7 @@ def has_tak() -> bool:
 
 
 def has_sdk_cli() -> bool:
-    """True when the Meshtastic Kotlin SDK ``cli`` launcher is resolvable.
+    """True when the Meshtastic Kotlin SDK CLI is resolvable.
 
     Optional: enables the experimental device-IO tools that shell out to the
     Kotlin SDK's headless JVM CLI (BLE/TCP/serial engine) as an alternative to

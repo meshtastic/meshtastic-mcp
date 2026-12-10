@@ -32,7 +32,8 @@ tool that replaces it.
 - **The app under test** - `app` and `app_view` drive and read the Meshtastic app on Android
   (selectors, deep links and the Android CLI), iOS and desktop.
 - **BLE radios** over `ble:<address>`, and **the SDK backend**: `MESHTASTIC_MCP_BACKEND=sdk` runs
-  device tools through one long-lived Kotlin SDK `cli mcp` session.
+  device tools through one long-lived Kotlin SDK `cli mcp` session. The CLI is the SDK's
+  executable jar (`./kotlin package -m cli -f executable-jar`), run under Java 21 or later.
 - **`nrf52_mount_uf2` and `nrf52_eject_uf2`** - mount and eject a board's UF2 drive on a host that
   does not automount it.
 - **`doctor` checks the server itself** - a `serve` running other code than this install, a stale

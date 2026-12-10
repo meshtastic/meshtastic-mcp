@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from fastmcp.exceptions import ToolError
 
 from meshtastic_mcp import backends, sdk_cli
 from meshtastic_mcp.backends import sdk_session
@@ -57,3 +58,35 @@ def test_a_cli_without_mcp_falls_back_to_one_shot_runs(tmp_path, monkeypatch) ->
     assert sdk_session.session(str(launcher)) is None
     assert sdk_session._unavailable
     assert os.access(launcher, os.X_OK)
+
+
+@pytest.fixture
+def jar_cli(tmp_path, monkeypatch):
+    jar = tmp_path / "cli-jvm-executable.jar"
+    jar.write_bytes(b"")
+    monkeypatch.setenv(sdk_cli.CLI_ENV, str(jar))
+    monkeypatch.setenv(backends.BACKEND_ENV, "sdk")
+    monkeypatch.setattr(sdk_session, "_session", None)
+    monkeypatch.setattr(sdk_session, "_unavailable", None)
+    return jar
+
+
+def test_a_jar_session_starts_under_java(jar_cli, tmp_path, monkeypatch) -> None:
+    java = tmp_path / "jdk" / "bin" / "java"
+    java.parent.mkdir(parents=True)
+    # Stands in for `java -jar <jar> mcp`: takes the two JVM arguments, then serves the fake CLI.
+    java.write_text(
+        f'#!/bin/sh\n[ "$1" = -jar ] || exit 64\nshift 2\nexec "{sys.executable}" "{FAKE}" "$@"\n'
+    )
+    java.chmod(0o755)
+    monkeypatch.setenv("JAVA_HOME", str(tmp_path / "jdk"))
+    read = core.inspect(node="ble:Heltec", what="nodes")
+    assert [n["node_id"] for n in read["nodes"]] == ["!3a14aa13", "!c2c91376"]
+    assert sdk_session._session is not None
+
+
+def test_a_jar_without_java_is_a_tool_error(jar_cli, monkeypatch) -> None:
+    monkeypatch.delenv("JAVA_HOME", raising=False)
+    monkeypatch.setattr(sdk_cli.shutil, "which", lambda _: None)
+    with pytest.raises(ToolError, match="JAVA_HOME"):
+        core.inspect(node="ble:Heltec")

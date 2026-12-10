@@ -15,7 +15,7 @@ from ._app import sdk_tool
 @sdk_tool()
 @meta("read")
 def sdk_status() -> dict[str, Any]:
-    """Report the Kotlin-SDK device-IO bridge: whether the CLI launcher resolves.
+    """Report the Kotlin-SDK device-IO bridge: whether the CLI resolves.
 
     Experimental alternative device backend that shells out to the meshtastic-sdk
     headless JVM CLI (BLE/TCP/serial engine) instead of the Python `meshtastic`

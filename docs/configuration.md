@@ -13,7 +13,7 @@ reads them when it starts, so restart it after a change.
 | `MESHTASTIC_MCP_READ_ONLY` | `1` hides every tool that can change state. |
 | `MESHTASTIC_MCP_CONFIRM` | `human` (default): irreversible tools always ask a person, whatever `confirm` says. `agent` lets an agent's `confirm=True` run them, for an unattended bench. See [safety.md](safety.md). |
 | `MESHTASTIC_MCP_BACKEND` | `sdk` runs device tools through the Kotlin SDK CLI instead of meshtastic-python. `ble:` targets use meshtastic-python unless this is set. |
-| `MESHTASTIC_MCP_SDK_CLI` | Path to the SDK `cli` launcher the SDK backend runs. |
+| `MESHTASTIC_MCP_SDK_CLI` | Path to the SDK CLI the SDK backend runs: its executable jar, or a launcher script. |
 | `MESHTASTIC_MCP_DATA_DIR` | Where leases, device names, snapshots and job state live. Defaults to the platform's user data dir. |
 | `MESHTASTIC_MCP_LOG_DIR` | Where the recorder writes its streams. Defaults to a directory under the data dir. |
 | `MESHTASTIC_MCP_CAPTURE_DIR` | Base directory for files tools write (screenshots, captures). Defaults to the working directory. |
@@ -37,7 +37,7 @@ reads them when it starts, so restart it after a change.
 | `MESHTASTIC_FIRMWARE_ROOT` | A firmware checkout. Enables the `firmware` group and source builds in `install`. |
 | `MESHTASTIC_ANDROID_ROOT` | A Meshtastic-Android checkout, for the Android app tools. |
 | `MESHTASTIC_APPLE_ROOT` | A Meshtastic-Apple checkout, for the iOS app tools. |
-| `MESHTASTIC_SDK_ROOT` | A meshtastic-sdk checkout; the SDK CLI is found under its build output. |
+| `MESHTASTIC_SDK_ROOT` | A meshtastic-sdk checkout; the SDK CLI's jar is found under its build output. |
 | `MESHTASTIC_MCP_SOURCE_ROOT` | This package's own checkout, for the nightly bake. Defaults to the installed source's repository. |
 
 ## Tool binaries

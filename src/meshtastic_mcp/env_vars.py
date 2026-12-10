@@ -60,7 +60,7 @@ ENV_VARS: tuple[EnvVar, ...] = (
     EnvVar(
         "MESHTASTIC_MCP_SDK_CLI",
         "Server",
-        "Path to the SDK `cli` launcher the SDK backend runs.",
+        "Path to the SDK CLI the SDK backend runs: its executable jar, or a launcher script.",
     ),
     EnvVar(
         "MESHTASTIC_MCP_DATA_DIR",
@@ -134,7 +134,7 @@ ENV_VARS: tuple[EnvVar, ...] = (
     EnvVar(
         "MESHTASTIC_SDK_ROOT",
         "Source trees",
-        "A meshtastic-sdk checkout; the SDK CLI is found under its build output.",
+        "A meshtastic-sdk checkout; the SDK CLI's jar is found under its build output.",
     ),
     EnvVar(
         "MESHTASTIC_MCP_SOURCE_ROOT",

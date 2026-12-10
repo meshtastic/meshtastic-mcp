@@ -41,6 +41,17 @@ def _node(raw: dict[str, Any], detail: str) -> dict[str, Any]:
     }
 
 
+def _require_java() -> None:
+    """Fail as a backend error when the CLI is a jar and no Java is found to run it."""
+    cli = sdk_cli.cli_path()
+    if cli is None:
+        return
+    try:
+        sdk_cli.launch_argv(cli)
+    except sdk_cli.SdkCliError as exc:
+        raise BackendError(str(exc)) from exc
+
+
 def _checked(result: dict[str, Any], what: str) -> dict[str, Any]:
     if not result.get("ok"):
         error = result.get("error") or {}
@@ -109,6 +120,7 @@ class SdkBackend:
                 f"{target} needs the SDK backend, and its CLI is not installed; "
                 f"set {sdk_cli.CLI_ENV} or {sdk_cli.ROOT_ENV}"
             )
+        _require_java()
         from .sdk_session import session
 
         cli = sdk_cli.cli_path()
@@ -185,6 +197,7 @@ class SdkBackend:
             raise BackendError("the SDK backend sends text only; use a serial or TCP target")
         if not target or not sdk_cli.available():
             raise BackendError(f"sending over {target} needs the SDK CLI; set {sdk_cli.CLI_ENV}")
+        _require_java()
         dest = "BROADCAST" if to in (None, "", "^all") else str(to)
         if dest.startswith("!"):
             dest = str(int(dest[1:], 16))

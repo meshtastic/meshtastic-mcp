@@ -53,8 +53,21 @@ def test_sdk_cli_check_present_and_actionable(monkeypatch) -> None:
     rep = doctor.run()
     sdk = next(c for c in rep.checks if c.name == "sdk-cli")
     assert sdk.status == doctor.STATUS_MISSING
-    assert "installDist" in sdk.fix
+    assert "./kotlin package -m cli -f executable-jar" in sdk.fix
     assert sdk.env_override == sdk_cli.CLI_ENV
+
+
+def test_sdk_cli_check_names_a_missing_java(tmp_path, monkeypatch) -> None:
+    import meshtastic_mcp.sdk_cli as sdk_cli
+
+    jar = tmp_path / "cli-jvm-executable.jar"
+    jar.write_bytes(b"")
+    monkeypatch.setenv(sdk_cli.CLI_ENV, str(jar))
+    monkeypatch.delenv("JAVA_HOME", raising=False)
+    monkeypatch.setattr(sdk_cli.shutil, "which", lambda _: None)
+    sdk = next(c for c in doctor.run().checks if c.name == "sdk-cli")
+    assert sdk.status == doctor.STATUS_MISSING
+    assert "JDK 21" in sdk.fix
 
 
 def test_report_renders_text() -> None:

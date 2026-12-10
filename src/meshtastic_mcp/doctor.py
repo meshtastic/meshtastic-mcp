@@ -304,34 +304,48 @@ def _tak_check() -> Check:
 
 def _sdk_cli_check() -> Check:
     """Kotlin-SDK device-IO bridge (`sdk_*` tools): needs the meshtastic-sdk sample
-    `cli` launcher resolvable via $MESHTASTIC_MCP_SDK_CLI or a $MESHTASTIC_SDK_ROOT
-    checkout with `:samples:cli:installDist` built. Experimental / opt-in.
+    CLI resolvable via $MESHTASTIC_MCP_SDK_CLI or a $MESHTASTIC_SDK_ROOT checkout
+    with its executable jar built, and Java to run that jar. Experimental / opt-in.
     """
     from . import sdk_cli
 
+    needed_for = (
+        "experimental Kotlin-SDK device-IO bridge (sdk_status / sdk_device_info / "
+        "sdk_list_nodes / sdk_send_text)"
+    )
     path = sdk_cli.cli_path()
     if path is None:
         return Check(
             "sdk-cli",
             "sdk",
             STATUS_MISSING,
-            "experimental Kotlin-SDK device-IO bridge (sdk_status / sdk_device_info / "
-            "sdk_list_nodes / sdk_send_text)",
-            detail="cli launcher not resolvable",
+            needed_for,
+            detail="cli not resolvable",
             fix=(
                 "git clone https://github.com/meshtastic/meshtastic-sdk && "
-                "cd meshtastic-sdk && ./gradlew :samples:cli:installDist, then set "
-                "MESHTASTIC_SDK_ROOT to that checkout (or MESHTASTIC_MCP_SDK_CLI to the launcher)"
+                f"cd meshtastic-sdk && {sdk_cli.BUILD_COMMAND}, then set "
+                "MESHTASTIC_SDK_ROOT to that checkout (or MESHTASTIC_MCP_SDK_CLI to the jar)"
             ),
+            env_override=sdk_cli.CLI_ENV,
+        )
+    try:
+        argv = sdk_cli.launch_argv(path)
+    except sdk_cli.SdkCliError:
+        return Check(
+            "sdk-cli",
+            "sdk",
+            STATUS_MISSING,
+            needed_for,
+            detail=f"{path} needs Java, and none is on PATH or in JAVA_HOME",
+            fix=f"install a JDK {sdk_cli.JAVA_VERSION} or later, or set JAVA_HOME to one",
             env_override=sdk_cli.CLI_ENV,
         )
     return Check(
         "sdk-cli",
         "sdk",
         STATUS_OK,
-        "experimental Kotlin-SDK device-IO bridge (sdk_status / sdk_device_info / "
-        "sdk_list_nodes / sdk_send_text)",
-        detail=path,
+        needed_for,
+        detail=" ".join(argv),
         env_override=sdk_cli.CLI_ENV,
     )
 
