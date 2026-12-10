@@ -58,6 +58,12 @@ def _cli_errors(fn: Callable[P, R]) -> Callable[P, R]:
     return wrapped
 
 
+def _destination(to: str | int | None) -> tuple[str, str]:
+    """A destination as the result reports it and as the CLI's `--to` takes it."""
+    cli_to = sdk_cli.destination(to)
+    return (f"!{cli_to[2:]}" if cli_to.startswith("0x") else cli_to), cli_to
+
+
 def _require_java() -> None:
     """Fail before a session is tried when the CLI is a jar and no Java is found to run it."""
     cli = sdk_cli.cli_path()
@@ -213,16 +219,15 @@ class SdkBackend:
         if not target or not sdk_cli.available():
             raise BackendError(f"sending over {target} needs the SDK CLI; set {sdk_cli.CLI_ENV}")
         _require_java()
-        dest = "BROADCAST" if to in (None, "", "^all") else str(to)
-        if dest.startswith("!"):
-            dest = str(int(dest[1:], 16))
+        dest, cli_to = _destination(to)
         res = sdk_cli.send_text(
-            target, str(value), to=dest, channel=channel, await_ms=int(wait_s * 1000)
+            target, str(value), to=cli_to, channel=channel, await_ms=int(wait_s * 1000)
         )
         error = res.get("error") or {}
         results = [i for i in res["by_type"].get("info", []) if i.get("kind") == "send-result"]
         queued = [i for i in res["by_type"].get("info", []) if i.get("kind") == "send-queued"]
-        if error.get("code") == "timeout":
+        # The CLI reports a handshake that timed out with the same code; nothing was sent then.
+        if error.get("code") == "timeout" and queued:
             delivery = "no_ack"
         elif results and results[-1].get("outcome") == "success":
             delivery = "delivered"

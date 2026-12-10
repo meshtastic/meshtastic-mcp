@@ -2793,7 +2793,7 @@ Returns `{ok, exit, by_type, envelopes, error, stderr}`.
 | --- | --- | --- | --- |
 | `transport` | string | required | Device link, syntax as in `sdk_device_info`. |
 | `message` | string | required | Text to send. |
-| `to` | string | `"BROADCAST"` | `BROADCAST`, a decimal node num, or `0xHEX`. |
+| `to` | string | `"BROADCAST"` | `BROADCAST`, or a node as `!hex`, `0xHEX` or a decimal node num. |
 | `channel` | integer | `0` | Channel index to send on. |
 | `await_ms` | integer | `30000` | How long to wait for Acked/Delivered/Failed, in milliseconds. |
 | `timeout_ms` | integer | `15000` | CLI timeout for the device operation, in milliseconds. |

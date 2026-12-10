@@ -44,6 +44,9 @@ _JAR_REL = Path("build/tasks/_cli_executableJarJvm/cli-jvm-executable.jar")
 _INSTALL_REL = Path("samples/cli/build/install/cli/bin")
 # The CLI's own jar in an install's `lib/`, which also holds its dependencies (clikt among them).
 _INSTALL_JAR = re.compile(r"cli(-\d.*)?\.jar")
+# Stricter than `int()`, which takes a sign and underscores: `!-1` must not become broadcast.
+_HEX_ID = re.compile(r"(?:!|0[xX])([0-9a-fA-F]+)")
+_DECIMAL = re.compile(r"[0-9]+")
 # The Java release the SDK compiles its CLI for.
 JAVA_VERSION = 21
 # Builds the jar, from the root of a meshtastic-sdk checkout.
@@ -255,11 +258,34 @@ def list_nodes(transport: str, *, timeout_ms: int = 15000) -> dict[str, Any]:
     return res
 
 
+def destination(to: str | int | None) -> str:
+    """A destination as the CLI's `--to` takes it: `BROADCAST`, or a node number as `0xHEX`.
+
+    The CLI reads a decimal `--to` as a signed Int and knows no `!hex`, so every spelling of a
+    node number goes as `0xHEX`. Anything else passes through for the CLI to judge.
+    """
+    if to is None or to in ("", "^all"):
+        return "BROADCAST"
+    if isinstance(to, str):
+        hex_id = _HEX_ID.fullmatch(to)
+        if _DECIMAL.fullmatch(to):
+            to = int(to)
+        elif hex_id:
+            to = int(hex_id.group(1), 16)
+        elif to.startswith("!") or to[:2].lower() == "0x":
+            raise SdkCliError(f"{to} is not a node id; use !hex, such as !c2c91376")
+        else:
+            return to
+    if not -(2**31) <= to < 2**32:
+        raise SdkCliError(f"{to} is not a node number; a node number is 32 bits")
+    return f"0x{to & 0xFFFFFFFF:08x}"
+
+
 def send_text(
     transport: str,
     message: str,
     *,
-    to: str = "BROADCAST",
+    to: str | int | None = "BROADCAST",
     channel: int = 0,
     await_ms: int = 30000,
     timeout_ms: int = 15000,
@@ -271,7 +297,7 @@ def send_text(
         "-m",
         message,
         "--to",
-        to,
+        destination(to),
         "--channel",
         str(int(channel)),
         "--await",
