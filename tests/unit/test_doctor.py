@@ -312,7 +312,7 @@ def test_sdk_cli_check_reads_the_version_under_a_java_tool_options_line(
     assert old.status == doctor.STATUS_DEGRADED and "JDK 17" in old.detail
 
 
-def test_sdk_cli_check_leaves_a_java_it_could_not_probe_alone(tmp_path, monkeypatch) -> None:
+def test_sdk_cli_check_leaves_a_java_that_printed_nothing_alone(tmp_path, monkeypatch) -> None:
     java, _ = _jar_under_java(tmp_path, monkeypatch, "21.0.3")
     _java_printing(java)
     assert _sdk_check().status == doctor.STATUS_OK

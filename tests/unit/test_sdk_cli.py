@@ -201,8 +201,13 @@ def test_a_cli_on_path_counts_only_as_an_install_launcher(tmp_path, monkeypatch)
     linked = tmp_path / "home" / "bin" / "cli"
     linked.parent.mkdir(parents=True)
     linked.symlink_to(launcher)
-    found = {"cli": str(stray)}
+    alone = tmp_path / "local" / "bin" / "cli"
+    alone.parent.mkdir(parents=True)
+    alone.write_text("#!/bin/sh\n")
+    found = {"cli": str(alone)}
     monkeypatch.setattr(sdk_cli.shutil, "which", found.get)
+    assert sdk_cli.cli_path() is None
+    found["cli"] = str(stray)
     assert sdk_cli.cli_path() is None
     found["cli"] = str(launcher)
     assert sdk_cli.cli_path() == str(launcher)

@@ -92,9 +92,11 @@ def _launcher_on_path() -> str | None:
     if not found:
         return None
     lib = Path(found).resolve().parent.parent / "lib"
-    if lib.is_dir() and any(_INSTALL_JAR.fullmatch(jar.name) for jar in lib.iterdir()):
-        return found
-    return None
+    try:
+        jars = [jar.name for jar in lib.iterdir()]
+    except OSError:  # no `lib/` beside it, or one this user cannot read
+        return None
+    return found if any(_INSTALL_JAR.fullmatch(name) for name in jars) else None
 
 
 def available() -> bool:
