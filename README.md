@@ -62,7 +62,7 @@ meshtastic-mcp uninstall               # remove the registration  (--purge-skill
 
 # Or do the pieces manually:
 claude mcp add meshtastic -s user -- meshtastic-mcp     # register with Claude Code
-meshtastic-mcp skills install           # → ~/.agents/skills/ (device-ops, e2e, org-knowledge)
+meshtastic-mcp skills install           # → ~/.agents/skills/ (device-ops, e2e, org-knowledge, meshmap)
 meshtastic-mcp skills uninstall         # remove them
 ```
 
@@ -245,10 +245,23 @@ shares one owner of the serial ports, the recorder and the jobs. See [docs/serve
 
 `MESHTASTIC_MCP_TOOLSETS=core,firmware` exposes only the named groups, and
 `MESHTASTIC_MCP_READ_ONLY=1` hides every tool that can change state. The groups are `core` (the
-portable device set), `firmware`, `hardware`, `android`, `apple`, `discord`, `replay`, `rf`,
-`local-model` and `sdk`. A capability decides whether a tool registers and a toolset decides
+portable device set), `firmware`, `hardware`, `android`, `apple`, `discord`, `meshmap`, `replay`,
+`rf`, `local-model` and `sdk`. A capability decides whether a tool registers and a toolset decides
 whether a session lists it, so the vendor flash tools and the `nrf52_*` tools register with the
 core capability but list under `hardware`. See [docs/toolsets.md](docs/toolsets.md).
+
+## MeshMap analysis
+
+meshtasticd's MeshMap module records every copy of every frame its radio hears into
+`/var/lib/meshtasticd/meshmap.db`. The read-only `meshmap_*` tools and `meshtastic-mcp meshmap`
+derive nodes, directed links, relay redundancy and airtime, and traceroute routes from it, and
+run SELECTs against it. Run meshtastic-mcp on the meshtasticd host, or point `db` /
+`MESHTASTIC_MCP_MESHMAP_DB` at a copy. See [docs/meshmap.md](docs/meshmap.md).
+
+```bash
+meshtastic-mcp meshmap summary
+meshtastic-mcp meshmap relays --since-hours 24
+```
 
 ## Hardware-free e2e (emulator + TCP)
 
@@ -354,7 +367,7 @@ Every `replay_start` parameter, the `sim_profile` keys and the inject tools are 
 
 ## Bundled skills
 
-Three skills ship in the wheel (`meshtastic-mcp skills install` copies them to your skills dir):
+Four skills ship in the wheel (`meshtastic-mcp skills install` copies them to your skills dir):
 - **`meshtastic-device-ops`** — discover/connect/configure/observe/recover/flash via the MCP
   tool surface (the non-e2e workflows).
 - **`meshtastic-e2e`** — cross-plane (device + app) testing: per-loop references, a verified
@@ -362,6 +375,8 @@ Three skills ship in the wheel (`meshtastic-mcp skills install` copies them to y
   and the vision-oracle fallback.
 - **`meshtastic-org-knowledge`** — answer questions that span the Meshtastic GitHub org:
   which project does X, status of Y, where Z is documented, what changed recently.
+- **`meshtastic-meshmap`** — analyse a meshtasticd MeshMap capture: link map, unreliable
+  links, relays and ROUTERs spending airtime on redundant copies, unknown traceroute hops.
 
 ## FleetSuite — web control plane for a device bench
 

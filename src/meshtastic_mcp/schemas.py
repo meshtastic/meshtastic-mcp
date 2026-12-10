@@ -368,3 +368,196 @@ class BleSniffStatus(TypedDict):
     capture_dir: str
     transmit_supported: Annotated[bool, Field(description="always false")]
     active_captures: list[BleActiveCapture]
+
+
+# ---------- MeshMap ---------------------------------------------------------
+
+
+class MeshmapStats(TypedDict):
+    n: int
+    mean: float
+    median: float
+    min: float
+    max: float
+
+
+class MeshmapNodeRef(TypedDict):
+    nodenum: int
+    node_id: str
+    role: Annotated[int | None, Field(description="Config.DeviceConfig.Role, from NODEINFO")]
+    role_name: str | None
+
+
+class MeshmapSession(TypedDict):
+    started_at: Annotated[int, Field(description="epoch s: daemon start or radio change")]
+    our_nodenum: int
+    our_node_id: str
+    firmware: str
+    region: int
+    region_name: str | None
+    modem_preset: Annotated[int | None, Field(description="null with custom modem settings")]
+    modem_preset_name: str | None
+    frequency_mhz: float | None
+    bandwidth_khz: float
+    spread_factor: int
+    coding_rate: Annotated[int, Field(description="the x in 4/x")]
+    preamble_symbols: int
+
+
+class _MeshmapWindow(TypedDict):
+    db: str
+    schema_version: int
+    since_hours: float | None
+    window_start_ms: Annotated[
+        int | None, Field(description="epoch ms; since_hours before the newest frame")
+    ]
+    total: int
+    truncated: bool
+    notes: list[str]
+
+
+class MeshmapSummary(TypedDict):
+    """`meshmap_summary` result."""
+
+    db: str
+    schema_version: int
+    sessions: list[MeshmapSession]
+    our_nodenums: list[int]
+    first_rx_ms: int | None
+    last_rx_ms: int | None
+    span_hours: float | None
+    tables: Annotated[dict[str, int], Field(description="row count per table")]
+    frames_by_decoded: Annotated[
+        dict[str, int], Field(description="no_channel / decoded / decode_failed")
+    ]
+    senders: Annotated[int, Field(description="distinct senders other than our node")]
+    self_frames: Annotated[int | None, Field(description="our own echoes; null on schema v1")]
+    notes: list[str]
+
+
+class MeshmapDirect(TypedDict):
+    count: int
+    snr: MeshmapStats | None
+    rssi: MeshmapStats | None
+
+
+class MeshmapNode(TypedDict):
+    nodenum: int
+    node_id: str
+    role: int | None
+    role_name: str | None
+    hw_model: int | None
+    hw_model_name: str | None
+    first_heard_ms: int
+    last_heard_ms: int
+    frames: int
+    direct: Annotated[MeshmapDirect, Field(description="frames heard with no hops taken")]
+    decode_failures: int
+    hop_starts: Annotated[list[int | None], Field(description="null: a pre-2.3 sender")]
+    pre_2_3: bool
+
+
+class MeshmapNodes(_MeshmapWindow):
+    """`meshmap_nodes` result."""
+
+    nodes: list[MeshmapNode]
+
+
+class MeshmapLink(TypedDict):
+    evidence: Literal["direct", "relay", "traceroute"]
+    src: Annotated[int | None, Field(description="null when a relay byte is ambiguous")]
+    src_id: str | None
+    dst: Annotated[int | None, Field(description="null when our node is unknown (schema v1)")]
+    dst_id: str | None
+    relay_byte: NotRequired[int]
+    src_candidates: NotRequired[list[MeshmapNodeRef]]
+    ambiguous: NotRequired[bool]
+    samples: int
+    snr: Annotated[MeshmapStats | None, Field(description="dB, measured by dst")]
+    first_seen_ms: int
+    last_seen_ms: int
+
+
+class MeshmapLinks(_MeshmapWindow):
+    """`meshmap_links` result."""
+
+    links: list[MeshmapLink]
+
+
+class MeshmapRelay(TypedDict):
+    relay_byte: int
+    candidates: list[MeshmapNodeRef]
+    ambiguous: bool
+    copies: int
+    first_copies: Annotated[int, Field(description="the first copy of a packet we heard")]
+    redundant_copies: Annotated[int, Field(description="copies of a packet we already had")]
+    self_echoes: Annotated[int, Field(description="copies of our own packets")]
+    redundant_fraction: float | None
+    median_delay_ms: Annotated[
+        float | None, Field(description="redundant copies, behind the first")
+    ]
+    snr: MeshmapStats | None
+    hop_limit_left: dict[str, int]
+    airtime_ms: float | None
+    redundant_airtime_ms: float | None
+
+
+class MeshmapRelays(_MeshmapWindow):
+    """`meshmap_relays` result."""
+
+    airtime_available: bool
+    unknown_relay_copies: Annotated[int, Field(description="relayed copies with relay byte 0")]
+    relays: list[MeshmapRelay]
+
+
+class MeshmapHop(TypedDict):
+    nodenum: int | None
+    node_id: str | None
+    snr_db: Annotated[float | None, Field(description="measured by this hop's node")]
+    unknown: Annotated[bool, Field(description="a relay that did not add itself")]
+
+
+class MeshmapRoute(TypedDict):
+    origin: int
+    origin_id: str
+    hops: list[MeshmapHop]
+
+
+class MeshmapTraceroute(TypedDict):
+    rx_time_ms: int
+    sender: int
+    sender_id: str
+    destination: int
+    destination_id: str
+    packet_id: int
+    request_id: int
+    is_reply: bool
+    towards: MeshmapRoute | None
+    back: MeshmapRoute | None
+    unknown_hops: int
+
+
+class MeshmapTraceroutes(_MeshmapWindow):
+    """`meshmap_traceroutes` result."""
+
+    unknown_only: bool
+    traceroutes: list[MeshmapTraceroute]
+
+
+class MeshmapQueryResult(TypedDict):
+    """`meshmap_query` result."""
+
+    columns: list[str]
+    rows: Annotated[list[list[Any]], Field(description="BLOBs as hex")]
+    row_count: int
+    truncated: bool
+
+
+class MeshmapSnapshot(TypedDict):
+    """`meshmap_snapshot` result."""
+
+    source: str
+    path: str
+    bytes: int
+    schema_version: int
+    frames: int

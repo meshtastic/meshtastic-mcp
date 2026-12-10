@@ -1,0 +1,101 @@
+---
+name: meshtastic-meshmap
+license: GPL-3.0-only
+description: Analyse the passive mesh capture meshtasticd's MeshMap module records (meshmap.db) through the meshtastic-mcp `meshmap_*` tools or the `meshtastic-mcp meshmap` CLI. Use when asked who hears whom, how reliable a link is, which relays or ROUTER-role nodes spend airtime on redundant rebroadcasts, where traceroutes show unknown hops, which senders run pre-2.3 firmware, or for any question answered from a MeshMap database.
+---
+
+# MeshMap analysis
+
+MeshMap (meshtasticd, `MeshMap: Enabled: true`) writes one row per copy of every frame the
+node's radio hears, before duplicate filtering, into `/var/lib/meshtasticd/meshmap.db`. These
+tools read it; nothing here transmits or writes to it. Full reference: `docs/meshmap.md` in
+meshtastic-mcp.
+
+## Start
+
+1. `meshmap_summary()` — schema version, our node, modem settings, time span, row counts.
+   Read `notes`: schema v1 means our node, self echoes and airtime are unknown.
+2. Not found or permission denied: pass `db=` (a file or its directory), set
+   `MESHTASTIC_MCP_MESHMAP_DB`, or take a copy: `meshmap_snapshot()` (or
+   `sudo sqlite3 /var/lib/meshtasticd/meshmap.db '.backup /tmp/meshmap.db'`) and pass its path.
+3. Prefer the CLI from a shell (no schema tokens): `meshtastic-mcp meshmap summary|nodes|links|relays|traceroutes|query|snapshot [--db PATH] [--json]`.
+
+`since_hours` counts back from the newest frame, not from now, so a copy analysed later still
+has a window. Lists are capped by `limit`; check `truncated`.
+
+## What is and is not recorded
+
+- Recorded: every copy (sender, packet id, hop start/limit, relay byte, next-hop byte, SNR,
+  RSSI, size, port, decode state); roles and hardware from NODEINFO; TRACEROUTE,
+  NEIGHBORINFO, TELEMETRY and ROUTING payloads in `remote_report`; traceroute routes in
+  `route_hop`; from schema v2, a `session` row per start or radio change.
+- Not yet: positions (`position` is empty), the `link` table, `rx_frame.airtime_ms` and
+  `rx_frame.our_action`. Use the computed airtime from `meshmap_relays` instead.
+- `remote_report` stores a payload once per copy heard, so count distinct
+  (sender, packet_id) when counting reports.
+
+## Caveats
+
+- **Relay bytes are one byte.** The relay of a relayed copy is known only by the low byte of
+  its node number. `candidates` lists the known nodes with that byte; with more than one,
+  `ambiguous` is true and attribution is a guess. Byte 0 means unknown.
+- **Self echoes.** Copies of our own packets coming back from relays are `self_echoes`, not
+  redundant copies; they show a relay forwarding us. Schema v1 cannot tell them apart.
+- **SNR is measured by the receiver.** A direct or relay link's SNR is what our radio measured;
+  a traceroute hop's SNR is what that hop's node measured from the hop before. Links are
+  directed; A→B and B→A differ.
+- **Pre-2.3 senders** send no hop start: their `hop_starts` holds null, their copies have no
+  hop, relay or next-hop fields, and they never count as direct or relayed.
+- **Decode state**: `decoded` 0 = no channel of ours matched, 1 = decoded, 2 = channel hash
+  matched but decryption or decoding failed. Repeated 2s from one sender suggest a key or
+  channel mismatch, not a weak link.
+- **Traceroute size varies by copy.** RouteDiscovery SNR lists are `int32`, so every
+  negative SNR costs 10 bytes on the wire. Copies of one traceroute differ in size as hops
+  are added; a size jump is not a payload change.
+- **Unknown hops** (null node) are relays that forwarded without adding themselves, usually
+  firmware too old to. They never form a link.
+
+## Recipes
+
+### Link map
+`meshmap_links(limit=1000)`. Use `direct` and `traceroute` links as edges with their SNR mean
+and `samples`; draw `relay` links only when `ambiguous` is false. Weight by samples, and treat
+an edge with a handful of samples as unconfirmed.
+
+### Unreliable links
+- In `meshmap_nodes`, senders with many frames but few `direct` receptions are heard mostly
+  through relays; a direct SNR mean below about -10 dB (LongFast) is near the noise floor.
+- A wide SNR range (`min` to `max`) on a link points at a mobile node or fading path.
+- Per-hour reception of a sender:
+  ```sql
+  SELECT rx_time_ms / 3600000 AS hour, COUNT(*) AS copies,
+         SUM(hop_start = hop_limit) AS direct, AVG(snr) AS snr
+  FROM rx_frame WHERE sender = 0x11110001 GROUP BY hour ORDER BY hour
+  ```
+
+### Is a ROUTER harming the mesh?
+`meshmap_relays()` ranks relays by `redundant_airtime_ms`. Look for a candidate with
+`role_name` ROUTER (or ROUTER_LATE, REPEATER) and high `redundant_fraction`: it spends airtime
+repeating packets we, and likely its neighbours, already had. Low `median_delay_ms` with a high
+redundant fraction means it rebroadcasts on top of others; low `hop_limit_left` means it
+forwards packets that have already travelled far. Some redundancy is normal; compare against
+the other relays heard over the same window, and confirm an ambiguous relay byte before
+naming a node.
+
+### Unknown hops and old firmware
+- `meshmap_traceroutes(unknown_only=True)` lists the routes with unknown hops; the node on
+  each side of the null brackets the old relay.
+- `meshmap_nodes()` entries with `pre_2_3: true` are pre-2.3 senders.
+- Which relay bytes carried the copies whose routes have unknown hops:
+  ```sql
+  SELECT f.relay_byte, COUNT(*) AS copies
+  FROM route_hop h JOIN rx_frame f
+    ON f.sender = h.sender AND f.packet_id = h.packet_id AND f.rx_time_ms = h.rx_time_ms
+  WHERE h.nodenum IS NULL GROUP BY f.relay_byte ORDER BY copies DESC
+  ```
+
+## Raw SQL
+
+`meshmap_query(sql)` runs one SELECT (max 1000 rows, 10 s); writes, ATTACH and PRAGMA writes
+are refused. `*_ms` columns are epoch milliseconds, other times epoch seconds; node numbers
+are unsigned 32-bit, written in hex as `!xxxxxxxx` (`printf('!%08x', sender)`).

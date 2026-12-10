@@ -225,6 +225,13 @@ from .tools.local_model import local_model_status as local_model_status
 from .tools.local_model import summarize_window as summarize_window
 from .tools.local_model import triage_window as triage_window
 from .tools.local_model import vision_oracle as vision_oracle
+from .tools.meshmap import meshmap_links as meshmap_links
+from .tools.meshmap import meshmap_nodes as meshmap_nodes
+from .tools.meshmap import meshmap_query as meshmap_query
+from .tools.meshmap import meshmap_relays as meshmap_relays
+from .tools.meshmap import meshmap_snapshot as meshmap_snapshot
+from .tools.meshmap import meshmap_summary as meshmap_summary
+from .tools.meshmap import meshmap_traceroutes as meshmap_traceroutes
 from .tools.replay import _COT_LOCK as _COT_LOCK
 from .tools.replay import _COT_RELAY as _COT_RELAY
 from .tools.replay import _cot_data_dir as _cot_data_dir
@@ -486,6 +493,14 @@ _READ_ONLY: set[str] = {
     "rf_scan",  # passive SDR capture; no device/host mutation
     "pa_meter_status",  # reads the power meter (version/stored freq/live dBm); no state change
     "ble_sniff_status",  # enumerates USB + resolves a binary; no capture, no state change
+    # MeshMap: read-only SQLite reads; the snapshot writes only a new file, never overwrites.
+    "meshmap_summary",
+    "meshmap_nodes",
+    "meshmap_links",
+    "meshmap_relays",
+    "meshmap_traceroutes",
+    "meshmap_query",
+    "meshmap_snapshot",
     "ble_sniff_poll",  # reads capture-job state + parses the pcap on disk
     "sdk_status",  # reports SDK-CLI bridge availability; no mutation
     "sdk_device_info",  # reads device snapshot via the Kotlin SDK CLI; no mutation
@@ -621,6 +636,7 @@ _OPEN_WORLD = {
     "discord_forum_posts",
     "discord_pins",
     "discord_member",
+    "meshmap_query",  # can return mesh-sourced payload BLOBs (as hex)
     "android_docs_search",  # queries the live Android Knowledge Base
     "android_docs_fetch",
     "android_version_lookup",  # queries live maven/Android version metadata
@@ -751,6 +767,13 @@ _TITLE_OVERRIDES: dict[str, str] = {
     "pa_measure": "PA Meter Measure",
     "pa_sweep": "PA Power Sweep (Closed-Loop)",
     "ble_sniff_status": "BLE Sniffer Status",
+    "meshmap_summary": "MeshMap Summary",
+    "meshmap_nodes": "MeshMap Nodes",
+    "meshmap_links": "MeshMap Links",
+    "meshmap_relays": "MeshMap Relays",
+    "meshmap_traceroutes": "MeshMap Traceroutes",
+    "meshmap_query": "MeshMap SQL Query",
+    "meshmap_snapshot": "MeshMap Snapshot",
     "ble_sniff_start": "BLE Capture (Async Start)",
     "ble_sniff_poll": "BLE Capture (Poll Status)",
     "ble_sniff_stop": "BLE Capture (Stop)",

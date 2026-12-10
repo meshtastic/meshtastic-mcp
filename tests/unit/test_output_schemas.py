@@ -28,6 +28,13 @@ TYPED = {
     "packets_window",
     "events_window",
     "doctor",
+    "meshmap_summary",
+    "meshmap_nodes",
+    "meshmap_links",
+    "meshmap_relays",
+    "meshmap_traceroutes",
+    "meshmap_query",
+    "meshmap_snapshot",
 }
 
 

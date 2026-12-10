@@ -20,6 +20,8 @@ Subcommands:
     boards get ENV                          show full metadata for one board env
   info PORT [--json]                        firmware version / region / node info
   nodes PORT [--json]                       mesh peers visible to this node
+  meshmap summary|nodes|links|relays|traceroutes|query|snapshot [--db PATH] [--json]
+                                            analyse meshtasticd's MeshMap database
 
 Examples:
   meshtastic-mcp devices
@@ -618,11 +620,100 @@ def _cmd_replay(args) -> int:
         sess.stop()
 
 
+def _fmt_snr(stats: dict | None) -> str:
+    return "-" if not stats else f"{stats['mean']:+.1f} dB (n={stats['n']})"
+
+
+def _meshmap_text(cmd: str, r: dict) -> None:
+    for note in r.get("notes", []):
+        print(f"note: {note}")
+    if cmd == "summary":
+        print(f"{r['db']}  schema v{r['schema_version']}  {r['span_hours']} h")
+        for s in r["sessions"]:
+            print(
+                f"  session {s['started_at']}: {s['our_node_id']} fw {s['firmware']} "
+                f"{s['region_name']} {s['modem_preset_name'] or 'custom'} "
+                f"SF{s['spread_factor']} {s['bandwidth_khz']:g} kHz 4/{s['coding_rate']}"
+            )
+        print(f"  tables: {r['tables']}")
+        print(
+            f"  frames: {r['frames_by_decoded']}  senders: {r['senders']}  self: {r['self_frames']}"
+        )
+    elif cmd == "nodes":
+        for n in r["nodes"]:
+            old = " pre-2.3" if n["pre_2_3"] else ""
+            print(
+                f"  {n['node_id']}  {n['role_name'] or '?':<12} frames {n['frames']:>6}  "
+                f"direct {n['direct']['count']:>5} {_fmt_snr(n['direct']['snr'])}  "
+                f"fail {n['decode_failures']}{old}"
+            )
+    elif cmd == "links":
+        for k in r["links"]:
+            src = k["src_id"] or "/".join(c["node_id"] for c in k.get("src_candidates", [])) or "?"
+            print(
+                f"  {k['evidence']:<10} {src} -> {k['dst_id'] or 'us'}  "
+                f"samples {k['samples']:>5}  {_fmt_snr(k['snr'])}"
+            )
+    elif cmd == "relays":
+        for e in r["relays"]:
+            who = ", ".join(f"{c['node_id']} {c['role_name'] or '?'}" for c in e["candidates"])
+            print(
+                f"  0x{e['relay_byte']:02x} [{who or 'unknown'}]  copies {e['copies']}  "
+                f"redundant {e['redundant_copies']}  self {e['self_echoes']}  "
+                f"airtime {e['airtime_ms']} ms (redundant {e['redundant_airtime_ms']})"
+            )
+    elif cmd == "traceroutes":
+        for t in r["traceroutes"]:
+            for way in ("towards", "back"):
+                route = t[way]
+                if route is None:
+                    continue
+                hops = " ".join(h["node_id"] or "?" for h in route["hops"])
+                print(f"  {t['packet_id']} {way:<7} {route['origin_id']} {hops}")
+    elif cmd == "query":
+        print("\t".join(r["columns"]))
+        for row in r["rows"]:
+            print("\t".join("" if v is None else str(v) for v in row))
+    else:
+        _print_result(r, as_json=False)
+    if r.get("truncated"):
+        shown = r.get("row_count") or len(r.get(cmd, []))
+        print(f"(showing {shown} of {r.get('total', 'more')}; raise --limit)")
+
+
+def _cmd_meshmap(args) -> int:
+    """Run one MeshMap analysis and print it."""
+    from meshtastic_mcp import meshmap as mm
+
+    cmd = args.meshmap_cmd
+    try:
+        if cmd == "snapshot":
+            result = mm.snapshot(args.db, args.dest)
+        elif cmd == "summary":
+            result = mm.run(lambda m: m.summary(), args.db)
+        elif cmd == "query":
+            result = mm.run(lambda m: m.query(args.sql, args.limit), args.db)
+        elif cmd == "traceroutes":
+            result = mm.run(
+                lambda m: m.traceroutes(args.since_hours, args.limit, args.unknown_only), args.db
+            )
+        else:
+            result = mm.run(lambda m: getattr(m, cmd)(args.since_hours, args.limit), args.db)
+    except mm.MeshMapError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(_json_mod.dumps(result, indent=2, default=str))
+    else:
+        _meshmap_text(cmd, result)
+    return 0
+
+
 def _cmd_completion(args) -> int:
     """Print a shell completion script for bash or zsh."""
     cmds = (
         "install uninstall doctor skills provision devices boards info nodes "
-        "watch replay capture-stats serve completion"
+        "watch replay capture-stats meshmap serve completion"
     )
     if args.shell == "bash":
         print(f"""# meshtastic-mcp bash completion
@@ -833,6 +924,35 @@ def main(argv=None) -> None:
     cst.add_argument("--sim-seed", type=int, default=1337, help="seed when source is a preset")
     cst.add_argument("--json", action="store_true", help="emit JSON")
 
+    mmp = sub.add_parser("meshmap", help="analyse meshtasticd's MeshMap database (read-only)")
+    mmsub = mmp.add_subparsers(dest="meshmap_cmd", required=True)
+    for name, text in (
+        ("summary", "what the database holds"),
+        ("nodes", "nodes heard, busiest first"),
+        ("links", "directed links with their evidence and SNR"),
+        ("relays", "relays ranked by redundant airtime"),
+        ("traceroutes", "traceroute copies with their routes"),
+        ("query", "run one SELECT"),
+        ("snapshot", "copy the database to a new file"),
+    ):
+        m = mmsub.add_parser(name, help=text)
+        m.add_argument(
+            "--db", help="meshmap.db or its directory (default: $MESHTASTIC_MCP_MESHMAP_DB)"
+        )
+        m.add_argument("--json", action="store_true", help="emit JSON")
+        if name in ("nodes", "links", "relays", "traceroutes"):
+            m.add_argument("--since-hours", type=float, help="hours before the newest frame")
+            m.add_argument("--limit", type=int, default=50, help="most entries (1-1000)")
+        if name == "traceroutes":
+            m.add_argument(
+                "--unknown-only", action="store_true", help="only copies with unknown hops"
+            )
+        if name == "query":
+            m.add_argument("sql", help="one SELECT or WITH ... SELECT statement")
+            m.add_argument("--limit", type=int, default=200, help="most rows (1-1000)")
+        if name == "snapshot":
+            m.add_argument("--dest", help="new file (default: under the MCP data dir)")
+
     comp = sub.add_parser("completion", help="print a shell completion script")
     comp.add_argument("shell", choices=("bash", "zsh"), help="target shell")
 
@@ -902,6 +1022,9 @@ def main(argv=None) -> None:
 
     if args.cmd == "capture-stats":
         raise SystemExit(_cmd_capture_stats(args))
+
+    if args.cmd == "meshmap":
+        raise SystemExit(_cmd_meshmap(args))
 
     if args.cmd == "completion":
         raise SystemExit(_cmd_completion(args))

@@ -334,6 +334,35 @@ def _sdk_cli_check() -> Check:
     )
 
 
+def _meshmap_check() -> Check:
+    """MeshMap analysis (`meshmap_*` tools): needs a meshtasticd MeshMap database this user
+    can read, at $MESHTASTIC_MCP_MESHMAP_DB or /var/lib/meshtasticd/meshmap.db.
+    """
+    from . import meshmap
+
+    needed = "MeshMap analysis (meshmap_summary / meshmap_links / meshmap_relays / …)"
+    path = meshmap.resolve_db()
+    if not path.exists():
+        return Check(
+            "meshmap-db",
+            "meshmap",
+            STATUS_MISSING,
+            needed,
+            detail=f"no database at {path}",
+            fix=(
+                "set MeshMap: Enabled: true in meshtasticd's config.yaml (a build with "
+                "libsqlite3), or point the env var at a copy — see docs/meshmap.md"
+            ),
+            env_override=meshmap.DB_ENV,
+        )
+    try:
+        with meshmap.open_db(path) as db:
+            version = db.version
+    except meshmap.MeshMapError as exc:
+        return Check("meshmap-db", "meshmap", STATUS_DEGRADED, needed, detail=str(exc))
+    return Check("meshmap-db", "meshmap", STATUS_OK, needed, detail=f"{path} (schema v{version})")
+
+
 def _discord_check() -> Check:
     """Read-only Discord source (`discord_*` tools): needs a bot token via
     $DISCORD_BOT_TOKEN or the token file. Validated with one GET /users/@me/guilds.
@@ -1139,6 +1168,8 @@ def run() -> DoctorReport:
         _tak_check(),
         # sdk capability (experimental Kotlin-SDK device-IO bridge)
         _sdk_cli_check(),
+        # meshmap (read-only analysis of meshtasticd's MeshMap database)
+        _meshmap_check(),
         # discord capability (read-only community-server source)
         _discord_check(),
         # ble_sniffer capability (off-device BLE capture of the app<->node link)

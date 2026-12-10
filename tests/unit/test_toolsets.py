@@ -127,6 +127,7 @@ def test_classification_of_known_tools() -> None:
     assert toolsets.toolset_of("sdk_send_text") == "sdk"
     assert toolsets.toolset_of("serial_open") == "hardware"
     assert toolsets.toolset_of("capture_screen") == "hardware"
+    assert toolsets.toolset_of("meshmap_relays") == "meshmap"
 
 
 def test_firmware_group_matches_the_servers_firmware_gate(server) -> None:

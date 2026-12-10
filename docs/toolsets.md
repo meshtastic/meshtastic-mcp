@@ -15,6 +15,7 @@ Every tool a client loads costs context. Two environment variables shrink what t
 | `android` | Android emulator and app driving (`android_*`), the ATAK fleet (`atak_*`). |
 | `apple` | iOS Simulator driving (`ios_*`) and `screenshot_set_*`. |
 | `discord` | `discord_*`. |
+| `meshmap` | `meshmap_*`: read-only analysis of a meshtasticd MeshMap database. |
 | `replay` | The simulated device (`replay_*`) and the CoT relay (`cot_relay_*`). |
 | `rf` | The SDR oracle (`rf_*`), the power meter (`pa_*`), the BLE sniffer (`ble_sniff_*`) and vanity keys (`vanity_*`). |
 | `local-model` | Local-model offload and its backend tools. |

@@ -22,7 +22,11 @@ decoupled so the device/admin/recorder core works with **no firmware checkout**.
   `nrf52_bootloader.py` (the Meshtastic nRF52 bootloader's UF2 drive — `nrf52_*`: enter UF2 mode
   via `enter_dfu_mode_request`, read `INFO_UF2.TXT`, back up `CURRENT.UF2`, flash a `.uf2` by
   copy, and factory-erase through the bootloader when `INFO_UF2.TXT` has a `Factory-Erase:` line;
-  a drive is tied to its board by USB serial, so pass the board's app port).
+  a drive is tied to its board by USB serial, so pass the board's app port),
+  `meshmap.py` (read-only analysis of the SQLite database meshtasticd's MeshMap module writes —
+  `meshmap_*` and `meshtastic-mcp meshmap`; a read-only connection behind an authorizer that
+  allows only SELECT; always registered, an absent database is a `ToolError`; see
+  `docs/meshmap.md`).
 - **server plumbing** (always loaded): `confirm.py` (the confirmation gate every destructive tool
   calls; see `docs/confirmations.md`), `jobs.py` (the one job registry) and `tasks.py` (MCP
   background tasks when the `[tasks]` extra is installed; see `docs/background-jobs.md`),
@@ -33,6 +37,7 @@ decoupled so the device/admin/recorder core works with **no firmware checkout**.
   `_AnnotationTransform` in `server.py`.
 - **where tools live**: `tools/`, one module per toolset group in `toolsets.py` (`core.py`,
   `firmware.py`, `hardware.py`, `android.py`, `apple.py`, `replay.py`, `rf.py`, `discord.py`,
+  `meshmap.py`,
   `local_model.py`, `sdk.py`). `tools/_app.py` holds the `FastMCP` app, `CAPS` and the
   capability decorators, and `tools/_shared.py` the helpers several modules use (`_off_loop`,
   `_run_job`, `_raise_if_failed`, `_confirmed_hw_call`). `server.py` imports every tool module,

@@ -5,6 +5,16 @@ All notable changes are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+- **MeshMap analysis** - `meshmap_summary`, `meshmap_nodes`, `meshmap_links`, `meshmap_relays`,
+  `meshmap_traceroutes`, `meshmap_query` and `meshmap_snapshot` (toolset `meshmap`) and
+  `meshtastic-mcp meshmap` read the SQLite database meshtasticd's MeshMap module records:
+  direct, relay and traceroute links with SNR, relays ranked by the airtime they spend on
+  copies we already had, traceroute routes with unknown hops, and single SELECTs behind a
+  read-only authorizer. Schema v1 and v2 are read; a newer one is refused. The
+  `meshtastic-meshmap` skill holds the caveats and recipes, and `doctor` reports the
+  database. See docs/meshmap.md.
+
 ### Fixed
 - **`capture_display` on 480x320 TFTs** - a BaseUI mono frame may be up to 65535 bytes, the
   firmware's 16-bit frame size; the client capped it at 16384, so a 480x320 panel's 19200-byte
