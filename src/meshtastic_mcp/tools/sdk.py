@@ -91,7 +91,7 @@ def sdk_send_text(
     Args:
         transport: Device link, syntax as in `sdk_device_info`.
         message: Text to send.
-        to: `BROADCAST`, a decimal node num, or `0xHEX`.
+        to: `BROADCAST`, or a node as `!hex`, `0xHEX` or a decimal node num.
         channel: Channel index to send on.
         await_ms: How long to wait for Acked/Delivered/Failed, in milliseconds.
         timeout_ms: CLI timeout for the device operation, in milliseconds.

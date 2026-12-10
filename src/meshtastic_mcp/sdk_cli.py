@@ -255,11 +255,34 @@ def list_nodes(transport: str, *, timeout_ms: int = 15000) -> dict[str, Any]:
     return res
 
 
+def destination(to: str | int | None) -> str:
+    """A destination as the CLI's `--to` takes it: `BROADCAST`, or a node number as `0xHEX`.
+
+    The CLI reads a decimal `--to` as a signed Int and knows no `!hex`, so every spelling of a
+    node number goes as `0xHEX`. Anything else passes through for the CLI to judge.
+    """
+    if to is None or to in ("", "^all"):
+        return "BROADCAST"
+    if isinstance(to, str):
+        if to.isdigit():
+            to = int(to)
+        elif to.startswith("!") or to[:2].lower() == "0x":
+            try:
+                to = int(to.removeprefix("!"), 16)
+            except ValueError as exc:
+                raise SdkCliError(f"{to} is not a node id; use !hex, such as !c2c91376") from exc
+        else:
+            return to
+    if not -(2**31) <= to < 2**32:
+        raise SdkCliError(f"{to} is not a node number; a node number is 32 bits")
+    return f"0x{to & 0xFFFFFFFF:08x}"
+
+
 def send_text(
     transport: str,
     message: str,
     *,
-    to: str = "BROADCAST",
+    to: str | int | None = "BROADCAST",
     channel: int = 0,
     await_ms: int = 30000,
     timeout_ms: int = 15000,
@@ -271,7 +294,7 @@ def send_text(
         "-m",
         message,
         "--to",
-        to,
+        destination(to),
         "--channel",
         str(int(channel)),
         "--await",

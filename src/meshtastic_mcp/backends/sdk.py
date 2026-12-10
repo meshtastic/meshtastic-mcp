@@ -59,21 +59,9 @@ def _cli_errors(fn: Callable[P, R]) -> Callable[P, R]:
 
 
 def _destination(to: str | int | None) -> tuple[str, str]:
-    """A destination as the result reports it and as the CLI's `--to` takes it.
-
-    The CLI reads a decimal `--to` as a signed Int, so a node number goes as `0xHEX`.
-    """
-    if to in (None, "", "^all"):
-        return "BROADCAST", "BROADCAST"
-    if isinstance(to, int):
-        return f"!{to:08x}", f"0x{to:08x}"
-    if not to.startswith("!"):
-        return to, to
-    try:
-        num = int(to[1:], 16)
-    except ValueError as exc:
-        raise BackendError(f"{to} is not a node id; use !hex, such as !c2c91376") from exc
-    return f"!{num:08x}", f"0x{num:08x}"
+    """A destination as the result reports it and as the CLI's `--to` takes it."""
+    cli_to = sdk_cli.destination(to)
+    return (f"!{cli_to[2:]}" if cli_to.startswith("0x") else cli_to), cli_to
 
 
 def _require_java() -> None:
