@@ -5,10 +5,78 @@ All notable changes are documented here. Format loosely follows
 
 ## [Unreleased]
 
+1.0 replaces 0.4's 132 tools with intent tools for a radio, a shared bench and the app under
+test. The pre-1.0 tools are hidden in a `legacy` toolset until 1.1, and a call to one names the
+tool that replaces it.
+
+### Added
+- **Device intents** - `devices` lists a host's radios under stable names
+  (`<model>-<last four hex>`). `inspect` reads a radio. `configure` writes config, owner and
+  channels, reads every change back and keeps a snapshot to restore. `send` sends text,
+  positions, waypoints and requests and reports what delivery means. `admin` restarts, powers
+  off, resets, edits the node DB, sets the time and adds contacts. Each takes `node` as a port,
+  a name, `tcp://host` or `ble:<address>`, and `configure` and `admin` take `dest` for remote
+  admin over PKI.
+- **A shared bench** - `claim` and `release` lease a radio so other sessions' calls on it are
+  refused; a lease follows the board into its bootloader and covers hub power cuts behind it. A
+  stdio client on a host with a running `serve` bridges to it, so one server owns the radios.
+- **The recorder** - `query` runs read-only SQL over recorded packets, logs and telemetry, and
+  `wait_for` waits for a matching row. Text messages carry their decoded text.
+- **`job`** - follows any background job (builds, flashes, sweeps), so no call outruns its timeout.
+- **Firmware** - `install` flashes a board with the flasher it needs (PlatformIO, UF2, nrfutil
+  DFU or esptool) and reads back the version. `vendor` passes through esptool, nrfutil and
+  picotool, with read-only subcommands ungated.
+- **The simulated radio** - `sim` and `sim_status` start, stop and read the replay sim, which
+  serves the phone API over TCP and firmware's WebSocket API (`ws://host:port/api/v1/ws`), and
+  `inject` feeds it text, positions, node info, waypoints, traceroutes and raw packets.
+- **The app under test** - `app` and `app_view` drive and read the Meshtastic app on Android
+  (selectors, deep links and the Android CLI), iOS and desktop.
+- **BLE radios** over `ble:<address>`, and **the SDK backend**: `MESHTASTIC_MCP_BACKEND=sdk` runs
+  device tools through one long-lived Kotlin SDK `cli mcp` session. The CLI is the SDK's
+  executable jar (`./kotlin package -m cli -f executable-jar`), run under Java 21 or later.
+- **`nrf52_mount_uf2` and `nrf52_eject_uf2`** - mount and eject a board's UF2 drive on a host that
+  does not automount it.
+- **`doctor` checks the server itself** - a `serve` running other code than this install, a stale
+  install next to a checkout, and a binary off the server's `PATH`, each with its fix.
+- **A log line per tool call** - on stderr, with the tool, its target radio, the duration and any
+  failure reason. Argument values other than the target are never logged.
+- **Generated reference** - `docs/tools.md`, `docs/configuration.md` (every environment variable
+  the package reads) and `llms.txt` are written from the code.
+
+### Changed
+- **Irreversible tools ask a person** - factory resets, erases, bootloader and 0x0 flashes, nRF52 DFU `.zip` installs,
+  `vanity_apply` and destructive `vendor` calls do not run on an agent's own `confirm=True`; a
+  client that cannot ask is refused. `MESHTASTIC_MCP_CONFIRM=agent` lets an unattended bench
+  confirm for itself.
+- **The default tool list is about 40 tools** - unset `MESHTASTIC_MCP_TOOLSETS` exposes `core`,
+  `app`, `hardware` and `replay`; `all` adds the specialist groups, and `all,legacy` the pre-1.0
+  tools. Calling a tool from a group left out says which setting adds it.
+- **Discord is its own server** - the `discord_*` tools are served by `meshtastic-mcp-discord`.
+  `MESHTASTIC_MCP_TOOLSETS` naming `discord` or `local-model` logs where they went.
+- **Every radio call goes through one backend** - the legacy tools, resources, CLI, web control
+  plane and hardware suite included, so legacy `get_config` withholds the fields the protos mark
+  sensitive, as `inspect` does. `server` no longer re-exports tools and helpers; import them from
+  the module that defines them.
+- **Dependencies** - `duckdb` is a core dependency, and `meshtastic>=2.7.10` is required.
+
+### Removed
+- **The local-model tools** - `summarize_window`, `vision_oracle`, `triage_window` and the
+  `local_model_*` tools.
+
 ### Fixed
 - **`capture_display` on 480x320 TFTs** - a BaseUI mono frame may be up to 65535 bytes, the
-  firmware's 16-bit frame size; the client capped it at 16384, so a 480x320 panel's 19200-byte
-  frame (Makerfabs Nomad) was dropped and every capture timed out.
+  firmware's 16-bit frame size; the client capped it at 16384, so a 480x320 panel's frame was
+  dropped and every capture timed out.
+- **Snapshots keep owner and channels** - `config_snapshot` holds the owner and all eight channel
+  slots, keys included, and a restore puts them back. Older snapshots still restore.
+- `install` with an `update-*.uf2` flashes a bootloader self-update instead of refusing it as
+  built for the other SoftDevice.
+- A refusal from meshtastic-python (an unknown destination, a blank owner name, a section it
+  cannot write) is a tool error, not the end of the server.
+- `config_diff` shows that a key or password changed, not its value, unless `reveal_secrets`.
+- Config bytes fields take `base64:` or `0x` hex, as the meshtastic CLI does; a plain string
+  was written as its ASCII bytes.
+- `serial_open` reports a monitor that exits at open instead of returning a dead session.
 
 ## [0.4.0] - 2026-11-17
 

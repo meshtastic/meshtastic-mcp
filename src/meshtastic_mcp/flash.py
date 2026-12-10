@@ -95,7 +95,7 @@ def _acquire_port(port: str, operation: str) -> threading.Lock:
     lock = registry.port_lock(port)
     if not lock.acquire(blocking=False):
         raise FlashError(
-            f"{operation}: port {port} is busy — another device operation is "
+            f"{operation}: port {port} is busy: another device operation is "
             "in flight. Retry shortly."
         )
     # Session check under the lock, the order serial_open uses: it registers
@@ -904,3 +904,7 @@ def flash_poll(job_id: str, tail_lines: int = 50) -> dict[str, Any]:
         if out.get("worker_error"):
             out["error"] = out.pop("worker_error")
     return out
+
+
+jobs.register_poller("builds", lambda job_id, tail: build_poll(job_id, tail_lines=tail))
+jobs.register_poller("flashes", lambda job_id, tail: flash_poll(job_id, tail_lines=tail))

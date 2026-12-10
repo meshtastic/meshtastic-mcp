@@ -6,20 +6,23 @@
 from __future__ import annotations
 
 import math
+import re
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
 
 from .. import confirm as confirm_mod
+from ..tool_meta import meta
 from ._app import android_tool
 from ._shared import _off_loop
 
 
 @android_tool()
+@meta("read", open_world=True)
 def android_docs_search(query: str) -> str:
     """Search the official Android Knowledge Base for grounded API/Compose/UI guidance.
 
@@ -37,6 +40,7 @@ def android_docs_search(query: str) -> str:
 
 
 @android_tool()
+@meta("read", open_world=True)
 def android_docs_fetch(url: str) -> str:
     """Fetch the full text of an Android Knowledge Base article by its `kb://...` URL.
 
@@ -49,6 +53,7 @@ def android_docs_fetch(url: str) -> str:
 
 
 @android_tool()
+@meta("read", open_world=True)
 def android_version_lookup(query: str) -> str:
     """Look up the latest version of a maven artifact, Android SDK or tool (`android studio`).
 
@@ -64,6 +69,7 @@ def android_version_lookup(query: str) -> str:
 
 
 @android_tool()
+@meta("read")
 def android_render_compose_preview(file: str, preview: str | None = None) -> str:
     """Render a Jetpack Compose @Preview to a PNG without an emulator (fast UI regression).
 
@@ -87,6 +93,7 @@ _ANDROID_SCREENSHOT_DIR = Path(tempfile.mkdtemp(prefix="meshtastic-mcp-android-"
 
 
 @android_tool()
+@meta("read", open_world=True)
 def android_ui_dump(serial: str | None = None, diff: bool = False) -> list[dict[str, Any]]:
     """Dump the current view hierarchy of the running app as a list of elements.
 
@@ -99,7 +106,7 @@ def android_ui_dump(serial: str | None = None, diff: bool = False) -> list[dict[
     Args:
         serial: adb serial of a physical device; omit to target the emulator, even when only
             a phone is attached.
-        diff: Emulator only; `diff=True` returns only what changed since the last dump.
+        diff: Ignored: the Android CLI made `layout --diff` a no-op, so every dump is whole.
     """
     from ..emulator import avd
 
@@ -107,6 +114,7 @@ def android_ui_dump(serial: str | None = None, diff: bool = False) -> list[dict[
 
 
 @android_tool()
+@meta("destructive", open_world=True)
 def android_screenshot(serial: str | None = None, annotate: bool = False) -> dict[str, Any]:
     """Capture a screenshot of the running app to a PNG file and return its `path`.
 
@@ -128,6 +136,7 @@ def android_screenshot(serial: str | None = None, annotate: bool = False) -> dic
 
 
 @android_tool()
+@meta("read", open_world=True)
 def android_resolve(label: int, serial: str | None = None) -> dict[str, Any]:
     """Resolve a `#<label>` from the last `android_screenshot(annotate=True)` call to (x, y).
 
@@ -145,37 +154,56 @@ def android_resolve(label: int, serial: str | None = None) -> dict[str, Any]:
 
 
 @android_tool()
+@meta("destructive", open_world=True)
 def android_tap(
     serial: str | None = None,
     x: int | None = None,
     y: int | None = None,
     label: int | None = None,
+    selector: str | None = None,
+    match: Literal["single", "first"] | None = None,
 ) -> dict[str, Any]:
-    """Tap the screen, either at raw (x, y) or at a `label` from an annotated screenshot.
+    """Tap an element by `selector`, a `label` from an annotated screenshot, or raw (x, y).
 
-    Pass `label` or both `x` and `y`. A label resolves against the last
-    `android_screenshot(annotate=True)` for this serial, so re-screenshot after the UI
-    changes; it reads the stored bounds, so prefer it to estimating pixels from the image.
-    Returns `{ok, x, y}`, the point tapped.
+    Prefer `selector`: the Android CLI finds the element when it taps, so a layout that moved
+    since the last read cannot redirect the tap, and a selector that matches nothing or more
+    than one element taps nothing and says so. A label resolves against the last
+    `android_screenshot(annotate=True)` for this serial. Returns `{ok, x, y}`, the point
+    tapped, plus `element` for a selector.
 
     Args:
-        serial: adb serial of a physical device; omit to target the emulator when it is the
-            only device attached.
+        serial: adb serial of a physical device; omit to target the emulator.
         x: Screen x in pixels; pass with `y`.
         y: Screen y in pixels; pass with `x`.
         label: A `#<label>` number from the last annotated screenshot; wins over `x`/`y`.
+        selector: `key=value` pairs joined by commas, such as `text=Save` or
+            `desc=Settings,clickable=true`; keys are text, desc, id, class, clickable,
+            scrollable, focusable, checked, selected. Text matches a whole label or one word
+            of it, ignoring case. Wins over `label` and `x`/`y`.
+        match: With `selector`, "first" taps the first of several matches instead of failing.
     """
     from ..emulator import avd
 
-    if label is not None:
-        x, y = avd.resolve_label(label, serial=serial)
-    if x is None or y is None:
-        raise ValueError("android_tap requires either `label` or both `x` and `y`")
-    avd.tap(x, y, serial=serial)
+    if selector:
+        try:
+            element = avd.tap_selector(selector, serial=serial, match_first=match == "first")
+        except avd.EmulatorError as exc:
+            raise ToolError(str(exc)) from exc
+        cx, cy = _center(element)
+        return {"ok": True, "x": cx, "y": cy, "element": element}
+    try:
+        if label is not None:
+            x, y = avd.resolve_label(label, serial=serial)
+        if x is None or y is None:
+            raise ToolError("android_tap needs a `selector`, a `label`, or both `x` and `y`")
+        avd.tap(x, y, serial=avd.target_device(serial))
+    except avd.EmulatorError as exc:
+        raise ToolError(str(exc)) from exc
     return {"ok": True, "x": x, "y": y}
 
 
 @android_tool()
+@meta("destructive", open_world=True)
 def android_swipe(
     x1: int,
     y1: int,
@@ -200,25 +228,319 @@ def android_swipe(
     return {"ok": True}
 
 
-@android_tool()
-def android_type_text(text: str, serial: str | None = None) -> dict[str, Any]:
-    """Type `text` into the currently focused input field.
+def _center(element: dict[str, Any]) -> tuple[int | None, int | None]:
+    found = re.findall(r"-?\d+", str(element.get("center", "")))
+    return (int(found[0]), int(found[1])) if len(found) == 2 else (None, None)
 
-    With the `[android-fast]` extra input is Unicode-safe (clipboard-paste). Without it,
-    `adb shell input text` is used: spaces are handled (encoded as `%s`) but other shell
-    metacharacters (quotes, `&`) are mangled, so keep tokens simple on the fallback path.
+
+@android_tool()
+@meta("destructive", open_world=True)
+def android_scroll(
+    selector: str = "scrollable=true",
+    until: str | None = None,
+    direction: Literal["up", "down", "left", "right"] = "down",
+    match: Literal["single", "first"] | None = None,
+    serial: str | None = None,
+) -> dict[str, Any]:
+    """Scroll a container once, or until the element `until` names is on screen.
+
+    Fails when `until` never appears with the container scrolled to its end, or when the
+    container selector matches nothing or several containers. Returns `{ok, found, at_end}`:
+    `found` is the element `until` matched, and `at_end`, without `until`, says the container
+    was already at its end, so the scroll moved nothing.
 
     Args:
-        text: The raw string to type; don't pre-encode it.
-        serial: adb serial of the device; omit when only one device or emulator is attached.
+        selector: The container to scroll, in `android_tap`'s selector syntax.
+        until: The element to scroll to, in the same syntax.
+        direction: "up", "down", "left" or "right".
+        match: "first" scrolls the first of several matching containers instead of failing.
+        serial: adb serial of a physical device; omit to target the emulator.
     """
     from ..emulator import avd
 
-    avd.type_text(text, serial=serial)
+    try:
+        out = avd.scroll(
+            selector,
+            until=until,
+            direction=direction,
+            serial=serial,
+            match_first=match == "first",
+        )
+    except avd.EmulatorError as exc:
+        raise ToolError(str(exc)) from exc
+    return {"ok": True, "found": out.get("found"), "at_end": out.get("at_end")}
+
+
+@android_tool()
+@meta("destructive", open_world=True)
+async def android_boot(name_contains: str = "phone", cold: bool = False) -> dict[str, Any]:
+    """Boot an Android emulator with the Android CLI, or return the one already running.
+
+    Returns a running emulator whose AVD name contains `name_contains`; otherwise boots the
+    first such AVD, creating `medium_phone` when `name_contains` is "phone" and none matches.
+    On a Linux host with no display it boots headless. A cold boot can take a minute, so it
+    runs as a job. Shut it down (`android emulator stop`) when the test pass ends.
+    Returns `{serial, avd, already_running, job_id}`.
+
+    Args:
+        name_contains: Part of the AVD name to boot, such as "phone" or "tv".
+        cold: Boot without loading the AVD's snapshot.
+    """
+    from .. import jobs
+    from ..emulator import avd
+
+    want = name_contains.lower()
+    running: dict[str, str] = await _off_loop(avd.running_emulators)
+    for serial, name in running.items():
+        if want in name.lower():
+            # adb lists an emulator as `device` before it has finished booting.
+            def _booted(serial: str = serial, name: str = name) -> dict[str, Any]:
+                return {"serial": avd.wait_for_boot(serial), "avd": name}
+
+            try:
+                ready = await jobs.run_sync("emulator-boot", name, _booted)
+            except RuntimeError as exc:
+                raise ToolError(str(exc)) from exc
+            return {
+                "serial": ready["serial"],
+                "avd": name,
+                "already_running": True,
+                "job_id": ready.get("job_id"),
+            }
+
+    def _boot() -> dict[str, Any]:
+        matching = [n for n in avd.list_avds() if want in n.lower()]
+        if not matching and want == "phone":
+            matching = [avd.ensure_avd("medium_phone", name="medium_phone")]
+        if not matching:
+            raise avd.EmulatorError(
+                f"no AVD name contains {name_contains!r}; the AVDs are "
+                f"{', '.join(avd.list_avds()) or 'none'}"
+            )
+        avd.start(matching[0], cold=cold)
+        for serial, name in avd.running_emulators().items():
+            if name == matching[0]:
+                return {"serial": avd.wait_for_boot(serial), "avd": name}
+        raise avd.EmulatorError(f"{matching[0]} started but no attached emulator runs it")
+
+    try:
+        result = await jobs.run_sync("emulator-boot", name_contains, _boot)
+    except RuntimeError as exc:
+        raise ToolError(str(exc)) from exc
+    return {
+        "serial": result["serial"],
+        "avd": result["avd"],
+        "already_running": False,
+        "job_id": result.get("job_id"),
+    }
+
+
+@android_tool()
+@meta("destructive", open_world=True)
+def android_launch(
+    serial: str | None = None,
+    address: str | None = None,
+    fresh: bool = False,
+    grant: bool = True,
+) -> dict[str, Any]:
+    """Launch a debug build hands-free: no onboarding, permissions granted, optionally connected.
+
+    Uses the debug-only `AutomationLauncher` with `skip_onboarding` and
+    `skip_connect_confirm`, so an `address` connects with no trust dialog. An `address` restarts
+    the app first: builds before Meshtastic-Android's warm-launch fix ask on a running app. A
+    build without the alias opens at `MainActivity`, which ignores both: then `warning` says so.
+    Returns `{ok, package, activity, warning}`.
+
+    Args:
+        serial: adb serial of a physical device; omit to target the emulator.
+        address: Connect to this device: `t<host>:<port>` (TCP; from an emulator the host is
+            `10.0.2.2`), `w<host>:<port>` (WebSocket), `x<mac>` (BLE), `s<path>` (serial),
+            `m` (Demo Mode's simulated radio), `mshowcase` (a larger simulated mesh), `r`
+            (replay; a build without its capture asset falls back to Demo Mode), or `n` to
+            disconnect.
+        fresh: Force-stop the app first, so it starts with no screen state; implied by
+            `address`.
+        grant: `pm grant` the runtime permissions onboarding would ask for.
+    """
+    from ..emulator import avd
+
+    try:
+        serial = avd.target_device(serial)
+        pkg = avd.resolve_package(serial=serial)
+        if not pkg:
+            raise ToolError(
+                "no Meshtastic app is installed; `app(action='install', apk=...)` first"
+            )
+        if grant:
+            avd.grant_runtime_permissions(pkg, serial=serial)
+        if fresh or address:
+            avd.adb("shell", "am", "force-stop", pkg, serial=serial, check=False)
+        activity = avd.launch_app(
+            pkg, serial=serial, skip_onboarding=True, skip_connect_confirm=True, address=address
+        )
+    except avd.EmulatorError as exc:
+        raise ToolError(str(exc)) from exc
+    warning = None
+    if activity != avd.AUTOMATION_LAUNCHER:
+        warning = (
+            f"{pkg} has no AutomationLauncher (a release build, or one predating it), so "
+            "onboarding and the connect dialog were not skipped"
+        )
+    return {"ok": True, "package": pkg, "activity": activity, "warning": warning}
+
+
+@android_tool()
+@meta("destructive", open_world=True)
+async def android_install(apk: str, serial: str | None = None) -> dict[str, Any]:
+    """Install or update an APK with every runtime permission it declares granted.
+
+    A large APK over USB can outrun a call, so it installs as a job. Returns `{ok, job_id}`.
+
+    Args:
+        apk: Path to the APK on this host, such as
+            `androidApp/build/outputs/apk/fdroid/debug/androidApp-fdroid-universal-debug.apk`.
+        serial: adb serial of a physical device; omit to target the emulator.
+    """
+    from .. import jobs
+    from ..emulator import avd
+
+    if not Path(apk).is_file():
+        raise ToolError(f"no APK at {apk}")
+
+    def _install() -> dict[str, Any]:
+        avd.adb("install", "-r", "-g", apk, serial=avd.target_device(serial), timeout=300)
+        return {}
+
+    try:
+        result = await jobs.run_sync("apk-install", Path(apk).name, _install)
+    except RuntimeError as exc:
+        raise ToolError(str(exc)) from exc
+    return {"ok": True, "job_id": result.get("job_id")}
+
+
+_LINK_PREFIXES = ("meshtastic://meshtastic/", "https://meshtastic.org/")
+
+
+@android_tool()
+@meta("destructive", open_world=True)
+def android_open_url(url: str, serial: str | None = None, fresh: bool = False) -> dict[str, Any]:
+    """Open a screen of the app by deep link, instead of tapping a path to it.
+
+    `url` is a path such as `settings/about`, `nodes/1234` or `messages`, or a full
+    `meshtastic://meshtastic/...` or `https://meshtastic.org/...` link; the paths are in
+    Meshtastic-Android's docs/en/developer/navigation-and-deep-links.md. Returns `{ok, path}`.
+
+    Args:
+        url: The deep-link path or link.
+        serial: adb serial of a physical device; omit to target the emulator.
+        fresh: Rebuild the activity first, so the screen opens with no scroll, dialog or
+            back stack left from an earlier visit; the radio connection survives it.
+    """
+    from ..emulator import avd
+
+    path = url
+    for prefix in _LINK_PREFIXES:
+        if path.startswith(prefix):
+            path = path[len(prefix) :]
+    path = path.lstrip("/")
+    if not path or "://" in path:
+        raise ToolError(f"`{url}` is not a Meshtastic deep link; pass a path like `settings/about`")
+    try:
+        avd.deeplink(path, serial=avd.target_device(serial), clear_task=fresh)
+    except avd.EmulatorError as exc:
+        raise ToolError(str(exc)) from exc
+    return {"ok": True, "path": path}
+
+
+@android_tool()
+@meta("destructive", open_world=True)
+def android_key(key: str, serial: str | None = None) -> dict[str, Any]:
+    """Press a key: `back`, `home`, `recents`, `enter`, `volume-up`, or an Android keycode.
+
+    BACK on a root tab leaves the app, and BACK to hide the keyboard closes a dialog.
+    Returns `{ok}`.
+
+    Args:
+        key: The key's name or keycode.
+        serial: adb serial of a physical device; omit to target the emulator.
+    """
+    from ..emulator import avd
+
+    try:
+        avd.press_key(key, serial=serial)
+    except avd.EmulatorError as exc:
+        raise ToolError(str(exc)) from exc
     return {"ok": True}
 
 
 @android_tool()
+@meta("destructive", open_world=True)
+def android_type_text(
+    text: str,
+    serial: str | None = None,
+    selector: str | None = None,
+    match: Literal["single", "first"] | None = None,
+    submit: bool = False,
+) -> dict[str, Any]:
+    """Type `text` into the field `selector` names, or into the focused field without one.
+
+    With `selector` the Android CLI replaces the field's contents with the string as given,
+    spaces, quotes, Unicode and a leading `-` included. Without it, the `[android-fast]` extra
+    pastes Unicode-safe, and the plain `adb shell input text` fallback encodes spaces but
+    mangles quotes and `&`.
+    Returns `{ok}`, plus `element` for a selector.
+
+    Args:
+        text: The raw string to type; don't pre-encode it.
+        serial: adb serial of a physical device; omit to target the emulator.
+        selector: The field, in `android_tap`'s selector syntax, such as
+            `class=android.widget.EditText`.
+        match: With `selector`, "first" types into the first of several matches.
+        submit: With `selector`, press Enter after typing.
+    """
+    from ..emulator import avd
+
+    if selector:
+        try:
+            element = avd.type_into(
+                text, selector, serial=serial, match_first=match == "first", submit=submit
+            )
+        except avd.EmulatorError as exc:
+            raise ToolError(str(exc)) from exc
+        return {"ok": True, "element": element}
+    if submit:
+        raise ToolError("`submit` needs a `selector`")
+    try:
+        avd.type_text(text, serial=avd.target_device(serial))
+    except avd.EmulatorError as exc:
+        raise ToolError(str(exc)) from exc
+    return {"ok": True}
+
+
+@android_tool()
+@meta("read", open_world=True)
+def android_screen(serial: str | None = None) -> dict[str, Any]:
+    """Name the app screen showing, from the `screen:<route>` tag on its root.
+
+    Read it after navigating and before acting, so an action never lands on the wrong screen.
+    `screens` lists the routes top first, such as `["NodesRoute.Nodes"]`; a list-detail layout
+    gives two. It is empty for an app build without the tags (Meshtastic-Android#8383) or a
+    screen still composing (read again), and fails when the read holds no app window, as while
+    the app is frozen. Returns `{screens}`.
+
+    Args:
+        serial: adb serial of a physical device; omit to target the emulator.
+    """
+    from ..emulator import avd
+
+    try:
+        return {"screens": avd.current_screens(serial)}
+    except avd.EmulatorError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+@android_tool()
+@meta("read", open_world=True)
 def android_find_text(token: str, serial: str | None = None) -> bool:
     """True if `token` appears anywhere in the current view hierarchy right now.
 
@@ -235,6 +557,7 @@ def android_find_text(token: str, serial: str | None = None) -> bool:
 
 
 @android_tool()
+@meta("read", open_world=True)
 def android_poll_for_text(
     token: str,
     serial: str | None = None,
@@ -263,6 +586,7 @@ def android_poll_for_text(
 
 
 @android_tool()
+@meta("destructive", open_world=True)
 def android_clear_logcat(serial: str | None = None) -> dict[str, Any]:
     """Flush the device's logcat ring buffer.
 
@@ -278,6 +602,7 @@ def android_clear_logcat(serial: str | None = None) -> dict[str, Any]:
 
 
 @android_tool()
+@meta("read", open_world=True)
 def android_read_logcat(
     serial: str | None = None,
     tags: list[str] | None = None,
@@ -312,6 +637,7 @@ _ATAK_LOCK = threading.Lock()
 
 
 @android_tool()
+@meta("destructive", open_world=True)
 def atak_fleet_up(
     count: int,
     apk_path: str,
@@ -377,6 +703,7 @@ def atak_fleet_up(
 
 
 @android_tool()
+@meta("read", open_world=True)
 def atak_fleet_status() -> dict[str, Any]:
     """Progress of the ATAK fleet bring-up and any active GPS drives.
 
@@ -399,6 +726,7 @@ def atak_fleet_status() -> dict[str, Any]:
 
 
 @android_tool()
+@meta("destructive", open_world=True)
 async def atak_fleet_down(
     ctx: Context, delete_clones: bool = False, confirm: bool = False
 ) -> dict[str, Any]:
@@ -406,7 +734,7 @@ async def atak_fleet_down(
 
     `delete_clones=True` is irreversible (the next `atak_fleet_up` re-provisions from
     scratch), so it requires `confirm=True`, or the user's answer when the client can ask
-    (always, with `MESHTASTIC_MCP_CONFIRM=human`). Returns `{stopped, nodes,
+    (always, unless `MESHTASTIC_MCP_CONFIRM=agent`). Returns `{stopped, nodes,
     clones_deleted}`, or `{running: false}` when no fleet is up.
 
     Args:
@@ -457,6 +785,7 @@ def _atak_teardown(atak: Any, delete_clones: bool) -> dict[str, Any]:
 
 
 @android_tool()
+@meta("destructive", open_world=True)
 def atak_drive_route(
     serial: str,
     waypoints: list[list[float]],
@@ -511,6 +840,7 @@ def atak_drive_route(
 
 
 @android_tool()
+@meta("destructive", open_world=True)
 def atak_share_item(serial: str, name: str) -> dict[str, Any]:
     """Broadcast an existing ATAK map item (marker, shape, route, R&B, bullseye) to all
     contacts.
@@ -532,6 +862,7 @@ def atak_share_item(serial: str, name: str) -> dict[str, Any]:
 
 
 @android_tool()
+@meta("destructive", open_world=True)
 def atak_drive_stop(serial: str | None = None) -> dict[str, Any]:
     """Stop an active GPS drive. The self-PLI holds at the last fix delivered.
 
