@@ -53,8 +53,51 @@ def test_sdk_cli_check_present_and_actionable(monkeypatch) -> None:
     rep = doctor.run()
     sdk = next(c for c in rep.checks if c.name == "sdk-cli")
     assert sdk.status == doctor.STATUS_MISSING
-    assert "installDist" in sdk.fix
+    assert "./kotlin package -m cli -f executable-jar" in sdk.fix
     assert sdk.env_override == sdk_cli.CLI_ENV
+
+
+def test_sdk_cli_check_names_a_missing_java(tmp_path, monkeypatch) -> None:
+    import meshtastic_mcp.sdk_cli as sdk_cli
+
+    jar = tmp_path / "cli-jvm-executable.jar"
+    jar.write_bytes(b"")
+    monkeypatch.setenv(sdk_cli.CLI_ENV, str(jar))
+    monkeypatch.delenv("JAVA_HOME", raising=False)
+    monkeypatch.setattr(sdk_cli.shutil, "which", lambda _: None)
+    sdk = next(c for c in doctor.run().checks if c.name == "sdk-cli")
+    assert sdk.status == doctor.STATUS_MISSING
+    assert "21" in sdk.fix
+    assert sdk.env_override == "JAVA_HOME"
+
+
+def _jar_under_java(tmp_path, monkeypatch, version: str) -> tuple[str, str]:
+    import meshtastic_mcp.sdk_cli as sdk_cli
+
+    java = tmp_path / "jdk" / "bin" / "java"
+    java.parent.mkdir(parents=True)
+    java.write_text(f"#!/bin/sh\necho 'openjdk version \"{version}\" 2024-01-16' >&2\n")
+    java.chmod(0o755)
+    jar = tmp_path / "cli-jvm-executable.jar"
+    jar.write_bytes(b"")
+    monkeypatch.setenv("JAVA_HOME", str(tmp_path / "jdk"))
+    monkeypatch.setenv(sdk_cli.CLI_ENV, str(jar))
+    return str(java), str(jar)
+
+
+def test_sdk_cli_check_prints_the_command_that_runs_a_jar(tmp_path, monkeypatch) -> None:
+    java, jar = _jar_under_java(tmp_path, monkeypatch, "21.0.3")
+    sdk = next(c for c in doctor.run().checks if c.name == "sdk-cli")
+    assert sdk.status == doctor.STATUS_OK
+    assert sdk.detail == f"{java} -jar {jar}"
+
+
+def test_sdk_cli_check_flags_a_java_older_than_the_jar_needs(tmp_path, monkeypatch) -> None:
+    java, _ = _jar_under_java(tmp_path, monkeypatch, "17.0.10")
+    sdk = next(c for c in doctor.run().checks if c.name == "sdk-cli")
+    assert sdk.status == doctor.STATUS_DEGRADED
+    assert f"JDK 17 found at {java}" in sdk.detail
+    assert sdk.env_override == "JAVA_HOME"
 
 
 def test_report_renders_text() -> None:

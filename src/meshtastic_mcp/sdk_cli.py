@@ -3,10 +3,12 @@
 
 """Bridge to the Meshtastic Kotlin SDK sample CLI (headless JVM device IO).
 
-Optional capability. Shells out to the ``cli`` launcher built from
-``meshtastic-sdk``'s ``samples/cli`` (Gradle ``application`` plugin →
-``installDist``), drives it in ``--json`` (NDJSON) mode, and parses the
-envelope stream. This lets the MCP use the Kotlin SDK's engine (BLE / TCP /
+Optional capability. Shells out to the CLI built from ``meshtastic-sdk``'s
+``samples/cli``: the executable jar of its Kotlin Toolchain build
+(``./kotlin package -m cli -f executable-jar``), run under ``java -jar``, or
+the ``installDist`` launcher of a checkout that still builds with Gradle. It
+drives the CLI in ``--json`` (NDJSON) mode, and parses the envelope stream.
+This lets the MCP use the Kotlin SDK's engine (BLE / TCP /
 USB-serial, two-stage handshake, NodeDB, ACK correlation) as an alternative
 device backend to the Python ``meshtastic`` library — exactly the pattern the
 MCP already uses to shell out to ``pio`` / ``adb`` / ``idb`` / ``esptool``.
@@ -32,11 +34,17 @@ from pathlib import Path
 from typing import Any
 
 # Env knobs ------------------------------------------------------------------
-CLI_ENV = "MESHTASTIC_MCP_SDK_CLI"  # explicit path to the `cli` launcher script
-ROOT_ENV = "MESHTASTIC_SDK_ROOT"  # a meshtastic-sdk checkout (we derive installDist)
+CLI_ENV = "MESHTASTIC_MCP_SDK_CLI"  # explicit path to the CLI: its jar, or a launcher script
+ROOT_ENV = "MESHTASTIC_SDK_ROOT"  # a meshtastic-sdk checkout (the CLI's path is derived)
 
-# Path under a meshtastic-sdk checkout where `:samples:cli:installDist` lands.
+# Where a Kotlin Toolchain checkout (one with `project.yaml`) writes the CLI's executable jar.
+_JAR_REL = Path("build/tasks/_cli_executableJarJvm/cli-jvm-executable.jar")
+# Where `:samples:cli:installDist` lands in a checkout that builds with Gradle.
 _INSTALL_REL = Path("samples/cli/build/install/cli/bin")
+# The Java release the SDK compiles its CLI for.
+JAVA_VERSION = 21
+# Builds the jar, from the root of a meshtastic-sdk checkout.
+BUILD_COMMAND = "./kotlin package -m cli -f executable-jar"
 
 
 class SdkCliError(RuntimeError):
@@ -44,11 +52,13 @@ class SdkCliError(RuntimeError):
 
 
 def cli_path() -> str | None:
-    """Resolve the SDK ``cli`` launcher, or ``None`` if not installed.
+    """Resolve the SDK CLI's jar or launcher, or ``None`` if not installed.
 
     Resolution order:
-      1. ``$MESHTASTIC_MCP_SDK_CLI`` — explicit path to the launcher script.
-      2. ``$MESHTASTIC_SDK_ROOT`` + ``samples/cli/build/install/cli/bin/cli``.
+      1. ``$MESHTASTIC_MCP_SDK_CLI`` — explicit path to the jar or a launcher script.
+      2. ``$MESHTASTIC_SDK_ROOT``: the executable jar of a Kotlin Toolchain checkout, or
+         ``samples/cli/build/install/cli/bin/cli`` in a Gradle one. A Toolchain checkout
+         never resolves that launcher: one left in its ``build`` is a stale Gradle build.
       3. ``cli`` on ``PATH`` (only if it looks like the launcher dir).
     """
     explicit = os.environ.get(CLI_ENV)
@@ -58,19 +68,47 @@ def cli_path() -> str | None:
 
     root = os.environ.get(ROOT_ENV)
     if root:
-        base = Path(root).expanduser() / _INSTALL_REL
-        for name in ("cli", "cli.bat"):
-            cand = base / name
-            if cand.is_file():
-                return str(cand)
+        base = Path(root).expanduser()
+        if (base / "project.yaml").is_file():
+            jar = base / _JAR_REL
+            if jar.is_file():
+                return str(jar)
+        else:
+            for name in ("cli", "cli.bat"):
+                cand = base / _INSTALL_REL / name
+                if cand.is_file():
+                    return str(cand)
 
     found = shutil.which("cli")
     return found if found else None
 
 
 def available() -> bool:
-    """True when the SDK CLI launcher is resolvable (no JVM is spawned here)."""
+    """True when the SDK CLI is resolvable (no JVM is spawned here)."""
     return cli_path() is not None
+
+
+def java_path() -> str | None:
+    """The Java a CLI jar runs under: ``$JAVA_HOME/bin/java``, then ``java`` on ``PATH``."""
+    home = os.environ.get("JAVA_HOME")
+    if home:
+        cand = Path(home).expanduser() / "bin" / ("java.exe" if os.name == "nt" else "java")
+        if cand.is_file():
+            return str(cand)
+    return shutil.which("java")
+
+
+def launch_argv(path: str) -> list[str]:
+    """The argv that starts the CLI at ``path``: a jar runs under Java, a launcher runs itself."""
+    if not path.lower().endswith(".jar"):
+        return [path]
+    java = java_path()
+    if java is None:
+        raise SdkCliError(
+            f"the SDK CLI at {path} is a jar and needs Java {JAVA_VERSION} or later: "
+            "install a JDK, or set JAVA_HOME to one"
+        )
+    return [java, "-jar", path]
 
 
 # Transport syntax -----------------------------------------------------------
@@ -152,11 +190,19 @@ def run(
     launcher = cli_path()
     if launcher is None:
         raise SdkCliError(
-            f"SDK CLI not found. Set {CLI_ENV} to the `cli` launcher or "
-            f"{ROOT_ENV} to a meshtastic-sdk checkout with `installDist` built."
+            f"SDK CLI not found. Set {CLI_ENV} to its jar or {ROOT_ENV} to a "
+            f"meshtastic-sdk checkout with `{BUILD_COMMAND}` run."
         )
     spec = normalize_transport(transport)
-    argv = [launcher, "--json", *subcmd, "--transport", spec, "--timeout", str(int(timeout_ms))]
+    argv = [
+        *launch_argv(launcher),
+        "--json",
+        *subcmd,
+        "--transport",
+        spec,
+        "--timeout",
+        str(int(timeout_ms)),
+    ]
     try:
         proc = subprocess.run(
             argv,

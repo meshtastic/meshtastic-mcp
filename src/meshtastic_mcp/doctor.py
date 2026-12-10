@@ -304,34 +304,62 @@ def _tak_check() -> Check:
 
 def _sdk_cli_check() -> Check:
     """Kotlin-SDK device-IO bridge (`sdk_*` tools): needs the meshtastic-sdk sample
-    `cli` launcher resolvable via $MESHTASTIC_MCP_SDK_CLI or a $MESHTASTIC_SDK_ROOT
-    checkout with `:samples:cli:installDist` built. Experimental / opt-in.
+    CLI resolvable via $MESHTASTIC_MCP_SDK_CLI or a $MESHTASTIC_SDK_ROOT checkout
+    with its executable jar built, and Java to run that jar. Experimental / opt-in.
     """
     from . import sdk_cli
 
+    needed_for = (
+        "experimental Kotlin-SDK device-IO bridge (sdk_status / sdk_device_info / "
+        "sdk_list_nodes / sdk_send_text)"
+    )
     path = sdk_cli.cli_path()
     if path is None:
         return Check(
             "sdk-cli",
             "sdk",
             STATUS_MISSING,
-            "experimental Kotlin-SDK device-IO bridge (sdk_status / sdk_device_info / "
-            "sdk_list_nodes / sdk_send_text)",
-            detail="cli launcher not resolvable",
+            needed_for,
+            detail="cli not resolvable",
             fix=(
                 "git clone https://github.com/meshtastic/meshtastic-sdk && "
-                "cd meshtastic-sdk && ./gradlew :samples:cli:installDist, then set "
-                "MESHTASTIC_SDK_ROOT to that checkout (or MESHTASTIC_MCP_SDK_CLI to the launcher)"
+                f"cd meshtastic-sdk && {sdk_cli.BUILD_COMMAND}, then set "
+                "MESHTASTIC_SDK_ROOT to that checkout (or MESHTASTIC_MCP_SDK_CLI to the jar)"
             ),
             env_override=sdk_cli.CLI_ENV,
         )
+    jdk = sdk_cli.JAVA_VERSION
+    jdk_fix = _pkg(f"brew install --cask temurin@{jdk}", f"apt install openjdk-{jdk}-jdk")
+    try:
+        argv = sdk_cli.launch_argv(path)
+    except sdk_cli.SdkCliError:
+        return Check(
+            "sdk-cli",
+            "sdk",
+            STATUS_MISSING,
+            needed_for,
+            detail=f"{path} needs Java, and none is on PATH or in JAVA_HOME",
+            fix=jdk_fix,
+            env_override="JAVA_HOME",
+        )
+    if len(argv) > 1:
+        major, _ = _java_version(argv[0])
+        if major is not None and major < jdk:
+            return Check(
+                "sdk-cli",
+                "sdk",
+                STATUS_DEGRADED,
+                needed_for,
+                detail=f"JDK {major} found at {argv[0]}; the SDK CLI's jar needs ≥{jdk}",
+                fix=jdk_fix,
+                env_override="JAVA_HOME",
+            )
     return Check(
         "sdk-cli",
         "sdk",
         STATUS_OK,
-        "experimental Kotlin-SDK device-IO bridge (sdk_status / sdk_device_info / "
-        "sdk_list_nodes / sdk_send_text)",
-        detail=path,
+        needed_for,
+        detail=" ".join(argv),
         env_override=sdk_cli.CLI_ENV,
     )
 
@@ -696,36 +724,45 @@ def _java_check() -> Check:
             ),
             env_override="JAVA_HOME",
         )
-    # Best-effort version check — non-fatal if we can't parse it.
+    major, ver_line = _java_version(java)
+    if major is not None and major < 17:
+        return Check(
+            "java",
+            "android",
+            STATUS_DEGRADED,
+            "build APK from source",
+            detail=f"JDK {major} found at {java}; Gradle needs ≥17",
+            fix=_pkg(
+                "brew install --cask temurin@21",
+                "apt install openjdk-21-jdk",
+            ),
+            env_override="JAVA_HOME",
+        )
+    detail = f"{java}  ({ver_line})" if ver_line else java
+    return Check("java", "android", STATUS_OK, "build APK from source", detail=detail)
+
+
+def _java_version(java: str) -> tuple[int | None, str]:
+    """The major version and the first line `java -version` prints, best effort.
+
+    The major is `None` when the line has no version to parse, and the line is
+    empty when `java` could not be run.
+    """
     try:
         out = subprocess.run([java, "-version"], capture_output=True, text=True, timeout=5)
         ver_line = (out.stderr or out.stdout).splitlines()[0]
-        # e.g. 'openjdk version "21.0.3" ...' or 'java version "17.0.10" ...'
-        m = re.search(r'"(\d+)(?:\.(\d+))?', ver_line)
-        if m:
-            major = int(m.group(1))
-            # Java 9+: version string is just the major (11, 17, 21…)
-            # Java 8: "1.8.0_xxx", so major==1 and minor==8
-            if major == 1 and m.group(2):
-                major = int(m.group(2))
-            if major < 17:
-                return Check(
-                    "java",
-                    "android",
-                    STATUS_DEGRADED,
-                    "build APK from source",
-                    detail=f"JDK {major} found at {java}; Gradle needs ≥17",
-                    fix=_pkg(
-                        "brew install --cask temurin@21",
-                        "apt install openjdk-21-jdk",
-                    ),
-                    env_override="JAVA_HOME",
-                )
-        return Check(
-            "java", "android", STATUS_OK, "build APK from source", detail=f"{java}  ({ver_line})"
-        )
     except Exception:
-        return Check("java", "android", STATUS_OK, "build APK from source", detail=java)
+        return None, ""
+    # e.g. 'openjdk version "21.0.3" ...' or 'java version "17.0.10" ...'
+    m = re.search(r'"(\d+)(?:\.(\d+))?', ver_line)
+    if not m:
+        return None, ver_line
+    major = int(m.group(1))
+    # Java 9+: version string is just the major (11, 17, 21…)
+    # Java 8: "1.8.0_xxx", so major==1 and minor==8
+    if major == 1 and m.group(2):
+        major = int(m.group(2))
+    return major, ver_line
 
 
 def _android_sdk_check() -> Check:

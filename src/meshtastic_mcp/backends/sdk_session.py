@@ -17,6 +17,7 @@ import os
 import threading
 from typing import Any
 
+from .. import sdk_cli
 from . import BackendError
 
 
@@ -38,7 +39,8 @@ class SdkSession:
         from fastmcp.client.transports import StdioTransport
 
         # The CLI needs this process's environment (JAVA_HOME, PATH); stdio clients pass none.
-        transport = StdioTransport(command=self._cli, args=["mcp"], env=dict(os.environ))
+        argv = sdk_cli.launch_argv(self._cli)
+        transport = StdioTransport(command=argv[0], args=[*argv[1:], "mcp"], env=dict(os.environ))
         self._client = Client(transport, timeout=120)
         await self._client.__aenter__()
 

@@ -24,6 +24,13 @@ os.environ.setdefault("MESHTASTIC_MCP_TOOLSETS", "all,legacy")
 os.environ.setdefault("MESHTASTIC_MCP_CONFIRM", "agent")
 
 
+@pytest.fixture(autouse=True)
+def _no_host_sdk_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test resolves the SDK CLI from what it sets itself, never from this host's environment."""
+    monkeypatch.delenv("MESHTASTIC_MCP_SDK_CLI", raising=False)
+    monkeypatch.delenv("MESHTASTIC_SDK_ROOT", raising=False)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _session_userprefs() -> Iterator[None]:
     """Replace the root fixture that bakes the test profile into `userPrefs.jsonc`.

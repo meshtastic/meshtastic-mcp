@@ -11,7 +11,9 @@ from pathlib import Path
 from meshtastic_mcp import env_vars
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "meshtastic_mcp"
-NAME = re.compile(r"""["']((?:MESHTASTIC|DISCORD)_[A-Z0-9_]+|ANDROID_HOME|ANDROID_SDK_ROOT)["']""")
+NAME = re.compile(
+    r"""["']((?:MESHTASTIC|DISCORD)_[A-Z0-9_]+|ANDROID_HOME|ANDROID_SDK_ROOT|JAVA_HOME)["']"""
+)
 
 
 def _read_in_code() -> set[str]:
