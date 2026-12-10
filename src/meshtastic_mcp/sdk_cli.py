@@ -44,6 +44,9 @@ _JAR_REL = Path("build/tasks/_cli_executableJarJvm/cli-jvm-executable.jar")
 _INSTALL_REL = Path("samples/cli/build/install/cli/bin")
 # The CLI's own jar in an install's `lib/`, which also holds its dependencies (clikt among them).
 _INSTALL_JAR = re.compile(r"cli(-\d.*)?\.jar")
+# Stricter than `int()`, which takes a sign and underscores: `!-1` must not become broadcast.
+_HEX_ID = re.compile(r"(?:!|0[xX])([0-9a-fA-F]+)")
+_DECIMAL = re.compile(r"[0-9]+")
 # The Java release the SDK compiles its CLI for.
 JAVA_VERSION = 21
 # Builds the jar, from the root of a meshtastic-sdk checkout.
@@ -264,13 +267,13 @@ def destination(to: str | int | None) -> str:
     if to is None or to in ("", "^all"):
         return "BROADCAST"
     if isinstance(to, str):
-        if to.isdigit():
+        hex_id = _HEX_ID.fullmatch(to)
+        if _DECIMAL.fullmatch(to):
             to = int(to)
+        elif hex_id:
+            to = int(hex_id.group(1), 16)
         elif to.startswith("!") or to[:2].lower() == "0x":
-            try:
-                to = int(to.removeprefix("!"), 16)
-            except ValueError as exc:
-                raise SdkCliError(f"{to} is not a node id; use !hex, such as !c2c91376") from exc
+            raise SdkCliError(f"{to} is not a node id; use !hex, such as !c2c91376")
         else:
             return to
     if not -(2**31) <= to < 2**32:

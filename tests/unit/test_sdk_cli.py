@@ -240,8 +240,8 @@ def test_a_cli_that_cannot_be_executed_is_a_tool_error(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "to",
-    [3267957622, "3267957622", "!c2c91376", "0xC2C91376", -1027009674],
-    ids=["int", "decimal", "bang-hex", "0x-hex", "signed"],
+    [3267957622, "3267957622", "!c2c91376", "0xC2C91376", "0XC2C91376", -1027009674],
+    ids=["int", "decimal", "bang-hex", "0x-hex", "0X-hex", "signed"],
 )
 def test_a_node_number_goes_to_the_cli_as_hex(to):
     # 0xc2c91376 is 3267957622, past the signed Int the CLI's decimal --to reads.
@@ -250,8 +250,17 @@ def test_a_node_number_goes_to_the_cli_as_hex(to):
 
 @pytest.mark.parametrize(
     ("to", "sent"),
-    [(None, "BROADCAST"), ("", "BROADCAST"), ("^all", "BROADCAST"), ("Base", "Base")],
-    ids=["none", "empty", "all", "name"],
+    [(-(2**31), "0x80000000"), (2**32 - 1, "0xffffffff")],
+    ids=["lowest-signed", "highest"],
+)
+def test_the_ends_of_the_32_bit_range_are_node_numbers(to, sent):
+    assert sdk_cli.destination(to) == sent
+
+
+@pytest.mark.parametrize(
+    ("to", "sent"),
+    [(None, "BROADCAST"), ("", "BROADCAST"), ("^all", "BROADCAST"), ("Base", "Base"), ("²", "²")],
+    ids=["none", "empty", "all", "name", "non-ascii-digit"],
 )
 def test_a_destination_that_is_not_a_number_is_a_broadcast_or_left_to_the_cli(to, sent):
     assert sdk_cli.destination(to) == sent
@@ -259,8 +268,17 @@ def test_a_destination_that_is_not_a_number_is_a_broadcast_or_left_to_the_cli(to
 
 @pytest.mark.parametrize(
     "to",
-    ["!zz", "0xzz", 2**32, "4294967296", -(2**31) - 1],
-    ids=["bang-junk", "0x-junk", "33-bit", "33-bit-decimal", "below-signed"],
+    ["!zz", "0xzz", 2**32, "4294967296", -(2**31) - 1, "!-1", "!c2_c9", "!1ffffffff"],
+    ids=[
+        "bang-junk",
+        "0x-junk",
+        "33-bit",
+        "33-bit-decimal",
+        "below-signed",
+        "signed-hex",
+        "underscored-hex",
+        "33-bit-hex",
+    ],
 )
 def test_a_destination_that_is_no_node_number_is_refused(to):
     with pytest.raises(sdk_cli.SdkCliError, match="is not a node"):
