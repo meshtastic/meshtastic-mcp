@@ -59,7 +59,7 @@ def cli_path() -> str | None:
       2. ``$MESHTASTIC_SDK_ROOT``: the executable jar of a Kotlin Toolchain checkout, or
          ``samples/cli/build/install/cli/bin/cli`` in a Gradle one. A Toolchain checkout
          never resolves that launcher: one left in its ``build`` is a stale Gradle build.
-      3. ``cli`` on ``PATH`` (only if it looks like the launcher dir).
+      3. ``cli`` on ``PATH``, only when it is an ``installDist`` launcher.
     """
     explicit = os.environ.get(CLI_ENV)
     if explicit:
@@ -79,8 +79,17 @@ def cli_path() -> str | None:
                 if cand.is_file():
                     return str(cand)
 
+    return _launcher_on_path()
+
+
+def _launcher_on_path() -> str | None:
+    """A ``cli`` on ``PATH``, only when it is an ``installDist`` launcher: ``bin/cli`` beside
+    ``lib/cli*.jar``. Any other program of that name is not the SDK's."""
     found = shutil.which("cli")
-    return found if found else None
+    if not found:
+        return None
+    install = Path(found).resolve().parent.parent
+    return found if any((install / "lib").glob("cli*.jar")) else None
 
 
 def available() -> bool:

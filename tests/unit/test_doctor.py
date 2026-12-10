@@ -283,3 +283,13 @@ def test_a_binary_absent_everywhere_stays_missing(monkeypatch, tmp_path) -> None
     checks = [doctor.Check("uhubctl", "observability", doctor.STATUS_MISSING, "x", fix="apt")]
     doctor._apply_path_gaps(checks)
     assert checks[0].status == doctor.STATUS_MISSING and checks[0].fix == "apt"
+
+
+def test_sdk_cli_check_flags_a_java_that_reports_no_version(tmp_path, monkeypatch) -> None:
+    java, _ = _jar_under_java(tmp_path, monkeypatch, "21.0.3")
+    with open(java, "w") as f:
+        f.write("#!/bin/sh\necho 'Unable to locate a Java Runtime.' >&2\nexit 1\n")
+    sdk = next(c for c in doctor.run().checks if c.name == "sdk-cli")
+    assert sdk.status == doctor.STATUS_DEGRADED
+    assert "Unable to locate a Java Runtime." in sdk.detail
+    assert sdk.env_override == "JAVA_HOME"

@@ -343,8 +343,18 @@ def _sdk_cli_check() -> Check:
             env_override="JAVA_HOME",
         )
     if len(argv) > 1:
-        major, _ = _java_version(argv[0])
-        if major is not None and major < jdk:
+        major, line = _java_version(argv[0])
+        if major is None:
+            return Check(
+                "sdk-cli",
+                "sdk",
+                STATUS_DEGRADED,
+                needed_for,
+                detail=f"{argv[0]} reported no Java version: {line or 'it did not run'}",
+                fix=jdk_fix,
+                env_override="JAVA_HOME",
+            )
+        if major < jdk:
             return Check(
                 "sdk-cli",
                 "sdk",

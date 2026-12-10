@@ -15,8 +15,13 @@ import stat
 import textwrap
 
 import pytest
+from fastmcp.exceptions import ToolError
 
 from meshtastic_mcp import capabilities, sdk_cli
+from meshtastic_mcp.tools import sdk as sdk_tools
+
+# The unit tier's fixture replaces this, so a `cli` on the host's PATH is never resolved.
+_launcher_on_path = sdk_cli._launcher_on_path
 
 
 def test_normalize_transport_forms():
@@ -181,3 +186,34 @@ def test_java_comes_from_path_when_java_home_holds_none(tmp_path, monkeypatch):
     )
     jar = _empty_jar(tmp_path)
     assert sdk_cli.launch_argv(jar) == ["/opt/jdk/bin/java", "-jar", jar]
+
+
+def test_a_cli_on_path_counts_only_as_an_install_launcher(tmp_path, monkeypatch):
+    monkeypatch.setattr(sdk_cli, "_launcher_on_path", _launcher_on_path)
+    stray = tmp_path / "tools" / "cli"
+    launcher = tmp_path / "install" / "cli" / "bin" / "cli"
+    for path in (stray, launcher):
+        path.parent.mkdir(parents=True)
+        path.write_text("#!/bin/sh\n")
+        path.chmod(0o755)
+    (launcher.parent.parent / "lib").mkdir()
+    (launcher.parent.parent / "lib" / "cli-0.1.1-SNAPSHOT.jar").write_bytes(b"")
+    found = {"cli": str(stray)}
+    monkeypatch.setattr(sdk_cli.shutil, "which", found.get)
+    assert sdk_cli.cli_path() is None
+    found["cli"] = str(launcher)
+    assert sdk_cli.cli_path() == str(launcher)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: sdk_tools.sdk_device_info("tcp:host"),
+        lambda: sdk_tools.sdk_list_nodes("tcp:host"),
+        lambda: sdk_tools.sdk_send_text("tcp:host", "hi"),
+    ],
+    ids=["sdk_device_info", "sdk_list_nodes", "sdk_send_text"],
+)
+def test_an_sdk_tool_without_the_cli_is_a_tool_error(call):
+    with pytest.raises(ToolError, match=sdk_cli.CLI_ENV):
+        call()

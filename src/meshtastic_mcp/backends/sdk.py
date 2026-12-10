@@ -6,10 +6,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection
-from typing import Any
+from functools import wraps
+from typing import Any, ParamSpec, TypeVar
 
 from .. import sdk_cli
 from . import BackendError
+
+P = ParamSpec("P")
+R = TypeVar("R")
 
 
 def _get(d: dict[str, Any], *keys: str) -> Any:
@@ -41,15 +45,24 @@ def _node(raw: dict[str, Any], detail: str) -> dict[str, Any]:
     }
 
 
+def _cli_errors(fn: Callable[P, R]) -> Callable[P, R]:
+    """What the CLI bridge raises (no Java, a timeout, a bad transport) is this backend's error."""
+
+    @wraps(fn)
+    def wrapped(*args: P.args, **kwargs: P.kwargs) -> R:
+        try:
+            return fn(*args, **kwargs)
+        except sdk_cli.SdkCliError as exc:
+            raise BackendError(str(exc)) from exc
+
+    return wrapped
+
+
 def _require_java() -> None:
-    """Fail as a backend error when the CLI is a jar and no Java is found to run it."""
+    """Fail before a session is tried when the CLI is a jar and no Java is found to run it."""
     cli = sdk_cli.cli_path()
-    if cli is None:
-        return
-    try:
+    if cli is not None:
         sdk_cli.launch_argv(cli)
-    except sdk_cli.SdkCliError as exc:
-        raise BackendError(str(exc)) from exc
 
 
 def _checked(result: dict[str, Any], what: str) -> dict[str, Any]:
@@ -98,6 +111,7 @@ class SdkBackend:
     name = "sdk"
     parts = frozenset({"summary", "nodes"})
 
+    @_cli_errors
     def read(
         self,
         target: str | None,
@@ -181,6 +195,7 @@ class SdkBackend:
     def raw_config(self, target: str | None, timeout_s: float) -> dict[str, Any]:
         raise BackendError("the SDK backend cannot snapshot config yet; use a serial or TCP target")
 
+    @_cli_errors
     def send(
         self,
         target: str | None,

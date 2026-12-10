@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -90,3 +91,22 @@ def test_a_jar_without_java_is_a_tool_error(jar_cli, monkeypatch) -> None:
     monkeypatch.setattr(sdk_cli.shutil, "which", lambda _: None)
     with pytest.raises(ToolError, match="JAVA_HOME"):
         core.inspect(node="ble:Heltec")
+
+
+def test_a_cli_that_times_out_is_a_tool_error(tmp_path, monkeypatch) -> None:
+    launcher = tmp_path / "cli"
+    launcher.write_text("#!/bin/sh\nexit 2\n")
+    launcher.chmod(0o755)
+    monkeypatch.setenv(sdk_cli.CLI_ENV, str(launcher))
+    monkeypatch.setenv(backends.BACKEND_ENV, "sdk")
+    monkeypatch.setattr(sdk_session, "_session", None)
+    monkeypatch.setattr(sdk_session, "_unavailable", None)
+
+    def timed_out(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(sdk_cli.subprocess, "run", timed_out)
+    with pytest.raises(ToolError, match="timed out"):
+        core.inspect(node="ble:Heltec")
+    with pytest.raises(ToolError, match="timed out"):
+        core.send(node="ble:Heltec", to="!c2c91376", text="hi")
