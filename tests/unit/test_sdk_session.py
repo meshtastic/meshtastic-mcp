@@ -4,8 +4,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -90,3 +92,46 @@ def test_a_jar_without_java_is_a_tool_error(jar_cli, monkeypatch) -> None:
     monkeypatch.setattr(sdk_cli.shutil, "which", lambda _: None)
     with pytest.raises(ToolError, match="JAVA_HOME"):
         core.inspect(node="ble:Heltec")
+
+
+def test_a_cli_that_times_out_is_a_tool_error(tmp_path, monkeypatch) -> None:
+    launcher = tmp_path / "cli"
+    launcher.write_text("#!/bin/sh\nexit 2\n")
+    launcher.chmod(0o755)
+    monkeypatch.setenv(sdk_cli.CLI_ENV, str(launcher))
+    monkeypatch.setenv(backends.BACKEND_ENV, "sdk")
+    monkeypatch.setattr(sdk_session, "_session", None)
+    monkeypatch.setattr(sdk_session, "_unavailable", None)
+
+    def timed_out(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(sdk_cli.subprocess, "run", timed_out)
+    with pytest.raises(ToolError, match="timed out"):
+        core.inspect(node="ble:Heltec")
+    with pytest.raises(ToolError, match="timed out"):
+        core.send(node="ble:Heltec", to="!c2c91376", text="hi")
+
+
+class _Client:
+    def __init__(self, answer) -> None:
+        self._answer = answer
+
+    async def call_tool(self, tool, args, raise_on_error=False):
+        return await self._answer()
+
+
+def test_a_session_call_that_never_answers_or_fails_is_a_backend_error() -> None:
+    async def never():
+        await asyncio.sleep(30)
+
+    async def closed():
+        raise RuntimeError("Connection closed")
+
+    live = sdk_session.SdkSession("cli")
+    live._client = _Client(never)
+    with pytest.raises(backends.BackendError, match=r"did not answer nodes in 0\.05s"):
+        live.call("nodes", {}, 0.05)
+    live._client = _Client(closed)
+    with pytest.raises(backends.BackendError, match="failed to answer nodes: Connection closed"):
+        live.call("nodes", {}, 5.0)

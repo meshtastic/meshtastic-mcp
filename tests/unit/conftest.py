@@ -27,8 +27,11 @@ os.environ.setdefault("MESHTASTIC_MCP_CONFIRM", "agent")
 @pytest.fixture(autouse=True)
 def _no_host_sdk_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     """A test resolves the SDK CLI from what it sets itself, never from this host's environment."""
+    from meshtastic_mcp import sdk_cli
+
     monkeypatch.delenv("MESHTASTIC_MCP_SDK_CLI", raising=False)
     monkeypatch.delenv("MESHTASTIC_SDK_ROOT", raising=False)
+    monkeypatch.setattr(sdk_cli, "_launcher_on_path", lambda: None)
 
 
 @pytest.fixture(scope="session", autouse=True)

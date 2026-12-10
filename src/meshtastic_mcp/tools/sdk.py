@@ -5,11 +5,22 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
+
+from fastmcp.exceptions import ToolError
 
 from .. import sdk_cli as sdk_cli_mod
 from ..tool_meta import meta
 from ._app import sdk_tool
+
+
+def _call(fn: Callable[..., dict[str, Any]], *args: Any, **kwargs: Any) -> dict[str, Any]:
+    """Run a bridge call; a CLI that is missing, cannot start or times out is a tool error."""
+    try:
+        return fn(*args, **kwargs)
+    except sdk_cli_mod.SdkCliError as exc:
+        raise ToolError(str(exc)) from exc
 
 
 @sdk_tool()
@@ -42,7 +53,7 @@ def sdk_device_info(transport: str, timeout_ms: int = 15000) -> dict[str, Any]:
             or a serial device path works too.
         timeout_ms: CLI timeout for the device operation, in milliseconds.
     """
-    return sdk_cli_mod.device_info(transport, timeout_ms=timeout_ms)
+    return _call(sdk_cli_mod.device_info, transport, timeout_ms=timeout_ms)
 
 
 @sdk_tool()
@@ -57,7 +68,7 @@ def sdk_list_nodes(transport: str, timeout_ms: int = 15000) -> dict[str, Any]:
         transport: Device link, syntax as in `sdk_device_info`.
         timeout_ms: CLI timeout for the device operation, in milliseconds.
     """
-    return sdk_cli_mod.list_nodes(transport, timeout_ms=timeout_ms)
+    return _call(sdk_cli_mod.list_nodes, transport, timeout_ms=timeout_ms)
 
 
 @sdk_tool()
@@ -85,6 +96,12 @@ def sdk_send_text(
         await_ms: How long to wait for Acked/Delivered/Failed, in milliseconds.
         timeout_ms: CLI timeout for the device operation, in milliseconds.
     """
-    return sdk_cli_mod.send_text(
-        transport, message, to=to, channel=channel, await_ms=await_ms, timeout_ms=timeout_ms
+    return _call(
+        sdk_cli_mod.send_text,
+        transport,
+        message,
+        to=to,
+        channel=channel,
+        await_ms=await_ms,
+        timeout_ms=timeout_ms,
     )

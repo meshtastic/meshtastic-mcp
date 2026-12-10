@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -41,6 +42,8 @@ ROOT_ENV = "MESHTASTIC_SDK_ROOT"  # a meshtastic-sdk checkout (the CLI's path is
 _JAR_REL = Path("build/tasks/_cli_executableJarJvm/cli-jvm-executable.jar")
 # Where `:samples:cli:installDist` lands in a checkout that builds with Gradle.
 _INSTALL_REL = Path("samples/cli/build/install/cli/bin")
+# The CLI's own jar in an install's `lib/`, which also holds its dependencies (clikt among them).
+_INSTALL_JAR = re.compile(r"cli(-\d.*)?\.jar")
 # The Java release the SDK compiles its CLI for.
 JAVA_VERSION = 21
 # Builds the jar, from the root of a meshtastic-sdk checkout.
@@ -59,7 +62,7 @@ def cli_path() -> str | None:
       2. ``$MESHTASTIC_SDK_ROOT``: the executable jar of a Kotlin Toolchain checkout, or
          ``samples/cli/build/install/cli/bin/cli`` in a Gradle one. A Toolchain checkout
          never resolves that launcher: one left in its ``build`` is a stale Gradle build.
-      3. ``cli`` on ``PATH`` (only if it looks like the launcher dir).
+      3. ``cli`` on ``PATH``, only when it is an ``installDist`` launcher.
     """
     explicit = os.environ.get(CLI_ENV)
     if explicit:
@@ -79,8 +82,21 @@ def cli_path() -> str | None:
                 if cand.is_file():
                     return str(cand)
 
+    return _launcher_on_path()
+
+
+def _launcher_on_path() -> str | None:
+    """A ``cli`` on ``PATH``, only when it is an ``installDist`` launcher: ``bin/cli`` beside
+    ``lib/cli-<version>.jar``. Any other program of that name is not the SDK's."""
     found = shutil.which("cli")
-    return found if found else None
+    if not found:
+        return None
+    lib = Path(found).resolve().parent.parent / "lib"
+    try:
+        jars = [jar.name for jar in lib.iterdir()]
+    except OSError:  # no `lib/` beside it, or one this user cannot read
+        return None
+    return found if any(_INSTALL_JAR.fullmatch(name) for name in jars) else None
 
 
 def available() -> bool:
@@ -214,6 +230,10 @@ def run(
     except subprocess.TimeoutExpired as exc:
         raise SdkCliError(
             f"SDK CLI timed out after {run_timeout}s running {' '.join(subcmd)!r}"
+        ) from exc
+    except OSError as exc:
+        raise SdkCliError(
+            f"SDK CLI could not be started ({exc}); check that {argv[0]} is executable"
         ) from exc
     envelopes = parse_envelopes(proc.stdout)
     return _summarize(proc.returncode, envelopes, proc.stderr)

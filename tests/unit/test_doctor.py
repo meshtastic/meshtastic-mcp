@@ -283,3 +283,40 @@ def test_a_binary_absent_everywhere_stays_missing(monkeypatch, tmp_path) -> None
     checks = [doctor.Check("uhubctl", "observability", doctor.STATUS_MISSING, "x", fix="apt")]
     doctor._apply_path_gaps(checks)
     assert checks[0].status == doctor.STATUS_MISSING and checks[0].fix == "apt"
+
+
+def test_sdk_cli_check_flags_a_java_that_reports_no_version(tmp_path, monkeypatch) -> None:
+    java, _ = _jar_under_java(tmp_path, monkeypatch, "21.0.3")
+    with open(java, "w") as f:
+        f.write("#!/bin/sh\necho 'Unable to locate a Java Runtime.' >&2\nexit 1\n")
+    sdk = next(c for c in doctor.run().checks if c.name == "sdk-cli")
+    assert sdk.status == doctor.STATUS_DEGRADED
+    assert "Unable to locate a Java Runtime." in sdk.detail
+    assert sdk.env_override == "JAVA_HOME"
+
+
+def _java_printing(java: str, *lines: str) -> None:
+    with open(java, "w") as f:
+        f.write("#!/bin/sh\n" + "".join(f"echo '{line}' >&2\n" for line in lines))
+
+
+def test_sdk_cli_check_reads_the_version_under_a_java_tool_options_line(
+    tmp_path, monkeypatch
+) -> None:
+    java, _ = _jar_under_java(tmp_path, monkeypatch, "21.0.3")
+    banner = "Picked up JAVA_TOOL_OPTIONS: -Xmx64m"
+    _java_printing(java, banner, 'openjdk version "21.0.13.1" 2026-11-17 LTS')
+    assert _sdk_check().status == doctor.STATUS_OK
+    _java_printing(java, banner, 'openjdk version "17.0.10" 2024-01-16')
+    old = _sdk_check()
+    assert old.status == doctor.STATUS_DEGRADED and "JDK 17" in old.detail
+
+
+def test_sdk_cli_check_leaves_a_java_that_printed_nothing_alone(tmp_path, monkeypatch) -> None:
+    java, _ = _jar_under_java(tmp_path, monkeypatch, "21.0.3")
+    _java_printing(java)
+    assert _sdk_check().status == doctor.STATUS_OK
+
+
+def _sdk_check():
+    return next(c for c in doctor.run().checks if c.name == "sdk-cli")
