@@ -261,8 +261,8 @@ def list_nodes(transport: str, *, timeout_ms: int = 15000) -> dict[str, Any]:
 def destination(to: str | int | None) -> str:
     """A destination as the CLI's `--to` takes it: `BROADCAST`, or a node number as `0xHEX`.
 
-    The CLI reads a decimal `--to` as a signed Int and knows no `!hex`, so every spelling of a
-    node number goes as `0xHEX`. Anything else passes through for the CLI to judge.
+    `0xHEX` is the one node spelling every CLI version reads: before meshtastic-sdk#358 the CLI
+    took a decimal `--to` as a signed Int and no `!hex`. Anything else passes through for the CLI.
     """
     if to is None or to in ("", "^all"):
         return "BROADCAST"
