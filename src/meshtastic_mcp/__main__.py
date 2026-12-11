@@ -760,8 +760,7 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                     f"  {_fmt_km(k['distance_m'], k['distance_uncertainty_m'])}{flag}"
                 )
             elif k["kind"] == "mqtt":
-                via = "the gateway" if k["direct"] else "the gateway, or upstream of it"
-                print(f"  {k['source']} ~> {k['target']}  mqtt  count {k['count']}  ({via})")
+                print(f"  {k['source']} ~> {k['target']}  mqtt  count {k['count']}  ({k['note']})")
             else:
                 print(
                     f"  {k['source']} => {k['target']}  count {k['count']}  hops {k['hops_used']}"
@@ -807,8 +806,11 @@ def _meshmap_text(cmd: str, r: dict) -> None:
             print(
                 f"  gateway {g['id']}{name} (0x{g['relay_byte']:02x} {g['method']})"
                 f"  {g['confidence'].upper()}  packets {g['packets']} ({g['share']:.0%})"
-                f"  origins {g['origins']}  hops {g['hops_from_gateway']}: {g['note']}"
+                f"  origins {g['origins']}  hops used {g['hops_used']}"
+                f" (uplink >= {g['uplink_hops_min']}): {g['note']}"
             )
+            if g["nonstandard_hops"]:
+                print(f"    NONSTANDARD HOPS: {g['nonstandard_packets']} entered with no hops used")
             if g["reinjections"]["packets"]:
                 n = g["reinjections"]["packets"]
                 print(f"    reinjections: {n} packet{'s' if n != 1 else ''}")

@@ -94,20 +94,24 @@ All notable changes are documented here. Format loosely follows
   quality, noise floor, mobility, relays (airtime, first, sole and redundant copies) and
   CRC-failed frame matching, each with `via_mqtt_copies` and a note. Origin hops, `hops_used`,
   direct reception, `direct_delivery`, `frames_originated` and origin paths still leave them
-  out; a via-MQTT copy with no hops used makes its gateway a neighbour. `meshmap_nodes` adds
+  out. `meshmap_nodes` adds
   `via_mqtt_frames` and `mqtt_only`, `meshmap_relays` `via_mqtt_airtime_ms`; via-MQTT copies
   never prove a relay-byte collision.
 - **MeshMap MQTT gateways** - `meshmap_mqtt` (`meshmap mqtt`) finds the gateways putting MQTT
-  traffic on our LoRa channel. Each via-MQTT packet enters at its earliest copy with the most
-  hops left; entry points are ranked by packets with `share`, `origins`, `direct` (no hops used:
-  the gateway itself, else "the gateway, or upstream of it"), `confidence` with `evidence`, and
-  `reinjections` (one byte carrying a packet twice at one hop limit). Each lists the origins
-  reachable only through it (`mqtt_only`, with NodeDB names) and those also heard over RF
-  (`also_rf`, with how we know). It also gives each relay's share of copies and airtime spent on
-  via-MQTT traffic and per-bucket counts by origin and gateway. `mqtt_only` now also requires
-  that NodeDB never heard the node over RF; `meshmap_nodes` and `meshmap_topology` add
-  `mqtt_gateways`, and topology draws `mqtt_only` nodes behind their entry point with `mqtt`
-  links.
+  traffic on our LoRa channel. A downlink gateway rebroadcasts a packet one hop below the hop
+  limit the uplink gateway published, so each via-MQTT packet's entry copy (its earliest with the
+  most hops left) with one hop used names the gateway itself, and more hops "the gateway, or
+  upstream of it", with `uplink_hops_min` bounding the origin -> uplink distance; no hops used is
+  flagged `nonstandard_hops` and attributes nothing. Entry points are ranked by packets with
+  `share`, `origins`, `gateway_packets`, `confidence` with `evidence`, and `reinjections` (one
+  byte carrying a packet twice at one hop limit: a second MQTT delivery or the gateway's own
+  retransmission). Each lists the origins reachable only through it (`mqtt_only`, with NodeDB
+  names) and those also heard over RF (`also_rf`, with how we know). It also gives each relay's
+  share of copies and airtime spent on via-MQTT traffic (a node with `lora.ignore_mqtt` drops it,
+  so may show none) and per-bucket counts by origin and gateway. `meshmap_packet` flags a no-hop
+  via-MQTT copy `nonstandard_hops`. `mqtt_only` now also requires that NodeDB never heard the node
+  over RF; `meshmap_nodes` and `meshmap_topology` add `mqtt_gateways`, and topology draws
+  `mqtt_only` nodes behind their entry point with `mqtt` links.
 
 ### Fixed
 - **`capture_display` on 480x320 TFTs** - a BaseUI mono frame may be up to 65535 bytes, the

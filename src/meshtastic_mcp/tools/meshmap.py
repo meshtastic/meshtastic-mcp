@@ -81,10 +81,11 @@ def meshmap_nodes(
     relay-byte method), so a relay whose own packets never reach us is listed too, with
     frames_originated 0. `origin_hops` is the hops its own packets took, apart from that.
     Via-MQTT copies (a gateway put the packet on air from MQTT) count as relayed copies of
-    their relay, never as the origin's: `via_mqtt_frames` counts them per origin, and
-    `mqtt_only` marks a node heard only that way (nothing of its own over RF, nothing it
-    transmitted to us, NodeDB never heard it over RF); `mqtt_gateways` names the entry points
-    its via-MQTT packets came through (see meshmap_mqtt).
+    their relay, the gateway's own rebroadcast included, never as the origin's:
+    `via_mqtt_frames` counts them per origin, and `mqtt_only` marks a node heard only that
+    way (nothing of its own over RF, nothing it transmitted to us, NodeDB never heard it over
+    RF); `mqtt_gateways` names the entry points its via-MQTT packets came through (see
+    meshmap_mqtt).
     `position` is its latest
     position: its newest position packet in the window, else NodeDB's stored one (`source`),
     as degrees with `precision_bits`, `uncertainty_m` (how far the truncated position can lie
@@ -170,7 +171,7 @@ def meshmap_relays(
     redundant copies after one at 0 dB or better; copies of our own packets count as self
     echoes. Airtime is rx_frame.airtime_ms, else computed from the session row. Via-MQTT
     copies count like any other (`via_mqtt_copies`, `via_mqtt_airtime_ms`), the gateway's own
-    no-hop copy included, but never prove a collision: MQTT can deliver a packet twice.
+    rebroadcast included, but never prove a collision: MQTT can deliver a packet twice.
 
     `corrupt_copies` counts CRC-failed copies via the byte that a good copy matched (see
     meshmap_corrupt); `corrupt_copies_unlisted` those via bytes with no good relayed copy.
@@ -251,8 +252,8 @@ def meshmap_topology(
     its own packets take, which `origin_hops` gives); ambiguous_neighbour (an unresolved
     relay byte, id `relay:0xNN`, with `candidates`); origin (heard only through relays);
     mqtt_only (heard only through an MQTT gateway; an `mqtt` link with `count` packets runs
-    to each entry point it came through, `direct` false meaning the gateway, or upstream of
-    it). Every node lists `mqtt_gateways`.
+    to each entry point it came through, `gateway` false and its `note` meaning the gateway,
+    or upstream of it). Every node lists `mqtt_gateways`.
     `neighbour` links run neighbour -> self with inbound `snr`, `outbound_snr` (how it heard
     us, from traceroutes), `frames` (everything heard from it: its own direct frames plus relays),
     `self_echoes`, and for a byte that may be two nodes `possible_collision`,
@@ -271,8 +272,8 @@ def meshmap_topology(
     direct_frames,
     relayed_frames, self_echoes, outlier_frames, via_mqtt_copies, possible_collision,
     collision_proven, relay_byte, candidates, repeat_in_packet, snr_clusters, split, snr,
-    outbound_snr, count, direct, hops_used, distance_m, distance_uncertainty_m, distance_note,
-    position_source}], notes}`.
+    outbound_snr, count, gateway, note, hops_used, distance_m, distance_uncertainty_m,
+    distance_note, position_source}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
@@ -435,30 +436,37 @@ def meshmap_mqtt(
 ) -> MeshmapMqtt:
     """Find the MQTT gateways putting traffic on our LoRa channel and the nodes behind them.
 
-    A gateway puts a packet it downlinked from MQTT on air under its own relay byte with no
-    hops used (via_mqtt set). Each packet's `entry` is its earliest copy with the most hops
-    left; its relay byte, attributed as links do, is the packet's entry point: the gateway
-    itself when no hop was used (`direct`), else "the gateway, or upstream of it" (the relay
-    nearest us on its side). `gateways` aggregates entry points over packets: `packets`,
-    `share`, `origins`, `confidence` (high: direct and resolved; medium: direct but
-    unresolved, or packets from at least `min_origins` (2) origins; low otherwise)
-    with `evidence`, and `reinjections` (one byte carrying a packet twice at one hop limit:
-    MQTT delivered it twice, not a collision). Each lists its origins: `mqtt_only` (no LoRa
-    frame of their own without via_mqtt, nothing transmitted to us, NodeDB never heard them
-    over RF) and `also_rf` (with how we know, `rf`). `airtime` gives each relay byte's share
-    of copies and airtime spent on via-MQTT traffic; `buckets` counts copies and packets per
-    `bucket_s` by origin and by gateway. `packet_list` is oldest first.
+    A gateway downlinking a packet from MQTT keeps the hop_limit the uplink gateway published
+    and rebroadcasts it one hop down under its own relay byte (via_mqtt set). Each packet's
+    `entry` is its earliest copy with the most hops left; its relay byte, attributed as links
+    do, is the packet's entry point. One hop used (`hops_used` 1) proves the gateway itself:
+    the origin uplinked its own packet. More is "the gateway, or upstream of it";
+    `uplink_hops_min` (hops_used - 1) is the fewest hops the uplink gateway can have been
+    from the origin. No hops used is `nonstandard_hops`: a gateway that doesn't decrement, or
+    non-standard firmware. `gateways` aggregates entry points over packets: `packets`,
+    `share`, `origins`, `gateway_packets` (one hop used), `confidence` (high: at least
+    `high_gateway_packets` (2) gateway packets via a byte that resolves to a node; medium: one
+    such packet, or packets from at least `min_origins` (2) origins; low otherwise) with
+    `evidence`, and `reinjections` (one byte carrying a packet twice at one hop limit: MQTT
+    delivered it twice, or the gateway retransmitted its own copy; not a collision). Each lists
+    its origins: `mqtt_only` (no LoRa frame of their own without via_mqtt, nothing
+    transmitted to us, NodeDB never heard them over RF) and `also_rf` (with how we know,
+    `rf`). `airtime` gives each relay byte's share of copies and airtime spent on via-MQTT
+    traffic; a node with lora.ignore_mqtt drops via-MQTT packets, so one that never relays
+    them may have it set. `buckets` counts copies and packets per `bucket_s` by origin and by
+    gateway. `packet_list` is oldest first.
 
     Returns `{bucket_s, thresholds, copies, packets, unknown_entry_packets, mqtt_only_origins,
     also_rf_origins, gateways: [{id, nodenum, node_id, short_name, long_name, relay_byte,
-    method, candidates, packets, share, origins, direct, direct_packets, hops_from_gateway,
-    note, confidence, evidence, reinjections: {packets, examples}, mqtt_only: [{id, nodenum,
-    short_name, long_name, packets, first_heard_ms, last_heard_ms}], also_rf: [{..., rf}]}],
-    airtime: [{relay_byte, resolved_id, method, copies, via_mqtt_copies, copy_share,
-    airtime_ms, via_mqtt_airtime_ms, airtime_share}], buckets: [{start_ms, start_iso, copies,
-    packets, by_origin, by_gateway}], total, truncated, packet_list: [{sender_id, packet_id_hex,
-    copies, hop_start, entry: {relay_byte, hop_limit, hops_from_gateway, gateway, resolved_id,
-    method, direct, note}, reinjections}], notes}`.
+    method, candidates, packets, share, origins, gateway_packets, nonstandard_packets,
+    nonstandard_hops, hops_used, uplink_hops_min, note, confidence, evidence, reinjections:
+    {packets, examples}, mqtt_only: [{id, nodenum, short_name, long_name, packets,
+    first_heard_ms, last_heard_ms}], also_rf: [{..., rf}]}], airtime: [{relay_byte,
+    resolved_id, method, copies, via_mqtt_copies, copy_share, airtime_ms, via_mqtt_airtime_ms,
+    airtime_share}], buckets: [{start_ms, start_iso, copies, packets, by_origin, by_gateway}],
+    total, truncated, packet_list: [{sender_id, packet_id_hex, copies, hop_start, entry:
+    {relay_byte, hop_limit, hops_used, uplink_hops_min, nonstandard_hops, gateway,
+    resolved_id, method, note}, reinjections}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
@@ -478,12 +486,13 @@ def meshmap_packet(sender: str | int, packet_id: str | int, db: str | None = Non
 
     `delay_ms` is behind the first LoRa copy; `relay` resolves the copy's relay byte (method
     traceroute_copy: the copy's own route names its sender); `self_echo` marks copies of our
-    own packet, which are all extra.
+    own packet, which are all extra. `nonstandard_hops` marks a via-MQTT copy with no hops
+    used (a gateway that doesn't decrement, or non-standard firmware); it gets no `relay`.
 
     Returns `{sender_id, self, packet_id_hex, copy_count, lora_copies, via_mqtt_copies,
     extra_copies, relay_bytes, copies: [{rx_time_iso, delay_ms, first, hops_used, direct,
-    relay: {relay_byte,
-    resolved_id, method, our_byte}, snr, rssi, via_mqtt, decoded, self_echo}], notes}`.
+    nonstandard_hops, relay: {relay_byte, resolved_id, method, our_byte}, snr, rssi, via_mqtt,
+    decoded, self_echo}], notes}`.
 
     Args:
         sender: The sending node: !89abcdef, 0x89abcdef or its number.

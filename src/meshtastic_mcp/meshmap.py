@@ -67,14 +67,29 @@ STRONG_SNR_DB = 0.0  # a copy at least this strong makes later copies of its pac
 NOISE_SNR_BELOW_DB = -3.0  # rssi - snr reads the noise floor only on copies this weak
 NOISE_BUCKET_S = 3600
 REPEAT_EXAMPLES = 3
-# meshmap_mqtt: a gateway puts a packet it downlinked from MQTT on air under its own relay byte
-# at the packet's full hop_start, so each via-MQTT packet's entry copy (the earliest with the
-# most hops left) names the gateway, or the relay nearest us on its side. An entry point with a
-# copy at no hops used that resolves to a node is `high` confidence; one with no hops used but
-# an unresolved byte, or carrying packets from at least MQTT_GATEWAY_MIN_ORIGINS origins,
-# `medium`; any other `low`.
+# meshmap_mqtt: a gateway downlinking a packet from MQTT keeps the envelope's hop_start and
+# hop_limit (MQTT.cpp onReceiveProto) and rebroadcasts it like any relay, one hop down, under
+# its own relay byte. The envelope's hop_limit already counts the origin -> uplink path, so the
+# downlink gateway's own copy shows one hop used or more. Each via-MQTT packet's entry copy (the
+# earliest with the most hops left) with one hop used names the gateway itself: the origin
+# uplinked its own packet. More hops is the gateway or a relay upstream of it. An entry point
+# with at least MQTT_GATEWAY_HIGH_PACKETS such packets via a byte that resolves to a node is
+# `high` confidence; one such packet, or packets from at least MQTT_GATEWAY_MIN_ORIGINS origins,
+# `medium`; any other `low`. No hops used is non-standard: a gateway that does not decrement.
 MQTT_BUCKET_S = 3600
+MQTT_GATEWAY_HIGH_PACKETS = 2
 MQTT_GATEWAY_MIN_ORIGINS = 2
+MQTT_GATEWAY_NOTE = "the gateway"
+MQTT_UPSTREAM_NOTE = "the gateway, or upstream of it"
+MQTT_NONSTANDARD_NOTE = "no hops used: a gateway that doesn't decrement, or non-standard firmware"
+MQTT_REINJECTION_NOTE = (
+    "the same relay byte carried the packet twice at the same hop limit: MQTT delivered it"
+    " twice, or the gateway retransmitted its own copy (e.g. after a missed implicit ACK)"
+)
+MQTT_IGNORE_NOTE = (
+    "a node with lora.ignore_mqtt drops via-MQTT packets (Router.cpp), so a neighbour that never"
+    " relays MQTT traffic may simply have that set"
+)
 # meshmap_mobility: a node's hourly median SNR (RSSI on a saturated link). Hours with fewer than
 # MOBILITY_MIN_FRAMES frames are left out; fewer than MOBILITY_MIN_HOURS left is `unknown`. Its
 # drift is the larger of the medians' spread and the trend's change across them (slope times the
@@ -529,11 +544,13 @@ class _Resolver:
         self._repeat_all: dict[int, dict[str, Any]] | None = None
         self.eliminated: set[int] = set()  # bytes split by elimination
 
-    def notes(self) -> list[str]:
-        """What a result built on this resolver must say about its splits."""
-        if not self.eliminated:
+    def notes(self, only: Iterable[int] | None = None) -> list[str]:
+        """What a result built on this resolver must say about its splits, of the bytes in
+        `only` when given."""
+        eliminated = self.eliminated if only is None else self.eliminated & set(only)
+        if not eliminated:
             return []
-        names = ", ".join(f"0x{b:02x}" for b in sorted(self.eliminated))
+        names = ", ".join(f"0x{b:02x}" for b in sorted(eliminated))
         return [
             f"relay byte {names} split by elimination: a proven collision, two candidates and"
             " only one whose own SNR matches a cluster, so the other cluster went to the other"
@@ -1472,8 +1489,8 @@ class MeshMap:
     ]:
         """Per node, the LoRa frames in `w` it transmitted to us, by how we know: `direct` (its
         own, no hops used, not via MQTT) or the relay-byte method that named it as a copy's
-        relay or a via-MQTT copy's gateway (outliers left out); the epoch ms of the first and
-        last; their SNRs, its own; and how many carried via_mqtt."""
+        relay, a via-MQTT gateway's rebroadcast included (outliers left out); the epoch ms of
+        the first and last; their SNRs, its own; and how many carried via_mqtt."""
         rows = list(
             self._rows(
                 "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr,"
@@ -1757,8 +1774,8 @@ class MeshMap:
         A node relays a packet once, so two copies of one packet via one byte prove that two
         nodes share it. A next-hop relay retransmits its own copy unchanged, so a repeat counts
         only when the copies' hop limits differ or none of them names a next hop. Via-MQTT
-        copies prove nothing: MQTT can deliver one packet to a gateway twice, and each delivery
-        is relayed afresh."""
+        copies prove nothing: MQTT can deliver one packet to a gateway twice, or the gateway
+        retransmit its own copy, and each is relayed afresh."""
         groups: dict[tuple[int, int, int], list[sqlite3.Row]] = defaultdict(list)
         for r in self._rows(
             "WITH relayed AS (SELECT relay_byte, sender, packet_id, rx_time_ms, hop_limit,"
@@ -1844,8 +1861,7 @@ class MeshMap:
                 was_strong = strong
                 strong = strong or (r["snr"] is not None and r["snr"] >= STRONG_SNR_DB)
                 hs, hl = r["hop_start"], r["hop_limit"]
-                gateway = bool(r["via_mqtt"]) and hs is not None and hs == hl
-                if hs is None or hl is None or (hs <= hl and not gateway):
+                if hs is None or hl is None or hs <= hl:
                     continue  # direct, or a pre-2.3 sender whose relay is unknown
                 if not r["relay_byte"]:
                     unknown += 1
@@ -2269,7 +2285,8 @@ class MeshMap:
                         "target": gw,
                         "kind": "mqtt",
                         "count": count,
-                        "direct": through["gateways"][gw]["direct"],
+                        "gateway": through["gateways"][gw]["gateway_packets"] > 0,
+                        "note": through["gateways"][gw]["note"],
                     }
 
         for (node, us_num), snrs in self._outbound(w).items():
@@ -2960,6 +2977,7 @@ class MeshMap:
                     "hop_limit": hl,
                     "hops_used": None if hs is None or hl is None else hs - hl,
                     "direct": lora and hs is not None and hs == hl and not r["via_mqtt"],
+                    "nonstandard_hops": lora and hs is not None and hs == hl and r["via_mqtt"] == 1,
                     "relay": resolver.short(r["relay_byte"], (r["rx_time_ms"], snd, pid), r["snr"])
                     if relayed
                     else None,
@@ -3092,12 +3110,13 @@ class MeshMap:
     ) -> dict[str, Any]:
         """Each via-MQTT packet in `w`, its entry copy, and the entry points they share.
 
-        A gateway puts a packet downlinked from MQTT on air under its own relay byte with
-        hop_limit = hop_start, and each relay after it lowers hop_limit. So a packet's entry
-        copy, the earliest with the most hops left, came from the gateway itself (no hops used)
-        or from the relay nearest us on the gateway's side. Its relay byte is attributed as
-        links do (`id` is the node, or relay:0xNN unresolved). Same-byte copies at one hop
-        limit within a packet are re-injections (MQTT delivered it twice), never a collision.
+        A gateway rebroadcasts a packet downlinked from MQTT one hop down from the envelope's
+        hop_limit, under its own relay byte, and each relay after it lowers hop_limit again. So
+        a packet's entry copy, the earliest with the most hops left, with one hop used came
+        from the gateway itself (the origin uplinked its own packet); with more, from the
+        gateway or a relay upstream of it. No hops used is non-standard. Its relay byte is
+        attributed as links do (`id` is the node, or relay:0xNN unresolved). Same-byte copies
+        at one hop limit within a packet are re-injections, never a collision.
 
         `{copies, packets: [...], gateways: {id: {...}}, origins: {nodenum: {gateways,
         gateway_ids, mqtt_only, rf, packets, first_ms, last_ms}}, unknown_entry_packets}`."""
@@ -3169,14 +3188,15 @@ class MeshMap:
                     "rx_time_iso": iso_ms(entry["rx_time_ms"]),
                     "relay_byte": byte,
                     "hop_limit": entry["hop_limit"],
-                    "hops_from_gateway": hops,
+                    "hops_used": hops,
+                    "uplink_hops_min": hops - 1 if hops >= 1 else None,
+                    "nonstandard_hops": hops == 0,
                     "snr": entry["snr"],
                     "gateway": key,
                     "resolved": node,
                     "resolved_id": node_id(node),
                     "method": how or res["method"],
-                    "direct": hops == 0,
-                    "note": "the gateway" if hops == 0 else "the gateway, or upstream of it",
+                    "note": _entry_note(hops),
                 },
                 "reinjections": reinjections,
             }
@@ -3194,7 +3214,8 @@ class MeshMap:
                     "_methods": Counter(),
                     "packets": 0,
                     "_origins": defaultdict(list),
-                    "direct_packets": 0,
+                    "gateway_packets": 0,
+                    "nonstandard_packets": 0,
                     "_hops": set(),
                     "_reinjected": [],
                 }
@@ -3204,7 +3225,8 @@ class MeshMap:
             g["_methods"][how or res["method"]] += 1
             g["packets"] += 1
             g["_origins"][sender].append(p)
-            g["direct_packets"] += hops == 0
+            g["gateway_packets"] += hops == 1
+            g["nonstandard_packets"] += hops == 0
             g["_hops"].add(hops)
             g["_reinjected"] += [
                 {"sender_id": node_id(sender), "packet_id_hex": p["packet_id_hex"], **e}
@@ -3217,19 +3239,22 @@ class MeshMap:
         total = len(packets)
         for g in gateways.values():
             hops_seen = sorted(g.pop("_hops"))
-            direct = g["direct_packets"] > 0
+            proven = g["gateway_packets"]
             origin_rows = g.pop("_origins")
             n_origins = len(origin_rows)
             method = g.pop("_methods").most_common(1)[0][0]
             g["method"] = method
             g["share"] = round(g["packets"] / total, 3)
             g["origins"] = n_origins
-            g["direct"] = direct
-            g["hops_from_gateway"] = hops_seen
-            g["note"] = "the gateway" if direct else "the gateway, or upstream of it"
-            if direct and g["nodenum"] is not None:
+            g["hops_used"] = hops_seen
+            g["uplink_hops_min"] = [h - 1 for h in hops_seen if h >= 1]
+            g["nonstandard_hops"] = g["nonstandard_packets"] > 0
+            # One hop used proves the gateway; else two or more mean it or one upstream of it.
+            g["note"] = _entry_note(1 if proven else hops_seen[-1])
+            such = proven if g["nodenum"] is not None else 0
+            if such >= MQTT_GATEWAY_HIGH_PACKETS:
                 confidence = "high"
-            elif direct or n_origins >= MQTT_GATEWAY_MIN_ORIGINS:
+            elif such or n_origins >= MQTT_GATEWAY_MIN_ORIGINS:
                 confidence = "medium"
             else:
                 confidence = "low"
@@ -3239,15 +3264,18 @@ class MeshMap:
                 f" {n_origins} origin{'s' if n_origins != 1 else ''} entered at relay byte"
                 f" 0x{g['relay_byte']:02x}"
             ]
-            if direct:
+            if proven:
                 evidence.append(
-                    f"{g['direct_packets']} with no hops used: it put them on air itself"
+                    f"{proven} entered with one hop used: an origin uplinked its own packet and"
+                    " this node put it on air"
                 )
-            else:
+            elif any(h >= 2 for h in hops_seen):
                 evidence.append(
-                    f"fewest hops used at entry {hops_seen[0]}: the gateway, or the relay"
-                    " nearest us on its side"
+                    f"fewest hops used at entry {min(h for h in hops_seen if h >= 2)}: the"
+                    " gateway with the origin further from its uplink, or a relay upstream of it"
                 )
+            if g["nonstandard_hops"]:
+                evidence.append(f"{g['nonstandard_packets']} entered with {MQTT_NONSTANDARD_NOTE}")
             evidence.append(
                 f"relay byte resolved by {method}"
                 if g["nodenum"] is not None
@@ -3288,6 +3316,7 @@ class MeshMap:
             )
         return {
             "copies": sum(len(c) for c in by_packet.values()),
+            "mqtt_bytes": {c["relay_byte"] for cs in by_packet.values() for c in cs},
             "packets": packets,
             "gateways": gateways,
             "origins": origins,
@@ -3368,7 +3397,8 @@ class MeshMap:
         airtime.sort(key=lambda a: (-a["via_mqtt_copies"], a["relay_byte"]))
         for p in packets:
             p.pop("first_rx_ms")
-        notes = self._notes(w) + resolver.notes()
+        # Splits matter here only for bytes that carried via-MQTT traffic.
+        notes = self._notes(w) + resolver.notes(found["mqtt_bytes"])
         if found["unknown_entry_packets"]:
             notes.append(
                 f"{found['unknown_entry_packets']} via-MQTT packets have no entry point: no hop"
@@ -3376,19 +3406,24 @@ class MeshMap:
             )
         if gateways:
             notes.append(
-                "a gateway puts a packet from MQTT on air under its own relay byte with no hops"
-                " used; a packet's entry is its earliest copy with the most hops left, so an"
-                " entry with hops used is the gateway, or the relay nearest us on its side"
+                "a gateway rebroadcasts a packet from MQTT one hop down from the hop limit the"
+                " uplink gateway published, under its own relay byte; a packet's entry is its"
+                " earliest copy with the most hops left: one hop used is the gateway itself"
+                " (the origin uplinked its own packet), more is the gateway or upstream of it"
             )
+        if any(g["nonstandard_hops"] for g in gateways):
+            notes.append(f"nonstandard_hops: an entry copy with {MQTT_NONSTANDARD_NOTE}")
         if any(g["reinjections"]["packets"] for g in gateways):
-            notes.append(
-                "reinjections: one relay byte carried a via-MQTT packet twice at one hop limit,"
-                " likely MQTT delivering it twice; not evidence of a relay-byte collision"
-            )
+            notes.append(f"reinjections: {MQTT_REINJECTION_NOTE}; not a relay-byte collision")
+        if airtime:
+            notes.append(f"airtime: {MQTT_IGNORE_NOTE}")
         return {
             **self._header(w),
             "bucket_s": bucket_s,
-            "thresholds": {"min_origins": MQTT_GATEWAY_MIN_ORIGINS},
+            "thresholds": {
+                "high_gateway_packets": MQTT_GATEWAY_HIGH_PACKETS,
+                "min_origins": MQTT_GATEWAY_MIN_ORIGINS,
+            },
             "copies": found["copies"],
             "packets": len(packets),
             "unknown_entry_packets": found["unknown_entry_packets"],
@@ -3900,18 +3935,16 @@ _LINK_RANK = {"neighbour": 0, "path": 1, "mqtt": 2}
 # Which rx_frame rows an analysis reads. Every LoRa copy our radio heard is last-hop RF
 # evidence: its relay byte, SNR and RSSI were measured on the hop to us (_RF_LAST_HOP). A copy
 # carrying via_mqtt was put on air by a gateway that downlinked it from MQTT, so its hop counts
-# start at the gateway, not the origin: anything about the origin (the hops its packets took,
+# add the origin -> uplink path to the downlink one: anything about the origin (the hops it took,
 # whether we heard it directly, the frames it originated) reads _ORIGIN_RF, which leaves those out.
 _RF_LAST_HOP = f"transport IN {LORA_TRANSPORTS}"
 _ORIGIN_RF = f"{_RF_LAST_HOP} AND via_mqtt = 0"
 # A frame our radio heard straight from its sender: no hops taken, over LoRa, not via MQTT.
 _DIRECT = f"hop_start IS NOT NULL AND hop_start = hop_limit AND {_ORIGIN_RF}"
-# A frame our radio heard from a node its relay byte names: a relay, or the gateway that put a
-# via_mqtt copy on air (no hops taken since the gateway).
+# A frame our radio heard from a node its relay byte names, a relay: hops taken. A gateway
+# rebroadcasts a via_mqtt copy one hop down like any relay, so its copy is one of these too.
 _RELAYED = (
-    "hop_start IS NOT NULL AND relay_byte IS NOT NULL"
-    " AND (hop_start > hop_limit OR (via_mqtt = 1 AND hop_start = hop_limit))"
-    f" AND {_RF_LAST_HOP}"
+    f"hop_start IS NOT NULL AND relay_byte IS NOT NULL AND hop_start > hop_limit AND {_RF_LAST_HOP}"
 )
 
 
@@ -3925,12 +3958,12 @@ def _quality_rank(e: dict[str, Any]) -> tuple[int, float, str]:
 
 
 def _relayed(r: sqlite3.Row) -> bool:
-    """A LoRa copy whose transmitter its relay byte names (`_RELAYED`); the row must carry
-    via_mqtt."""
+    """A LoRa copy whose transmitter its relay byte names (`_RELAYED`). A via_mqtt copy with no
+    hops used is not one: no standard gateway sends it (see MQTT_NONSTANDARD_NOTE)."""
     hs, hl = r["hop_start"], r["hop_limit"]
     if hs is None or hl is None or not r["relay_byte"]:
         return False
-    return hs > hl or (bool(r["via_mqtt"]) and hs == hl)
+    return hs > hl
 
 
 def _mqtt_note(copies: int) -> list[str]:
@@ -3940,9 +3973,16 @@ def _mqtt_note(copies: int) -> list[str]:
     return [
         f"includes {copies} via-MQTT cop{'y' if copies == 1 else 'ies'}: LoRa frames a gateway"
         " downlinked from MQTT and put on air; their relay byte, SNR and RSSI are measured on the"
-        " last hop, but their hop counts start at the gateway, so origin-side fields leave them"
-        " out"
+        " last hop, but their hop counts add the origin's path to its uplink gateway to the"
+        " downlink one, so origin-side fields leave them out"
     ]
+
+
+def _entry_note(hops: int) -> str:
+    """What a via-MQTT entry copy with `hops` used says of its relay."""
+    if hops == 0:
+        return MQTT_NONSTANDARD_NOTE
+    return MQTT_GATEWAY_NOTE if hops == 1 else MQTT_UPSTREAM_NOTE
 
 
 def _mqtt_only_note(count: int) -> list[str]:

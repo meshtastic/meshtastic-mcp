@@ -2704,18 +2704,24 @@ def test_cli_prints_mobility_verdicts_with_evidence_and_caveat(tmp_path, capsys)
 # ---------- via-MQTT copies ------------------------------------------------------
 #
 # Packets a gateway downlinked from MQTT and put on air, relayed to us over RF; every copy
-# carries via_mqtt. M1's MP1 (hop_start 5) mirrors a field packet: via 0x54 (MQ_BD, hl 4),
-# 0x7e (MQ_BASE, hl 3), 0xf0 (hl 2), 0x98 and 0x08 (hl 1), then 0x54 again 17 s later. M1's
-# MP2 was put on air by MQ_GW itself (hl 5, relay byte 0xc7) and relayed by MQ_BD. M2's MP3
-# came via MQ_BASE. A's packet 0x700 is ordinary RF relayed by MQ_BD, and A's 0x701 came
-# direct. MQ_GW's own 0x710 reached us only via MQTT, put on air by MQ_GW itself. MQ_BASE
-# heard our own traceroute request at -15 dB and sent nothing over RF but via-MQTT copies.
-# M3 sent 0x720 to us directly and 0x721 via MQ_GW's downlink, so it is seen both ways. M4's
-# 0x730 came via MQ_BASE only, but NodeDB heard M4 over RF. Entry points: 0xc7 (MQ_GW, no hops
-# used: MP2, 0x710, 0x721), 0x7e (MQ_BASE, one hop used: MP3, 0x730) and 0x54 (MQ_BD, one hop
-# used: MP1, which it carried twice at hop limit 4, a re-injection).
+# carries via_mqtt. A downlink gateway keeps the hop limit the uplink gateway published and
+# rebroadcasts one hop down, so its own copy has at least one hop used: exactly one when the
+# origin uplinked its own packet.
+# - M1's MP1 (hop_start 5) mirrors field packet 0x8be33e42: via 0x54 (MQ_BD, hl 4), 0x7e
+#   (MQ_BASE, hl 3), 0xf0 (hl 2), 0x98 and 0x08 (hl 1), then 0x54 again 17 s later at hl 4,
+#   a re-injection. M2's MP3 mirrors 0x60f0adf8: hop_start 2, via 0x54 at hl 1. Both enter at
+#   0x54 with one hop used, from two origins: MQ_BD is the gateway, high confidence.
+# - M1's MP2 entered via 0xc7 (MQ_GW) with no hop used, non-standard, then via MQ_BD at hl 4.
+#   MQ_GW's own 0x710 also came with no hop used. M3's 0x721 entered via 0xc7 with one hop
+#   used: one gateway packet, medium confidence. M3 also sent 0x720 to us directly.
+# - M4's 0x730 entered via 0x7e (MQ_BASE) with two hops used, and M5's 0x740 via 0xf0
+#   (MQ_F0) with two: each the gateway or upstream of it, low confidence. NodeDB heard M4 over
+#   RF, never M1, M2 or M5.
+# - A's 0x700 is ordinary RF relayed by MQ_BD (a 200-byte frame); A's 0x701 came direct.
+# - MQ_BASE heard our own traceroute request at -15 dB and sent nothing over RF but
+#   via-MQTT copies.
 
-M1, M2, M3, M4 = 0x0A0B0C11, 0x0A0B0C12, 0x0A0B0C13, 0x0A0B0C14
+M1, M2, M3, M4, M5 = 0x0A0B0C11, 0x0A0B0C12, 0x0A0B0C13, 0x0A0B0C14, 0x0A0B0C15
 MQ_BD, MQ_BASE, MQ_F0 = 0x6600BD54, 0x6600007E, 0x6600AAF0
 MQ_98, MQ_08, MQ_GW = 0x66000098, 0x66000008, 0x66FF00C7
 MP1, MP2, MP3 = 0x8BE33E42, 0x8BE33E44, 0x60F0ADF8
@@ -2729,25 +2735,30 @@ MQTT_FRAMES = [
     (17000, M1, BCAST, MP1, 5, 4, 0x54, -12.5, -114, 90, 1, 1, 1),
     (60000, M1, BCAST, MP2, 5, 5, 0xC7, -9.0, -108, 90, 1, 1, 1),
     (60400, M1, BCAST, MP2, 5, 4, 0x54, -12.0, -113, 90, 1, 1, 1),
-    (120000, M2, BCAST, MP3, 3, 2, 0x7E, -19.0, -120, 90, 1, 1, 1),
+    (120000, M2, BCAST, MP3, 2, 1, 0x54, -12.25, -113, 90, 1, 1, 1),
     (180000, A, BCAST, 0x700, 3, 2, 0x54, -12.0, -112, 200, 1, 1, 0),
     (190000, A, BCAST, 0x701, 3, 3, 0x01, -3.0, -95, 90, 1, 1, 0),
     (220000, MQ_GW, BCAST, 0x710, 3, 3, 0xC7, -9.5, -108, 90, 1, 1, 1),
     (230000, M3, BCAST, 0x720, 3, 3, 0x13, -6.0, -100, 90, 1, 1, 0),
-    (240000, M3, BCAST, 0x721, 3, 3, 0xC7, -9.25, -108, 90, 1, 1, 1),
-    (250000, M4, BCAST, 0x730, 3, 2, 0x7E, -19.25, -120, 90, 1, 1, 1),
+    (240000, M3, BCAST, 0x721, 3, 2, 0xC7, -9.25, -108, 90, 1, 1, 1),
+    (250000, M4, BCAST, 0x730, 3, 1, 0x7E, -19.25, -120, 90, 1, 1, 1),
+    (300000, M5, BCAST, 0x740, 4, 2, 0xF0, 5.75, -38, 90, 1, 1, 1),
 ]
 MQTT_NODES = [
     (US, ROLE_CLIENT, 43),
     (A, ROLE_CLIENT, 43),
     (T, ROLE_CLIENT, 43),
-    *((n, ROLE_CLIENT, 9) for n in (M1, M2, M3, M4, MQ_BD, MQ_BASE, MQ_F0, MQ_98, MQ_08, MQ_GW)),
+    *(
+        (n, ROLE_CLIENT, 9)
+        for n in (M1, M2, M3, M4, M5, MQ_BD, MQ_BASE, MQ_F0, MQ_98, MQ_08, MQ_GW)
+    ),
 ]
-# (num, long, short, hw, role, hops_away, heard_rf): NodeDB heard M4 over RF, never M1 or M2.
+# (num, long, short, hw, role, hops_away, heard_rf): NodeDB heard M4 over RF, never M1, M2, M5.
 MQTT_NODEDB = [
     (M1, "Remote One", "RM1", 9, ROLE_CLIENT, None, 0),
     (M2, "Remote Two", "RM2", 9, ROLE_CLIENT, None, 0),
     (M4, "Remote Four", "RM4", 9, ROLE_CLIENT, 2, 1),
+    (M5, "Remote Five", "RM5", 9, ROLE_CLIENT, None, 0),
 ]
 MQTT_HOPS = [(200000, US, 0x900, 0, 0, MQ_BASE, -60)]
 MQTT_REPORTS = [(200000, US, T, 0x900, 0)]
@@ -2770,34 +2781,34 @@ def mqtt_db(tmp_path) -> Path:
 
 
 def test_a_via_mqtt_copy_is_last_hop_evidence_for_its_relay(mqtt_db) -> None:
-    """Guards the RF side: MQ_BASE sent nothing of its own, but relayed MP1, MP3 and 0x730 to us
-    at -19.5, -19 and -19.25 dB. Those via-MQTT copies are its transmissions as we measured them, so it is no
-    longer outbound-only; the counts say how many came via MQTT, and the notes say so too."""
+    """Guards the RF side: MQ_BASE sent nothing of its own, but relayed MP1 and 0x730 to us at
+    -19.5 and -19.25 dB. Those via-MQTT copies are its transmissions as we measured them, so it
+    is no longer outbound-only; the counts say how many came via MQTT, and the notes say so."""
     with meshmap.open_db(mqtt_db) as m:
         lq = _by(m.link_quality()["links"], "id")
         links = m.links()
         nodes = _by(m.nodes()["nodes"], "nodenum")
         noise = m.noise_floor()
     base = lq["!6600007e"]
-    assert (base["outbound_only"], base["frames"], base["relayed_frames"]) == (False, 3, 3)
+    assert (base["outbound_only"], base["frames"], base["relayed_frames"]) == (False, 2, 2)
     assert (base["via_mqtt_copies"], base["snr"]["median"], base["outbound_snr"]["n"]) == (
-        3,
-        -19.25,
+        2,
+        -19.38,
         1,
     )
-    assert lq["!6600bd54"]["via_mqtt_copies"] == 3
+    assert lq["!6600bd54"]["via_mqtt_copies"] == 4
     relay = {k["relay_byte"]: k for k in links["links"] if k["evidence"] == "relay"}
     assert (relay[0x7E]["src"], relay[0x7E]["samples"], relay[0x7E]["via_mqtt_copies"]) == (
         MQ_BASE,
-        3,
-        3,
+        2,
+        2,
     )
-    assert (nodes[MQ_BASE]["neighbour"], nodes[MQ_BASE]["via_mqtt_copies"]) == (True, 3)
+    assert (nodes[MQ_BASE]["neighbour"], nodes[MQ_BASE]["via_mqtt_copies"]) == (True, 2)
     assert (noise["copies"], noise["via_mqtt_copies"]) == (12, 10)
     mob = _by(m_mobility(mqtt_db), "nodenum")[MQ_BASE]
-    assert (mob["frames"], mob["via_mqtt_copies"]) == (3, 3)
+    assert (mob["frames"], mob["via_mqtt_copies"]) == (2, 2)
     assert any("includes 10 via-MQTT copies" in n for n in noise["notes"])
-    assert any("includes 12 via-MQTT copies" in n for n in links["notes"])
+    assert any("includes 11 via-MQTT copies" in n for n in links["notes"])
 
 
 def m_mobility(db: Path) -> list[dict]:
@@ -2829,10 +2840,11 @@ def test_tool_results_with_via_mqtt_copies_satisfy_their_schemas(
 
 
 def test_origin_side_fields_ignore_via_mqtt_copies(mqtt_db) -> None:
-    """Guards the origin side: a via-MQTT copy's hop counts start at the gateway, so M1's
-    copies (MP2's even with no hops used) make it no neighbour, give it no origin hops, hop
-    starts or originated frames, and count toward nobody's direct delivery. M1 is reported as
-    seen only via MQTT. A's own packets keep their hops and direct delivery."""
+    """Guards the origin side: a via-MQTT copy's hop counts add the origin's uplink path to the
+    downlink one, so M1's copies (MP2's even with no hops used) make it no neighbour, give it
+    no origin hops, hop starts or originated frames, and count toward nobody's direct
+    delivery. M1 is reported as seen only via MQTT. A's own packets keep their hops and direct
+    delivery."""
     with meshmap.open_db(mqtt_db) as m:
         nodes = _by(m.nodes()["nodes"], "nodenum")
         lq = _by(m.link_quality()["links"], "id")
@@ -2848,8 +2860,7 @@ def test_origin_side_fields_ignore_via_mqtt_copies(mqtt_db) -> None:
         False,
         0,
     )
-    assert any("1 node seen only via MQTT" in n for n in notes) is False
-    assert any("2 nodes seen only via MQTT" in n for n in notes)
+    assert any("3 nodes seen only via MQTT" in n for n in notes)
     assert (nodes[A]["origin_hops"], nodes[A]["mqtt_only"]) == ([0, 1], False)
     assert "!0a0b0c11" not in lq
     assert (top["!0a0b0c11"]["kind"], top["!0a0b0c11"]["origin_hops"]) == ("mqtt_only", [])
@@ -2866,56 +2877,59 @@ def test_origin_side_fields_ignore_via_mqtt_copies(mqtt_db) -> None:
     assert lq["!66ff00c7"]["direct_delivery"] is None
 
 
-def test_a_via_mqtt_copy_with_no_hops_makes_its_gateway_a_neighbour(mqtt_db) -> None:
-    """Guards the gateway: MP2's copy with hop_start == hop_limit was put on air by the node its
-    relay byte (0xc7) names, MQ_GW, which is therefore a neighbour, by its relay byte; M1, the
-    origin, is not. MQ_GW originated nothing, so it has no direct delivery."""
+def test_a_via_mqtt_copy_with_no_hops_used_is_flagged_not_relayed(mqtt_db) -> None:
+    """Guards the non-standard copy: a gateway rebroadcasts a downlinked packet one hop down, so
+    MP2's and 0x710's copies via 0xc7 with no hops used come from no standard gateway. They
+    are flagged nonstandard_hops and attribute nothing: MQ_GW is a neighbour only through
+    0x721, which it relayed with one hop used, and is never the sender of MP2 or 0x710."""
     with meshmap.open_db(mqtt_db) as m:
         nodes = _by(m.nodes()["nodes"], "nodenum")
         lq = _by(m.link_quality()["links"], "id")
         top = m.topology()
         packet = m.packet(M1, MP2)
+        relays = _by(m.relays()["relays"], "relay_byte")
+        mob = _by(m.mobility()["nodes"], "nodenum")
     gw = nodes[MQ_GW]
-    assert (gw["neighbour"], gw["frames_originated"], gw["relayed_copies"]) == (True, 0, 3)
-    assert (gw["via_mqtt_copies"], gw["via_mqtt_frames"], gw["mqtt_only"]) == (3, 1, False)
+    assert (gw["neighbour"], gw["frames_originated"], gw["relayed_copies"]) == (True, 0, 1)
+    assert (gw["via_mqtt_copies"], gw["via_mqtt_frames"], gw["mqtt_only"]) == (1, 1, False)
+    assert gw["transmitted"] == {"sole_candidate": 1}
     e = lq["!66ff00c7"]
-    assert (e["direct_frames"], e["relayed_frames"], e["direct_delivery"]) == (0, 3, None)
-    graph = _by(top["nodes"], "id")
-    assert graph["!66ff00c7"]["kind"] == "neighbour"
+    assert (e["direct_frames"], e["relayed_frames"], e["direct_delivery"]) == (0, 1, None)
+    assert (relays[0xC7]["copies"], relays[0xC7]["via_mqtt_copies"]) == (1, 1)
+    assert mob[MQ_GW]["frames"] == 1
     neighbour = {(k["source"], k["kind"]): k for k in top["links"]}
-    assert neighbour[("!66ff00c7", "neighbour")]["via_mqtt_copies"] == 3
+    assert neighbour[("!66ff00c7", "neighbour")]["via_mqtt_copies"] == 1
     paths = [(k["source"], k["target"]) for k in top["links"] if k["kind"] == "path"]
     assert paths == [("!11110001", "!6600bd54")]  # A's RF packet only, none from M1
-    first = packet["copies"][0]
-    assert (first["direct"], first["relay"]["resolved"], packet["via_mqtt_copies"]) == (
-        False,
-        MQ_GW,
-        2,
+    first, second = packet["copies"]
+    assert (first["nonstandard_hops"], first["direct"], first["relay"]) == (True, False, None)
+    assert (second["nonstandard_hops"], second["relay"]["resolved"]) == (False, MQ_BD)
+    entry = {p["packet_id"]: p["entry"] for p in _mqtt(mqtt_db)["packet_list"]}[MP2]
+    assert (entry["nonstandard_hops"], entry["uplink_hops_min"], entry["note"]) == (
+        True,
+        None,
+        "no hops used: a gateway that doesn't decrement, or non-standard firmware",
     )
 
 
 def test_a_relay_byte_heard_twice_via_mqtt_proves_no_collision(mqtt_db) -> None:
     """Guards the repeat proof: 0x54 relayed MP1 twice, 17 s apart, with the same hop limit.
-    Over RF alone that proves two nodes share the byte; via MQTT, one gateway delivery after
-    another is relayed afresh, so it proves nothing. The copies still count as 0x54's."""
+    Over RF alone that proves two nodes share the byte; via MQTT it may be a second delivery
+    or the gateway's retransmission, relayed afresh, so it proves nothing. The copies still
+    count as 0x54's."""
     with meshmap.open_db(mqtt_db) as m:
         relays = _by(m.relays()["relays"], "relay_byte")
-    assert (relays[0xC7]["resolved"], relays[0xC7]["copies"], relays[0xC7]["via_mqtt_copies"]) == (
-        MQ_GW,
-        3,
-        3,
-    )
     bd = relays[0x54]
     assert (bd["collision_proven"], bd["resolved"], bd["copies"], bd["via_mqtt_copies"]) == (
         False,
         MQ_BD,
+        5,
         4,
-        3,
     )
-    # A's 0x700 via 0x54 is a 200-byte frame; the three via-MQTT copies are 90 bytes each.
+    # A's 0x700 via 0x54 is a 200-byte frame; the four via-MQTT copies are 90 bytes each.
     assert (bd["airtime_ms"], bd["via_mqtt_airtime_ms"]) == (
-        round(3 * LONGFAST_106_MS + LONGFAST_216_MS, 1),
-        round(3 * LONGFAST_106_MS, 1),
+        round(4 * LONGFAST_106_MS + LONGFAST_216_MS, 1),
+        round(4 * LONGFAST_106_MS, 1),
     )
 
 
@@ -2932,8 +2946,8 @@ def test_cli_marks_mqtt_only_nodes_and_via_mqtt_relay_copies(mqtt_db, capsys) ->
     assert "!0a0b0c11  CLIENT       mqtt-only  originated      0" in out["nodes"]
     assert "fail 0  via mqtt 8" in out["nodes"]
     assert "!6600007e  CLIENT       neighbour  originated      0" in out["nodes"]
-    assert "0x54 !6600bd54 (sole_candidate)  copies 4" in out["relays"]
-    assert "  via mqtt 3 (3151.9 ms)" in out["relays"]
+    assert "0x54 !6600bd54 (sole_candidate)  copies 5" in out["relays"]
+    assert "  via mqtt 4 (4202.5 ms)" in out["relays"]
 
 
 def _mqtt(db: Path, **kwargs) -> dict:
@@ -2943,67 +2957,85 @@ def _mqtt(db: Path, **kwargs) -> dict:
 
 def test_each_via_mqtt_packet_enters_at_its_earliest_copy_with_most_hops_left(mqtt_db) -> None:
     """Guards the per-packet gateway pick. MP1 (hop_start 5) was heard first via 0x54 with 4
-    hops left, the most of any copy: one hop from the gateway, so MQ_BD is the gateway or
-    upstream of it. MP2's copy via 0xc7 had all 5 left: MQ_GW put it on air itself. MP3's
-    only copy, via 0x7e, had 2 of 3 left."""
+    hops left, the most of any copy: one hop used, so M1 uplinked it itself and MQ_BD is the
+    downlink gateway. MP3 (2, 1 left via 0x54) the same. 0x730 entered via 0x7e with two
+    hops used: the gateway with M4 a hop from its uplink, or a relay upstream of it. MP2's
+    copy via 0xc7 had all 5 left: non-standard."""
     entries = {p["packet_id"]: p["entry"] for p in _mqtt(mqtt_db)["packet_list"]}
     pick = {
-        pid: (e["relay_byte"], e["hop_limit"], e["hops_from_gateway"], e["gateway"], e["note"])
+        pid: (e["relay_byte"], e["hop_limit"], e["hops_used"], e["uplink_hops_min"], e["gateway"])
         for pid, e in entries.items()
     }
-    assert pick[MP1] == (0x54, 4, 1, "!6600bd54", "the gateway, or upstream of it")
-    assert pick[MP2] == (0xC7, 5, 0, "!66ff00c7", "the gateway")
-    assert pick[MP3] == (0x7E, 2, 1, "!6600007e", "the gateway, or upstream of it")
+    assert pick[MP1] == (0x54, 4, 1, 0, "!6600bd54")
+    assert pick[MP3] == (0x54, 1, 1, 0, "!6600bd54")
+    assert pick[0x721] == (0xC7, 2, 1, 0, "!66ff00c7")
+    assert pick[0x730] == (0x7E, 1, 2, 1, "!6600007e")
+    assert pick[MP2] == (0xC7, 5, 0, None, "!66ff00c7")
+    notes = {pid: e["note"] for pid, e in entries.items()}
+    assert (notes[MP1], notes[0x730]) == ("the gateway", "the gateway, or upstream of it")
     assert entries[MP1]["rx_time_ms"] == T0  # the earlier of the two hop-limit-4 copies
-    assert (entries[MP2]["resolved"], entries[MP2]["direct"]) == (MQ_GW, True)
-    assert set(entries) == {MP1, MP2, MP3, 0x710, 0x721, 0x730}
+    assert (entries[MP1]["nonstandard_hops"], entries[MP1]["resolved"]) == (False, MQ_BD)
+    assert set(entries) == {MP1, MP2, MP3, 0x710, 0x721, 0x730, 0x740}
 
 
 def test_mqtt_ranks_gateway_entry_points_with_evidence_and_confidence(mqtt_db) -> None:
-    """Guards the aggregation. 0xc7 carried three packets from three origins, each with no hops
-    used, and resolves to MQ_GW: the gateway itself, high confidence. 0x7e carried two packets
-    from two origins one hop from the gateway: a consistent entry point, but possibly
-    upstream of it, medium. 0x54 carried one packet from one origin: low."""
+    """Guards the aggregation. 0x54 carried MP1 and MP3, from two origins, each with one hop
+    used, and resolves to MQ_BD: the gateway, high confidence, as on the field data. 0xc7
+    carried three packets, one with one hop used and two with none (non-standard): medium.
+    0x7e and 0xf0 each carried one packet two hops from the origin: low, and possibly
+    upstream of the gateway."""
     r = _mqtt(mqtt_db)
     gws = r["gateways"]
-    assert [g["id"] for g in gws] == ["!66ff00c7", "!6600007e", "!6600bd54"]
+    assert [g["id"] for g in gws] == ["!66ff00c7", "!6600bd54", "!6600007e", "!6600aaf0"]
     summary = [
-        (g["packets"], g["share"], g["origins"], g["direct"], g["hops_from_gateway"]) for g in gws
+        (g["packets"], g["share"], g["origins"], g["gateway_packets"], g["hops_used"]) for g in gws
     ]
     assert summary == [
-        (3, 0.5, 3, True, [0]),
-        (2, 0.333, 2, False, [1]),
-        (1, 0.167, 1, False, [1]),
+        (3, 0.429, 3, 1, [0, 1]),
+        (2, 0.286, 2, 2, [1]),
+        (1, 0.143, 1, 0, [2]),
+        (1, 0.143, 1, 0, [2]),
     ]
-    assert [g["confidence"] for g in gws] == ["high", "medium", "low"]
+    assert [g["uplink_hops_min"] for g in gws] == [[0], [0], [1], [1]]
+    assert [g["confidence"] for g in gws] == ["medium", "high", "low", "low"]
+    assert [(g["nonstandard_hops"], g["nonstandard_packets"]) for g in gws] == [
+        (True, 2),
+        (False, 0),
+        (False, 0),
+        (False, 0),
+    ]
     assert [g["note"] for g in gws] == [
+        "the gateway",
         "the gateway",
         "the gateway, or upstream of it",
         "the gateway, or upstream of it",
     ]
-    c7 = gws[0]
-    assert (c7["nodenum"], c7["relay_byte"], c7["method"], c7["direct_packets"]) == (
-        MQ_GW,
-        0xC7,
-        "sole_candidate",
-        3,
-    )
-    assert c7["evidence"] == [
-        "3 via-MQTT packets from 3 origins entered at relay byte 0xc7",
-        "3 with no hops used: it put them on air itself",
+    bd = gws[1]
+    assert (bd["nodenum"], bd["relay_byte"], bd["method"]) == (MQ_BD, 0x54, "sole_candidate")
+    assert bd["evidence"] == [
+        "2 via-MQTT packets from 2 origins entered at relay byte 0x54",
+        "2 entered with one hop used: an origin uplinked its own packet and this node put it"
+        " on air",
         "relay byte resolved by sole_candidate",
     ]
-    assert gws[1]["evidence"][1] == (
-        "fewest hops used at entry 1: the gateway, or the relay nearest us on its side"
+    assert gws[0]["evidence"][2] == (
+        "2 entered with no hops used: a gateway that doesn't decrement, or non-standard firmware"
     )
-    assert (r["packets"], r["copies"], r["unknown_entry_packets"]) == (6, 12, 0)
+    assert gws[2]["evidence"][1] == (
+        "fewest hops used at entry 2: the gateway with the origin further from its uplink, or"
+        " a relay upstream of it"
+    )
+    assert (r["packets"], r["copies"], r["unknown_entry_packets"]) == (7, 13, 0)
+    assert any(n.startswith("nonstandard_hops:") for n in r["notes"])
 
 
-def test_an_unresolved_entry_byte_is_a_direct_gateway_of_medium_confidence(tmp_path) -> None:
-    """Guards confidence without a node: two nodes share 0xc7, so a packet put on air with no
-    hops used under that byte proves a gateway but not which; its id is relay:0xc7."""
+def test_gateway_packets_via_an_unresolved_byte_are_not_high_confidence(tmp_path) -> None:
+    """Guards confidence without a node: two nodes share 0xc7, so two packets entering with
+    one hop used under that byte prove a gateway but not which; its id is relay:0xc7 and it
+    rates medium on its two origins alone."""
     frames = [
-        (0, M1, BCAST, MP2, 5, 5, 0xC7, -9.0, -108, 90, 1, 1, 1),
+        (0, M1, BCAST, 0x831, 5, 4, 0xC7, -9.0, -108, 90, 1, 1, 1),
+        (60000, M2, BCAST, 0x832, 3, 2, 0xC7, -9.0, -108, 90, 1, 1, 1),
     ]
     db = _build(
         tmp_path / "u.db",
@@ -3013,36 +3045,45 @@ def test_an_unresolved_entry_byte_is_a_direct_gateway_of_medium_confidence(tmp_p
         reports=[],
     )
     (g,) = _mqtt(db)["gateways"]
-    assert (g["id"], g["nodenum"], g["method"], g["direct"], g["confidence"]) == (
+    assert (g["id"], g["nodenum"], g["method"], g["gateway_packets"], g["confidence"]) == (
         "relay:0xc7",
         None,
         "ambiguous",
-        True,
+        2,
         "medium",
     )
+    assert g["note"] == "the gateway"
     assert g["evidence"][2] == "relay byte unresolved (ambiguous, 2 candidates)"
 
 
 def _small_mqtt_db(path: Path, frames: list[tuple]) -> Path:
     nodes = [(US, ROLE_CLIENT, 43), (M1, ROLE_CLIENT, 9), (M2, ROLE_CLIENT, 9)]
-    nodes += [(MQ_BD, ROLE_CLIENT, 9), (MQ_BASE, ROLE_CLIENT, 9)]
+    nodes += [(MQ_BD, ROLE_CLIENT, 9), (MQ_BASE, ROLE_CLIENT, 9), (MQ_GW, ROLE_CLIENT, 9)]
     return _build(path, frames=frames, nodes=nodes, hops=[], reports=[])
 
 
-def test_many_packets_from_one_origin_leave_an_upstream_entry_point_low(tmp_path) -> None:
-    """Guards the origins rule: two packets from M1 alone entering one hop from the gateway at
-    0x54 could be one node's route, not a gateway's, so confidence stays low; one packet each
-    from M1 and M2 at 0x7e is a shared entry point, medium."""
+def test_mqtt_confidence_rests_on_gateway_packets_then_origins(tmp_path) -> None:
+    """Guards the confidence rules. Two packets from M1 alone entering two hops from it at 0x54
+    could be one node's route, not a gateway's: low. One packet each from M1 and M2 at 0x7e is
+    a shared entry point: medium. One packet from M1 entering at 0xc7 with one hop used names
+    MQ_GW as the gateway, but once: medium."""
     frames = [
-        (0, M1, BCAST, 0x801, 5, 4, 0x54, -12.0, -113, 90, 1, 1, 1),
-        (60000, M1, BCAST, 0x802, 5, 4, 0x54, -12.0, -113, 90, 1, 1, 1),
-        (120000, M1, BCAST, 0x803, 3, 2, 0x7E, -19.0, -120, 90, 1, 1, 1),
-        (180000, M2, BCAST, 0x804, 3, 2, 0x7E, -19.0, -120, 90, 1, 1, 1),
+        (0, M1, BCAST, 0x801, 5, 3, 0x54, -12.0, -113, 90, 1, 1, 1),
+        (60000, M1, BCAST, 0x802, 5, 3, 0x54, -12.0, -113, 90, 1, 1, 1),
+        (120000, M1, BCAST, 0x803, 3, 1, 0x7E, -19.0, -120, 90, 1, 1, 1),
+        (180000, M2, BCAST, 0x804, 3, 1, 0x7E, -19.0, -120, 90, 1, 1, 1),
+        (240000, M1, BCAST, 0x805, 3, 2, 0xC7, -9.0, -108, 90, 1, 1, 1),
     ]
     gws = _by(_mqtt(_small_mqtt_db(tmp_path / "o.db", frames))["gateways"], "id")
-    bd, base = gws["!6600bd54"], gws["!6600007e"]
-    assert (bd["packets"], bd["origins"], bd["confidence"]) == (2, 1, "low")
-    assert (base["packets"], base["origins"], base["confidence"]) == (2, 2, "medium")
+    rated = {
+        k: (g["packets"], g["origins"], g["gateway_packets"], g["confidence"])
+        for k, g in gws.items()
+    }
+    assert rated == {
+        "!6600bd54": (2, 1, 0, "low"),
+        "!6600007e": (2, 2, 0, "medium"),
+        "!66ff00c7": (1, 1, 1, "medium"),
+    }
 
 
 def test_a_packet_without_hops_or_a_relay_byte_has_no_entry_point(tmp_path) -> None:
@@ -3081,9 +3122,10 @@ def test_a_reinjection_needs_one_hop_limit_and_no_next_hop(tmp_path) -> None:
 
 
 def test_a_byte_carrying_a_via_mqtt_packet_twice_is_a_reinjection(mqtt_db) -> None:
-    """Guards re-injection: 0x54 carried MP1 twice at hop limit 4, 17 s apart. That is MQTT
-    delivering the packet twice, so it is reported on MP1's entry point, not as a collision.
-    Copies via different bytes or hop limits (MP1's 0x98 and 0x08 at 1) are no re-injection."""
+    """Guards re-injection: 0x54 carried MP1 twice at hop limit 4, 17 s apart. MQTT delivered it
+    twice or the gateway retransmitted its own copy; the note names both causes and neither
+    is a collision. Copies via different bytes or hop limits (MP1's 0x98 and 0x08 at 1) are
+    no re-injection."""
     r = _mqtt(mqtt_db)
     gws = _by(r["gateways"], "id")
     assert gws["!6600bd54"]["reinjections"] == {
@@ -3104,16 +3146,17 @@ def test_a_byte_carrying_a_via_mqtt_packet_twice_is_a_reinjection(mqtt_db) -> No
     packets = {p["packet_id"]: p["reinjections"] for p in r["packet_list"]}
     assert packets[MP1] == [{"relay_byte": 0x54, "hop_limit": 4, "copies": 2, "dt_ms": 17000}]
     assert packets[MP2] == []
-    assert any(n.startswith("reinjections:") for n in r["notes"])
+    (note,) = [n for n in r["notes"] if n.startswith("reinjections:")]
+    assert "MQTT delivered it twice, or the gateway retransmitted its own copy" in note
 
 
 def test_mqtt_sorts_each_gateways_origins_into_mqtt_only_and_also_rf(mqtt_db) -> None:
-    """Guards reachability. M1 and M2 were heard only via MQTT and NodeDB never heard them over
-    RF: mqtt_only, named from NodeDB. M3 also sent a frame over RF, MQ_GW transmitted to us,
-    and NodeDB heard M4 over RF: each is also_rf, with how we know."""
+    """Guards reachability. M1, M2 and M5 were heard only via MQTT and NodeDB never heard them
+    over RF: mqtt_only, named from NodeDB. M3 also sent a frame over RF, MQ_GW transmitted to
+    us, and NodeDB heard M4 over RF: each is also_rf, with how we know."""
     r = _mqtt(mqtt_db)
     gws = _by(r["gateways"], "id")
-    c7, base, bd = gws["!66ff00c7"], gws["!6600007e"], gws["!6600bd54"]
+    c7, bd, base = gws["!66ff00c7"], gws["!6600bd54"], gws["!6600007e"]
     assert [(o["nodenum"], o["short_name"], o["packets"]) for o in c7["mqtt_only"]] == [
         (M1, "RM1", 1)
     ]
@@ -3121,26 +3164,30 @@ def test_mqtt_sorts_each_gateways_origins_into_mqtt_only_and_also_rf(mqtt_db) ->
         (M3, "rf_frames"),
         (MQ_GW, "neighbour"),
     ]
-    assert [(o["nodenum"], o["long_name"]) for o in base["mqtt_only"]] == [(M2, "Remote Two")]
+    assert [(o["nodenum"], o["long_name"]) for o in bd["mqtt_only"]] == [
+        (M1, "Remote One"),
+        (M2, "Remote Two"),
+    ]
+    assert (bd["also_rf"], base["mqtt_only"]) == ([], [])
     assert [(o["nodenum"], o["rf"]) for o in base["also_rf"]] == [(M4, "nodedb_heard_rf")]
-    assert [o["nodenum"] for o in bd["mqtt_only"]] == [M1]
     assert (bd["mqtt_only"][0]["first_heard_ms"], bd["mqtt_only"][0]["last_heard_ms"]) == (
         T0,
         T0,
     )
-    assert (r["mqtt_only_origins"], r["also_rf_origins"]) == (2, 3)
+    assert [o["nodenum"] for o in gws["!6600aaf0"]["mqtt_only"]] == [M5]
+    assert (r["mqtt_only_origins"], r["also_rf_origins"]) == (3, 3)
 
 
 def test_nodes_and_topology_place_mqtt_only_nodes_behind_their_gateway(mqtt_db) -> None:
-    """Guards the map: M1 and M2 are mqtt_only nodes, not RF origins, with the entry points
+    """Guards the map: M1, M2 and M5 are mqtt_only nodes, not RF origins, with the entry points
     they came through, most packets first (M1's tie goes to the busier MQ_GW). Topology draws
-    an mqtt link from each to its entry point, direct only for MQ_GW. Nodes seen both ways
-    keep their kind and still list their gateway."""
+    an mqtt link from each to its entry point, `gateway` true where a packet entered with one
+    hop used. Nodes seen both ways keep their kind and still list their gateway."""
     with meshmap.open_db(mqtt_db) as m:
         nodes = _by(m.nodes()["nodes"], "nodenum")
         top = m.topology()
     assert nodes[M1]["mqtt_gateways"] == ["!66ff00c7", "!6600bd54"]
-    assert (nodes[M2]["mqtt_only"], nodes[M2]["mqtt_gateways"]) == (True, ["!6600007e"])
+    assert (nodes[M2]["mqtt_only"], nodes[M2]["mqtt_gateways"]) == (True, ["!6600bd54"])
     assert (nodes[M4]["mqtt_only"], nodes[M4]["mqtt_gateways"]) == (False, ["!6600007e"])
     assert (nodes[M3]["mqtt_only"], nodes[M3]["neighbour"]) == (False, True)
     assert nodes[A]["mqtt_gateways"] == []
@@ -3151,42 +3198,45 @@ def test_nodes_and_topology_place_mqtt_only_nodes_behind_their_gateway(mqtt_db) 
     assert graph["!0a0b0c13"]["mqtt_gateways"] == ["!66ff00c7"]
     assert "!0a0b0c14" not in graph
     mqtt = [
-        (k["source"], k["target"], k["count"], k["direct"])
+        (k["source"], k["target"], k["count"], k["gateway"], k["note"])
         for k in top["links"]
         if k["kind"] == "mqtt"
     ]
     assert mqtt == [
-        ("!0a0b0c11", "!6600bd54", 1, False),
-        ("!0a0b0c11", "!66ff00c7", 1, True),
-        ("!0a0b0c12", "!6600007e", 1, False),
+        ("!0a0b0c11", "!6600bd54", 1, True, "the gateway"),
+        ("!0a0b0c11", "!66ff00c7", 1, True, "the gateway"),
+        ("!0a0b0c12", "!6600bd54", 1, True, "the gateway"),
+        ("!0a0b0c15", "!6600aaf0", 1, False, "the gateway, or upstream of it"),
     ]
-    assert top["node_counts"]["mqtt_only"] == 2
-    assert any(n.startswith("2 mqtt_only nodes") for n in top["notes"])
+    assert top["node_counts"]["mqtt_only"] == 3
+    assert any(n.startswith("3 mqtt_only nodes") for n in top["notes"])
 
 
 def test_mqtt_gives_each_relays_share_of_airtime_on_via_mqtt_traffic(mqtt_db) -> None:
-    """Guards the airtime share: 0x54 spent 3 of its 4 copies on via-MQTT traffic, but its one
-    other copy is a longer frame, so only 3152 of its 5022 ms of airtime; 0x7e and 0xc7
-    carried nothing else."""
-    air = _by(_mqtt(mqtt_db)["airtime"], "relay_byte")
+    """Guards the airtime share: 0x54 spent 4 of its 5 copies on via-MQTT traffic, but its one
+    other copy is a longer frame, so only 4202 of its 6072 ms of airtime; 0x7e and 0xc7
+    carried nothing else. The note says a node ignoring MQTT never relays it."""
+    r = _mqtt(mqtt_db)
+    air = _by(r["airtime"], "relay_byte")
     bd = air[0x54]
     assert (bd["copies"], bd["via_mqtt_copies"], bd["copy_share"], bd["airtime_share"]) == (
+        5,
         4,
-        3,
-        0.75,
-        0.628,
+        0.8,
+        0.692,
     )
     assert (bd["airtime_ms"], bd["via_mqtt_airtime_ms"]) == (
-        round(3 * LONGFAST_106_MS + LONGFAST_216_MS, 1),
-        round(3 * LONGFAST_106_MS, 1),
+        round(4 * LONGFAST_106_MS + LONGFAST_216_MS, 1),
+        round(4 * LONGFAST_106_MS, 1),
     )
     assert (air[0x7E]["airtime_share"], air[0xC7]["airtime_share"]) == (1.0, 1.0)
-    assert (air[0x7E]["copies"], air[0xC7]["copies"]) == (3, 3)
+    assert (air[0x7E]["copies"], air[0xC7]["copies"]) == (2, 1)
+    assert any("lora.ignore_mqtt" in n for n in r["notes"])
 
 
 def test_mqtt_counts_copies_and_packets_per_bucket_by_origin_and_gateway(mqtt_db) -> None:
     """Guards the buckets, 60 s wide: a packet counts in the bucket of its entry copy, each
-    copy in its own. MP1's six copies fall in the first; 0x721 and 0x730 share the last."""
+    copy in its own. MP1's six copies fall in the first; 0x721 and 0x730 share one."""
     r = _mqtt(mqtt_db, bucket_s=60)
     rows = {
         b["start_ms"] - T0: (b["copies"], b["packets"], b["by_origin"], b["by_gateway"])
@@ -3195,7 +3245,7 @@ def test_mqtt_counts_copies_and_packets_per_bucket_by_origin_and_gateway(mqtt_db
     assert rows == {
         0: (6, 1, [{"id": "!0a0b0c11", "packets": 1}], [{"id": "!6600bd54", "packets": 1}]),
         60000: (2, 1, [{"id": "!0a0b0c11", "packets": 1}], [{"id": "!66ff00c7", "packets": 1}]),
-        120000: (1, 1, [{"id": "!0a0b0c12", "packets": 1}], [{"id": "!6600007e", "packets": 1}]),
+        120000: (1, 1, [{"id": "!0a0b0c12", "packets": 1}], [{"id": "!6600bd54", "packets": 1}]),
         180000: (1, 1, [{"id": "!66ff00c7", "packets": 1}], [{"id": "!66ff00c7", "packets": 1}]),
         240000: (
             2,
@@ -3203,39 +3253,65 @@ def test_mqtt_counts_copies_and_packets_per_bucket_by_origin_and_gateway(mqtt_db
             [{"id": "!0a0b0c13", "packets": 1}, {"id": "!0a0b0c14", "packets": 1}],
             [{"id": "!6600007e", "packets": 1}, {"id": "!66ff00c7", "packets": 1}],
         ),
+        300000: (1, 1, [{"id": "!0a0b0c15", "packets": 1}], [{"id": "!6600aaf0", "packets": 1}]),
     }
     with pytest.raises(meshmap.MeshMapError, match="bucket_s"):
         _mqtt(mqtt_db, bucket_s=10)
 
 
+def test_mqtt_notes_only_the_splits_of_bytes_that_carried_mqtt(tmp_path) -> None:
+    """Guards the notes: 0xf0 is split by elimination on the field-capture fixture. With a
+    via-MQTT packet entering only via 0x54, meshmap_mqtt does not repeat that note; with one
+    via 0xf0, it does."""
+    notes = {}
+    for byte in (0x54, 0xF0):
+        path = _field_f0_db(tmp_path / f"f{byte}.db", n1_direct_snr=None, n1_tr_snr=0.0)
+        with sqlite3.connect(path) as conn:
+            conn.execute(
+                "INSERT INTO rx_frame(rx_time_ms, sender, destination, packet_id, hop_start,"
+                " hop_limit, relay_byte, next_hop_byte, transport, snr, rssi, size, portnum,"
+                " decoded, via_mqtt) VALUES (?, ?, ?, 0x850, 3, 2, ?, 0, 1, 5.75, -40, 90, 1, 1,"
+                " 1)",
+                (T0 + 1000, M1, BCAST, byte),
+            )
+        notes[byte] = _mqtt(path)["notes"]
+    assert not any("split by elimination" in n for n in notes[0x54])
+    assert any("0xf0 split by elimination" in n for n in notes[0xF0])
+
+
 def test_cli_prints_mqtt_gateways_their_origins_and_airtime(mqtt_db, capsys) -> None:
-    """Guards `meshmap mqtt`: each gateway with its confidence and share, its origins, the
-    re-injection and each relay's via-MQTT airtime share; and `meshmap topology` printing
-    mqtt_only nodes and their mqtt links."""
+    """Guards `meshmap mqtt`: each gateway with its confidence, share, hops used and uplink
+    bound, its origins, the non-standard flag, the re-injection and each relay's via-MQTT
+    airtime share; and `meshmap topology` printing mqtt_only nodes and their mqtt links."""
     from meshtastic_mcp import __main__ as cli
 
     with pytest.raises(SystemExit):
         cli.main(["meshmap", "mqtt", "--db", str(mqtt_db)])
     out = capsys.readouterr().out
-    assert "  via-MQTT copies 12  packets 6  mqtt-only origins 2  also over RF 3" in out
+    assert "  via-MQTT copies 13  packets 7  mqtt-only origins 3  also over RF 3" in out
     assert (
-        "  gateway !66ff00c7 (0xc7 sole_candidate)  HIGH  packets 3 (50%)  origins 3"
-        "  hops [0]: the gateway" in out
+        "  gateway !6600bd54 (0x54 sole_candidate)  HIGH  packets 2 (29%)  origins 2"
+        "  hops used [1] (uplink >= [0]): the gateway\n" in out
     )
     assert (
-        "  gateway !6600007e (0x7e sole_candidate)  MEDIUM  packets 2 (33%)  origins 2"
-        "  hops [1]: the gateway, or upstream of it" in out
+        "  gateway !66ff00c7 (0xc7 sole_candidate)  MEDIUM  packets 3 (43%)  origins 3"
+        "  hops used [0, 1] (uplink >= [0]): the gateway\n"
+        "    NONSTANDARD HOPS: 2 entered with no hops used\n" in out
     )
-    assert "    mqtt-only !0a0b0c11 RM1  packets 1" in out
+    assert (
+        "  gateway !6600007e (0x7e sole_candidate)  LOW  packets 1 (14%)  origins 1"
+        "  hops used [2] (uplink >= [1]): the gateway, or upstream of it" in out
+    )
+    assert "    mqtt-only !0a0b0c12 RM2  packets 1" in out
     assert "    also RF   !0a0b0c14 RM4  packets 1  (nodedb_heard_rf)" in out
     assert "    reinjections: 1 packet\n" in out
-    assert "  relay 0x54 !6600bd54  via mqtt 3/4 copies  airtime 3151.9/5021.7 ms (63%)" in out
+    assert "  relay 0x54 !6600bd54  via mqtt 4/5 copies  airtime 4202.5/6072.3 ms (69%)" in out
     with pytest.raises(SystemExit):
         cli.main(["meshmap", "topology", "--db", str(mqtt_db)])
     out = capsys.readouterr().out
     assert "  mqtt_only           !0a0b0c11    RM1    CLIENT" in out
-    assert "  !0a0b0c11 ~> !66ff00c7  mqtt  count 1  (the gateway)\n" in out
-    assert "  !0a0b0c12 ~> !6600007e  mqtt  count 1  (the gateway, or upstream of it)" in out
+    assert "  !0a0b0c12 ~> !6600bd54  mqtt  count 1  (the gateway)\n" in out
+    assert "  !0a0b0c15 ~> !6600aaf0  mqtt  count 1  (the gateway, or upstream of it)" in out
 
 
 # ---------- packet and redundancy -----------------------------------------------

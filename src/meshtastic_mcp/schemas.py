@@ -623,6 +623,13 @@ _MQTT_GATEWAYS = Annotated[
 ]
 
 
+_MQTT_ENTRY_NOTE = Literal[
+    "the gateway",
+    "the gateway, or upstream of it",
+    "no hops used: a gateway that doesn't decrement, or non-standard firmware",
+]
+
+
 _DISTANCE = Annotated[
     float | None,
     Field(description="m, great-circle between the two positions; null without both"),
@@ -697,7 +704,7 @@ class MeshmapNode(TypedDict):
     ]
     relayed_copies: Annotated[
         int,
-        Field(description="copies it relayed to us, or put on air as a via-MQTT gateway"),
+        Field(description="copies it relayed to us, a via-MQTT gateway's rebroadcasts included"),
     ]
     via_mqtt_copies: _VIA_MQTT_COPIES
     origin_hops: Annotated[
@@ -971,15 +978,16 @@ class MeshmapGraphLink(TypedDict):
         Annotated[MeshmapStats | None, Field(description="how the neighbour heard us")]
     ]
     count: NotRequired[int]
-    direct: NotRequired[
+    gateway: NotRequired[
         Annotated[
             bool,
             Field(
-                description="mqtt: the target put packets on air itself (the gateway); false:"
-                " the gateway, or the relay nearest us on its side"
+                description="mqtt: some packet entered at the target with one hop used, so it"
+                " is the gateway; false: the gateway, or upstream of it"
             ),
         ]
     ]
+    note: NotRequired[Annotated[_MQTT_ENTRY_NOTE, Field(description="mqtt: the target's note")]]
     hops_used: NotRequired[list[int]]
     distance_m: _DISTANCE
     distance_uncertainty_m: _DISTANCE_UNCERTAINTY
@@ -1518,6 +1526,13 @@ class MeshmapCopy(TypedDict):
     hop_limit: int | None
     hops_used: int | None
     direct: bool
+    nonstandard_hops: Annotated[
+        bool,
+        Field(
+            description="a via-MQTT copy with no hops used: a gateway that doesn't decrement,"
+            " or non-standard firmware; never counted as relayed"
+        ),
+    ]
     relay: MeshmapRelayRef | None
     snr: float | None
     rssi: int | None
@@ -1604,14 +1619,27 @@ class MeshmapMqttEntry(TypedDict):
     rx_time_iso: str | None
     relay_byte: int
     hop_limit: int
-    hops_from_gateway: Annotated[int, Field(description="hop_start - hop_limit of this copy")]
+    hops_used: Annotated[
+        int,
+        Field(
+            description="hop_start - hop_limit of this copy: 1 is the gateway itself (the origin"
+            " uplinked its own packet); more, the gateway or upstream of it; 0 non-standard"
+        ),
+    ]
+    uplink_hops_min: Annotated[
+        int | None,
+        Field(
+            description="hops_used - 1: the fewest hops the uplink gateway can have been from the"
+            " origin; null when hops_used is 0"
+        ),
+    ]
+    nonstandard_hops: bool
     snr: float | None
     gateway: Annotated[str, Field(description="the gateway entry point's id")]
     resolved: int | None
     resolved_id: str | None
     method: _RESOLUTION_METHOD
-    direct: Annotated[bool, Field(description="no hops used: the gateway put it on air to us")]
-    note: Literal["the gateway", "the gateway, or upstream of it"]
+    note: _MQTT_ENTRY_NOTE
 
 
 class MeshmapMqttReinjection(TypedDict):
@@ -1635,7 +1663,10 @@ class MeshmapMqttPacket(TypedDict):
     ]
     reinjections: Annotated[
         list[MeshmapMqttReinjection],
-        Field(description="one relay byte, one hop limit, several copies: delivered twice"),
+        Field(
+            description="one relay byte, one hop limit, several copies: MQTT delivered it twice,"
+            " or the gateway retransmitted its own copy"
+        ),
     ]
 
 
@@ -1681,23 +1712,31 @@ class MeshmapMqttGateway(TypedDict):
     packets: int
     share: Annotated[float, Field(description="of all via-MQTT packets with an entry point")]
     origins: Annotated[int, Field(description="distinct origins whose packets entered here")]
-    direct: Annotated[
-        bool, Field(description="some packet entered with no hops used: this is the gateway")
+    gateway_packets: Annotated[
+        int, Field(description="packets that entered with one hop used: proof of the gateway")
     ]
-    direct_packets: int
-    hops_from_gateway: Annotated[list[int], Field(description="hops used at entry, each seen")]
-    note: Literal["the gateway", "the gateway, or upstream of it"]
+    nonstandard_packets: Annotated[int, Field(description="packets that entered with no hops")]
+    nonstandard_hops: bool
+    hops_used: Annotated[list[int], Field(description="hops used at entry, each seen")]
+    uplink_hops_min: Annotated[
+        list[int], Field(description="each hops_used - 1 seen: lower bounds on origin -> uplink")
+    ]
+    note: _MQTT_ENTRY_NOTE
     confidence: Annotated[
         Literal["high", "medium", "low"],
         Field(
-            description="high: direct and resolved; medium: direct but unresolved, or packets"
-            " from at least thresholds.min_origins origins; low otherwise"
+            description="high: at least thresholds.high_gateway_packets gateway_packets via a"
+            " byte that resolves to a node; medium: one such packet, or packets from at least"
+            " thresholds.min_origins origins; low otherwise"
         ),
     ]
     evidence: list[str]
     reinjections: Annotated[
         MeshmapMqttReinjections,
-        Field(description="packets one byte carried twice at one hop limit: not a collision"),
+        Field(
+            description="packets one byte carried twice at one hop limit (MQTT delivered it"
+            " twice, or the gateway retransmitted its own copy): not a collision"
+        ),
     ]
     mqtt_only: Annotated[
         list[MeshmapMqttOrigin], Field(description="origins heard only through MQTT")
@@ -1736,6 +1775,7 @@ class MeshmapMqttBucket(TypedDict):
 
 
 class MeshmapMqttThresholds(TypedDict):
+    high_gateway_packets: int
     min_origins: int
 
 
@@ -1754,7 +1794,11 @@ class MeshmapMqtt(_MeshmapWindow):
     gateways: Annotated[list[MeshmapMqttGateway], Field(description="most packets first")]
     airtime: Annotated[
         list[MeshmapMqttAirtime],
-        Field(description="per relay byte with via-MQTT copies: the share they take"),
+        Field(
+            description="per relay byte with via-MQTT copies: the share they take; a node with"
+            " lora.ignore_mqtt drops via-MQTT packets, so one that never relays them may have it"
+            " set"
+        ),
     ]
     buckets: list[MeshmapMqttBucket]
     packet_list: list[MeshmapMqttPacket]

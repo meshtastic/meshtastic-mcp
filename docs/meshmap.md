@@ -86,40 +86,53 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   SNR are a real RF last hop, so relay attribution, neighbours, links, link quality, noise
   floor, mobility, relays (airtime, first, sole and redundant counts) and CRC-failed frame
   matching all count it; results that do say how many in `via_mqtt_copies`, and `notes`
-  reads "includes N via-MQTT copies". Its hop fields describe the trip from the gateway,
-  not from the origin, so origin-side results leave it out: origin hops and `hops_used`,
-  direct reception and `direct_delivery`, `frames_originated` and paths from an origin to its
-  first relay. One exception: a via-MQTT copy with `hop_start` = `hop_limit` was transmitted
-  by the gateway itself, so it makes the node its relay byte names a neighbour (as a relayed
-  copy), never the origin. `meshmap_nodes` counts a node's via-MQTT frames in
+  reads "includes N via-MQTT copies". Its hop fields add the origin's path to its uplink
+  gateway to the downlink path, so origin-side results leave it out: origin hops and
+  `hops_used`, direct reception and `direct_delivery`, `frames_originated` and paths from an
+  origin to its first relay. A downlink gateway rebroadcasts one hop down like any relay, so a
+  via-MQTT copy with `hop_start` = `hop_limit` comes from no standard gateway: it attributes
+  nothing and is flagged `nonstandard_hops` (on its `meshmap_packet` copy and its entry point).
+  `meshmap_nodes` counts a node's via-MQTT frames in
   `via_mqtt_frames`. `mqtt_only` is true for a node heard via MQTT that sent no LoRa frame of
   its own without `via_mqtt` in the window, transmitted nothing to us (no neighbour) and has no
   nodedb row with `heard_rf` 1; `mqtt_gateways` lists the entry points (see Via-MQTT gateway)
   its via-MQTT packets came through, most packets first, then the busier entry point.
-- **Via-MQTT gateway**: a gateway puts a packet it downlinked from MQTT on air under its own
-  relay byte with `hop_limit` = `hop_start`, and each relay after it lowers `hop_limit`. A
-  packet's entry copy is its earliest via-MQTT copy with the most hops left; its relay byte,
-  attributed as links do, is the packet's entry point (`id` the node, or `relay:0xNN`
-  unresolved). With no hops used it is the gateway (`direct`, note "the gateway"); otherwise the
-  gateway, or the relay nearest us on its side (note "the gateway, or upstream of it").
-  `hops_from_gateway` is `hop_start` − `hop_limit` of the entry copy. Packets with no hop fields
-  or relay byte 0 have no entry point (`unknown_entry_packets`). `meshmap_mqtt` aggregates
-  entry points over packets: `packets`, `share` of the packets with an entry point, distinct
-  `origins`, and `confidence`:
+- **Via-MQTT gateway**: a gateway that downlinks a packet from MQTT keeps the `hop_start` and
+  `hop_limit` of the envelope, which the uplink gateway published after the origin -> uplink
+  path, and rebroadcasts it one hop down under its own relay byte; each relay after it lowers
+  `hop_limit` again. A packet's entry copy is its earliest via-MQTT copy with the most hops
+  left; its relay byte, attributed as links do, is the packet's entry point (`id` the node, or
+  `relay:0xNN` unresolved). The entry copy's `hops_used` (`hop_start` − `hop_limit`) says:
+
+  | `hops_used` | `note` |
+  | --- | --- |
+  | 1 | "the gateway": the origin uplinked its own packet, and this node downlinked it |
+  | 2 or more | "the gateway, or upstream of it": the gateway with the origin further from its uplink, or a relay upstream of the gateway |
+  | 0 | `nonstandard_hops`: a gateway that doesn't decrement, or non-standard firmware |
+
+  `uplink_hops_min` (`hops_used` − 1) is the fewest hops the uplink gateway can have been from
+  the origin. Packets with no hop fields or relay byte 0 have no entry point
+  (`unknown_entry_packets`). `meshmap_mqtt` aggregates entry points over packets: `packets`,
+  `share` of the packets with an entry point, distinct `origins`, `gateway_packets` (entered
+  with one hop used), `hops_used` and `uplink_hops_min` seen, `nonstandard_hops`, and
+  `confidence`:
 
   | Confidence | When |
   | --- | --- |
-  | `high` | some packet entered with no hops used and the byte resolves to a node |
-  | `medium` | no hops used but the byte is unresolved, or packets from at least `min_origins` (2) origins |
+  | `high` | at least `high_gateway_packets` (2) gateway packets, via a byte that resolves to a node |
+  | `medium` | one such packet, or packets from at least `min_origins` (2) origins |
   | `low` | otherwise: one origin's packets could be its own route |
 
   `evidence` says which. `reinjections` counts packets in which one relay byte carried two or
-  more copies at one hop limit, none naming a next hop: MQTT delivering the packet twice, never
-  proof of a relay-byte collision. Each entry point lists its origins as `mqtt_only` (as above)
+  more copies at one hop limit, none naming a next hop: MQTT delivered the packet twice, or the
+  gateway retransmitted its own copy (e.g. after a missed implicit ACK); never proof of a
+  relay-byte collision. Each entry point lists its origins as `mqtt_only` (as above)
   or `also_rf` with `rf`: `rf_frames` (its own LoRa frames without `via_mqtt`), `neighbour` or
   `nodedb_heard_rf`. `airtime` gives each relay byte with via-MQTT copies its `copy_share` and
-  `airtime_share` of those copies. Buckets count each copy at its time and each packet at its
-  entry copy's.
+  `airtime_share` of those copies; a node with `lora.ignore_mqtt` drops via-MQTT packets, so a
+  neighbour that never relays MQTT traffic may simply have that set. Buckets count each copy at
+  its time and each packet at its entry copy's. Notes on relay-byte splits cover only bytes that
+  carried a via-MQTT copy.
 - **Relay byte**: the low byte of the last relay's node number. Byte 0 means unknown and is
   counted as `unknown_relay_copies`. Candidates are the known nodes with that low byte (the
   `node` and `nodedb` tables and traceroute hops, never our own node, even though nodedb has a
@@ -198,7 +211,7 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   direct). Topology nodes and link quality entries carry `origin_hops` too.
 - **Topology**: a neighbour (above) is kind `neighbour`; an unresolved byte is an
   `ambiguous_neighbour` with id `relay:0xNN`. An `mqtt_only` node is kind `mqtt_only`, with an
-  `mqtt` link (`count` packets, `direct` as the entry point's) to each entry point it came
+  `mqtt` link (`count` packets; `gateway` and `note` as the entry point's) to each entry point it came
   through; every node carries `mqtt_gateways`. An origin is a node heard only through relays
   that never relayed a copy attributed to it. A neighbour link's `outbound_snr` is the SNR a traceroute hop recorded
   at that neighbour right after our node: how it heard us. Without a session row our node is
@@ -227,7 +240,8 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   `repeat_in_packet` gives `packets` and up to three examples (`snr` and `hop_limit` per copy,
   `dt_ms` from first to last). A next-hop relay retransmits its own copy unchanged, so copies
   with one hop limit count only when none names a next hop. Via-MQTT copies never count:
-  MQTT can deliver one packet twice, and a relay rebroadcasts each delivery. The proof outranks an SNR split
+  MQTT can deliver one packet twice, or a gateway retransmit its own copy, and a relay
+  rebroadcasts each. The proof outranks an SNR split
   as evidence that a collision exists, but does not say which nodes.
 - **Airtime**: `rx_frame.airtime_ms` when meshtasticd wrote it, else Semtech's LoRa formula
   with the session's spreading factor, bandwidth, coding rate and preamble, payload = `size` +
