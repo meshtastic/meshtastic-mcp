@@ -46,7 +46,8 @@ and ISO. Lists are capped by `limit`; check `truncated`.
   `nodedb_direct` (the only 0-hop radio neighbour in meshtasticd's NodeDB) >
   `sole_candidate` (the only known node with that byte). `ambiguous` / `no_candidate` leave
   it null. Treat `possible_collision` as two nodes sharing the byte; `snr_clusters` shows the
-  two SNR groups. When each group lines up with a different candidate's own SNR, the byte is
+  two SNR groups. When each group lines up with a different candidate's own SNR (NodeDB's
+  counts only for a 0-hop node; further out it is the last relay's), the byte is
   split (`split`, `split_nodes`, method `snr_split`) and links follow the split; otherwise
   `outlier_copies` / `outlier_frames` count the copies left out of the link's SNR. Byte 0
   means unknown. Until NodeDB is first snapshotted, relays that never send a frame of their

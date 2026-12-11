@@ -633,6 +633,33 @@ def test_pi_relay_byte_0xf0_splits_48_to_1_by_nodedb_snr(pi_db) -> None:
     assert _by(topo["nodes"], "id")["!e66788f0"]["kind"] == "neighbour"
 
 
+def test_a_multi_hop_nodes_nodedb_snr_is_not_evidence_for_an_snr_split(tmp_path) -> None:
+    # Same 0xf0 capture, but N2 is 3 hops away. NodeDB's snr for a node heard through relays
+    # is the last relay copy's (on the Pi every 2-7 hop node read about +6 dB, the relay's),
+    # so N2's +6.5 must not claim the main cluster and the byte stays unsplit.
+    frames = [
+        (100 + i, ORIG, 0xFFFFFFFF, 10 + i, 3, 2, 0xF0, snr, -85, 40, 1, 1)
+        for i, snr in enumerate(PI_SNRS)
+    ] + [(200, ORIG, 0xFFFFFFFF, 99, 3, 2, 0xF0, -20.25, -126, 40, 1, 1)]
+    path = _build(
+        tmp_path / "multihop.db",
+        frames=frames,
+        nodes=[],
+        hops=[],
+        reports=[],
+        nodedb=[
+            (N1, "d8ac node", "d8ac", 9, ROLE_CLIENT, 0, 1, -20.5),
+            (N2, "far node", "far", 9, ROLE_CLIENT, 3, 1, 6.5),
+        ],
+    )
+    with meshmap.open_db(path) as db:
+        f0 = _by(db.relays()["relays"], "relay_byte")[0xF0]
+    assert f0["possible_collision"] is True
+    assert (f0["split"], f0["split_nodes"]) == (None, None)
+    assert f0["method"] != "snr_split"
+    assert f0["outlier_copies"] == 1
+
+
 def test_our_own_nodedb_row_names_us_and_is_never_a_candidate(pi_db) -> None:
     with meshmap.open_db(pi_db) as db:
         topo = db.topology()

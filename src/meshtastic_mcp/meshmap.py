@@ -431,9 +431,10 @@ class _Resolver:
     def _evidence_snrs(self, num: int) -> list[tuple[str, float]]:
         """How we hear `num` ourselves: its NodeDB SNR, then the mean of its direct frames."""
         out = []
-        snr = self.info.get(num, {}).get("snr")
-        if snr is not None:
-            out.append(("nodedb_snr", float(snr)))
+        info = self.info.get(num, {})
+        # Only a 0-hop node's NodeDB snr is its own link; further out it is the last relay's.
+        if info.get("snr") is not None and info.get("hops_away") == 0:
+            out.append(("nodedb_snr", float(info["snr"])))
         if num in self.direct_snr:
             out.append(("direct_snr", self.direct_snr[num]))
         return out

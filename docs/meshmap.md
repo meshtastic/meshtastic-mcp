@@ -93,7 +93,8 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   least 10 dB (`snr_clusters` gives count, mean, min and max of each), or when two candidates
   each have traceroute or direct evidence: probably two nodes share the byte. When each of the
   two clusters has a different candidate whose own SNR is within 3 dB of the cluster's mean
-  (its nodedb `snr`, else the mean of its direct frames), the byte is split: `split` names the
+  (its nodedb `snr` if nodedb has it 0 hops away, or the mean of its direct frames; further
+  out, nodedb's `snr` is the last relay's), the byte is split: `split` names the
   evidence used (`nodedb_snr`, `direct_snr`, or both joined by `+`), `split_nodes` gives each
   node's cluster and copies, `resolved` is the larger cluster's node, links and topology
   attribute each copy to its cluster's node, and `method` becomes `snr_split` if no earlier
