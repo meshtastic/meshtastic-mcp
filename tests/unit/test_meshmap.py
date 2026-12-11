@@ -2827,6 +2827,51 @@ def test_a_database_without_rx_corrupt_or_payload_still_reads(tmp_path) -> None:
     assert c["tiers"] == dict.fromkeys(meshmap.CORRUPT_TIERS, 0) and c["frames"] == []
 
 
+@pytest.mark.parametrize(
+    ("dt", "snr", "implausible"),
+    [
+        (130_000, 4.75, False),  # C2, matched: 9.75 dB above R1's own -5.0
+        (130_000, 5.0, True),  # 10 dB above
+        (130_000, -15.0, True),  # 10 dB below
+        (330_000, 5.0, True),  # C4, unverified: its relay byte as read is R1's too
+        (20_000, 5.0, None),  # C1 via 0xb2: R2 sent nothing we heard, so no own SNR
+    ],
+)
+def test_a_relay_byte_whose_node_never_sounds_like_the_frame_is_flagged(
+    tmp_path, dt, snr, implausible
+) -> None:
+    """Guards the relay SNR hint: every good copy R1 (0xa1) relayed came in at -5.0 dB, so a
+    corrupt frame read as relayed by 0xa1 at 10 dB or more either side of that is flagged; the
+    byte is wrong or something stronger overlapped. The relay attribution is left as read."""
+    db = _build_corrupt(tmp_path / "c.db")
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE rx_corrupt SET snr = ? WHERE rx_time_ms = ?", (snr, C0 + dt))
+    conn.commit()
+    conn.close()
+    _, frames = _corrupt_frames(db)
+    f = frames[dt]
+    assert f["relay_snr_implausible"] is implausible
+    if implausible is not None:
+        assert (f["relay_resolved_id"], f["relay_own_snr_db"]) == ("!222200a1", -5.0)
+    if f["tier"] == "matched" and dt == 130_000:
+        assert (f["relay_byte"], f["relay_byte_seen"]) == (0xA1, True)
+
+
+def test_cli_flags_an_implausible_relay_snr(tmp_path, capsys) -> None:
+    from meshtastic_mcp import __main__ as cli
+
+    db = _build_corrupt(tmp_path / "c.db")
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE rx_corrupt SET snr = 5.0 WHERE rx_time_ms = ?", (C0 + 130_000,))
+    conn.commit()
+    conn.close()
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "corrupt", "--db", str(db)])
+    out = capsys.readouterr().out
+    assert "RELAY SNR IMPLAUSIBLE: !222200a1 reaches us at -5 dB, this frame +5 dB" in out
+    assert out.count("RELAY SNR IMPLAUSIBLE") == 1
+
+
 def test_cli_prints_corrupt_frames(corrupt_db, capsys) -> None:
     from meshtastic_mcp import __main__ as cli
 

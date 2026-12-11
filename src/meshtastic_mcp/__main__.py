@@ -647,6 +647,15 @@ def _fmt_km(m: float | None, err: float | None) -> str:
     return f"{m / 1000:.2f} km" + (f" ±{err / 1000:.2f}" if err else "")
 
 
+def _relay_snr_flag(f: dict) -> str:
+    if not f["relay_snr_implausible"]:
+        return ""
+    return (
+        f"  RELAY SNR IMPLAUSIBLE: {f['relay_resolved_id']} reaches us at"
+        f" {f['relay_own_snr_db']:+g} dB, this frame {f['snr']:+g} dB"
+    )
+
+
 def _meshmap_text(cmd: str, r: dict) -> None:
     for note in r.get("notes", []):
         print(f"note: {note}")
@@ -844,6 +853,7 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                     f"{f['pattern'] or '?'}  relay 0x{f['relay_byte']:02x}"
                     f"{' NEAR MISS' if f['near_miss'] else ''}  collider "
                     f"{'n/a (noise-like)' if f['collider'] == 'n/a' else f['collider'] or '-'}"
+                    f"{_relay_snr_flag(f)}"
                 )
             else:
                 m = f["maybe"]
@@ -865,6 +875,7 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 print(
                     f"  {f['rx_time_iso']}  unverified ({why})  {who}  "
                     f"{phy[f['header_valid']]}  failed checks: {', '.join(failed) or 'none'}"
+                    f"{_relay_snr_flag(f)}"
                 )
     elif cmd == "query":
         print("\t".join(r["columns"]))

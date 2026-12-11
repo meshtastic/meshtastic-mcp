@@ -56,6 +56,9 @@ TABLES = (
 )
 CLUSTER_GAP_DB = 10.0  # a gap this wide in one relay byte's SNRs suggests two nodes
 SPLIT_TOLERANCE_DB = 3.0  # a candidate's own SNR this close to a cluster's mean claims it
+# A CRC-failed frame whose relay byte as read names a node whose own median SNR lies this far
+# from the frame's SNR: the byte is wrong, or something stronger overlapped.
+RELAY_SNR_IMPLAUSIBLE_DB = 10.0
 # Two candidates' own SNRs at least this far apart tell their copies apart one by one: each copy
 # goes to the candidate whose own SNR is nearest, when within SPLIT_TOLERANCE_DB of it.
 SEPARATED_EVIDENCE_DB = 10.0
@@ -1342,7 +1345,7 @@ class MeshMap:
                 snr[r["sender"]].append(r["snr"])
             if r["rssi"] is not None:
                 rssi[r["sender"]].append(r["rssi"])
-        tx, span = self._transmitted(w, _Resolver(self))
+        tx, span, _ = self._transmitted(w, _Resolver(self))
         for num in tx.keys() - nodes.keys():
             # A relay we heard but whose own packets never reached us: still a neighbour.
             nodes[num] = {
@@ -1390,10 +1393,10 @@ class MeshMap:
 
     def _transmitted(
         self, w: Window, resolver: _Resolver
-    ) -> tuple[dict[int, Counter[str]], dict[int, list[int]]]:
+    ) -> tuple[dict[int, Counter[str]], dict[int, list[int]], dict[int, list[float]]]:
         """Per node, the LoRa frames in `w` it transmitted to us, by how we know: `direct` (its
         own, no hops used) or the relay-byte method that named it as a copy's relay (outliers
-        left out); and the epoch ms of the first and last."""
+        left out); the epoch ms of the first and last; and their SNRs, its own."""
         rows = list(
             self._rows(
                 "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr"
@@ -1405,6 +1408,7 @@ class MeshMap:
         resolved = _resolve_bytes(rows, resolver, self._repeats(w))
         counts: dict[int, Counter[str]] = defaultdict(Counter)
         span: dict[int, list[int]] = {}
+        snrs: dict[int, list[float]] = defaultdict(list)
         for r in rows:
             hs, hl, t = r["hop_start"], r["hop_limit"], r["rx_time_ms"]
             if hs is not None and hs == hl:
@@ -1424,7 +1428,9 @@ class MeshMap:
             counts[node][how] += 1
             first, last = span.get(node, (t, t))
             span[node] = [min(first, t), max(last, t)]
-        return counts, span
+            if r["snr"] is not None:
+                snrs[node].append(r["snr"])
+        return counts, span, snrs
 
     def _origin_hops(self, w: Window) -> dict[int, list[int]]:
         """Per sender, the hop counts its own packets took to reach us over LoRa in `w`."""
@@ -3082,6 +3088,28 @@ class MeshMap:
             _span=span,
         )
 
+    @staticmethod
+    def _relay_snr_check(
+        e: dict[str, Any], resolver: _Resolver, own: dict[int, list[float]]
+    ) -> dict[str, Any]:
+        """Whether a corrupt frame's SNR fits the node its relay byte as read resolves to: its
+        own median SNR (frames it transmitted in the window) at least RELAY_SNR_IMPLAUSIBLE_DB
+        away means the byte is wrong or something stronger overlapped. Attribution is unchanged."""
+        if e["tier"] == "matched":
+            byte = e["relay_byte"]
+        else:
+            byte = None if e["maybe"] is None else e["maybe"]["relay_byte"]
+        node = None if byte is None else resolver.resolve(byte)["resolved"]
+        snrs = own.get(node, []) if node is not None else []
+        median = round(statistics.median(snrs), 2) if snrs else None
+        return {
+            "relay_resolved_id": node_id(node),
+            "relay_own_snr_db": median,
+            "relay_snr_implausible": None
+            if median is None or e["snr"] is None
+            else abs(e["snr"] - median) >= RELAY_SNR_IMPLAUSIBLE_DB,
+        }
+
     def _colliders(
         self, e: dict[str, Any], window_ms: float, max_fraction: float
     ) -> list[dict[str, Any]]:
@@ -3209,6 +3237,8 @@ class MeshMap:
         frames: list[dict[str, Any]] = []
         span_ms = bucket_s * 1000
         buckets: dict[int, dict[str, int]] = defaultdict(lambda: {"corrupt": 0, "good": 0})
+        resolver = _Resolver(self)
+        own: dict[int, list[float]] | None = None
         for row in self._corrupt_rows(w.start, w.end) if self.has_corrupt else []:
             e = self._analyse_corrupt(row, window_ms, max_error_fraction)
             tiers[e["tier"]] += 1
@@ -3234,7 +3264,14 @@ class MeshMap:
                 elif e["error_bits"] and e["_layout"] is None:
                     untimed += 1
             if e["tier"] in ("matched", "unverified"):
-                frames.append({k: v for k, v in e.items() if not k.startswith("_")})
+                if own is None:
+                    own = self._transmitted(w, resolver)[2]
+                frames.append(
+                    {
+                        **{k: v for k, v in e.items() if not k.startswith("_")},
+                        **self._relay_snr_check(e, resolver, own),
+                    }
+                )
         if (
             tiers["unverified"]
             and not tiers["matched"]

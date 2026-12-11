@@ -1290,6 +1290,22 @@ class MeshmapCorruptFrame(TypedDict):
     reason: NotRequired[Literal["no_candidate", "too_far", "ambiguous"]]
     candidates: NotRequired[Annotated[int, Field(description="packets of its length nearby")]]
     best: NotRequired[MeshmapCorruptCandidate | None]
+    relay_resolved_id: Annotated[
+        str | None,
+        Field(description="the node the relay byte as read resolves to (whole-byte rules)"),
+    ]
+    relay_own_snr_db: Annotated[
+        float | None,
+        Field(description="that node's median SNR over frames it transmitted in the window"),
+    ]
+    relay_snr_implausible: Annotated[
+        bool | None,
+        Field(
+            description="the frame's snr is at least 10 dB from relay_own_snr_db: the byte is"
+            " wrong, or something stronger overlapped; attribution is unchanged. Null without"
+            " both values"
+        ),
+    ]
     best_error_fraction: NotRequired[
         Annotated[
             float | None,

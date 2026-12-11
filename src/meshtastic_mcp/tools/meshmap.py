@@ -462,13 +462,17 @@ def meshmap_corrupt(
     PHY header passed its CRC, so the length is right; the 16-byte mesh header is payload to the
     PHY and can be garbage with it true. `too_far` and `ambiguous` give `best_error_fraction`
     against `max_error_fraction` and `runner_up_ratio` against `runner_up_factor`.
+    `relay_snr_implausible` is true when the node the relay byte as read resolves to
+    (`relay_resolved_id`) has its own median SNR (`relay_own_snr_db`) 10 dB or more from the
+    frame's; the attribution is left as read.
     `header_error` rows (and `no_bytes` rows, whose
     radio read failed) have no bytes and are only counted. Newest first.
 
     Returns `{tiers, patterns, near_misses_by_relay_byte, same_packet_colliders, buckets:
     [{start_ms, corrupt, good, corrupt_ratio}], total, truncated, frames: [{tier, rx_time_ms,
     sender_id, packet_id_hex, error_bits, error_bit_offsets, header_error_bits,
-    payload_error_bits, relay_byte, hop_limit, relay_byte_seen, near_miss, blocks: [{block,
+    payload_error_bits, relay_byte, hop_limit, relay_byte_seen, near_miss, relay_resolved_id,
+    relay_own_snr_db, relay_snr_implausible, blocks: [{block,
     start_ms, end_ms, error_bits}], first_error_ms, pattern, collider, colliders, reason, maybe,
     best_error_fraction, max_error_fraction, runner_up_ratio, runner_up_factor, checks,
     plausible}], notes}`.
