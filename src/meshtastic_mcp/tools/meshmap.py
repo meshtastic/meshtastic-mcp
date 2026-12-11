@@ -258,8 +258,10 @@ def meshmap_link_quality(
     """Rate each neighbour our radio hears transmit, best first: SNR, RSSI, margin, asymmetry.
 
     One entry per node heard with 0 hops used or behind a relay byte (resolved, split by SNR,
-    or `relay:0xNN` when ambiguous), over every copy it transmitted. SNR saturates on strong
-    links: a `saturated` link (median SNR above `saturation_db`) ranks by RSSI. `margin_db`
+    or `relay:0xNN` when ambiguous), over every copy it transmitted, plus each node that heard
+    us in a traceroute but sent nothing we heard (`outbound_only`, inbound fields null). SNR
+    saturates on strong links: a `saturated` link (median SNR above `saturation_db`) ranks by
+    RSSI. `margin_db`
     is the median SNR above `floor_db`, the lowest SNR heard in the window when that is below
     the spreading factor's nominal floor, else the nominal one (`floor_source`).
     `direct_delivery` is the share of its own packets also heard straight from it, a lower
@@ -268,8 +270,8 @@ def meshmap_link_quality(
 
     Returns `{spread_factor, nominal_floor_db, observed_floor_db, floor_db, floor_source,
     saturation_db, total, truncated, links: [{id, node_id, kind, short_name, relay_byte,
-    frames, direct_frames, relayed_frames, self_echoes, outlier_frames, possible_collision,
-    collision_proven, snr, snr_stddev, rssi, saturated, rank_by, margin_db,
+    outbound_only, frames, direct_frames, relayed_frames, self_echoes, outlier_frames,
+    possible_collision, collision_proven, snr, snr_stddev, rssi, saturated, rank_by, margin_db,
     below_nominal_floor, direct_delivery: {packets, direct, ratio}, outbound_snr,
     asymmetry_db, origin_hops}], notes}`.
 

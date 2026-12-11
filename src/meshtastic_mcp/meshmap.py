@@ -2030,6 +2030,12 @@ class MeshMap:
         for (node, _), snrs in self._outbound(w).items():
             outbound[node].extend(snrs)
         hops = self._origin_hops(w)
+        # A neighbour that heard us in a traceroute but sent nothing we heard in the window.
+        one_sided = 0
+        for num in sorted(outbound):
+            if num not in self.our_nodes and (node_id(num) or "") not in links:
+                entry(num, num & 0xFF)
+                one_sided += 1
         out = []
         for e in links.values():
             snrs, num = e.pop("_snr"), e["nodenum"]
@@ -2039,13 +2045,16 @@ class MeshMap:
             direct = len(packets & sent_direct.get(num, set())) if num is not None else 0
             saturated = snr is not None and snr["median"] > SATURATION_DB
             e.update(
+                outbound_only=e["frames"] == 0,
                 snr=snr,
                 snr_stddev=round(statistics.pstdev(snrs), 2) if snrs else None,
                 rssi=rssi,
                 saturated=saturated,
                 rank_by="rssi" if saturated and rssi is not None else "snr",
                 margin_db=None if snr is None or floor is None else round(snr["median"] - floor, 2),
-                below_nominal_floor=None if nominal is None else sum(v < nominal for v in snrs),
+                below_nominal_floor=None
+                if nominal is None or not e["frames"]
+                else sum(v < nominal for v in snrs),
                 direct_delivery={
                     "packets": len(packets),
                     "direct": direct,
@@ -2061,6 +2070,11 @@ class MeshMap:
             )
             out.append(e)
         out.sort(key=_quality_rank)
+        if one_sided:
+            notes.append(
+                f"{one_sided} node{'s' if one_sided != 1 else ''} heard us in traceroutes but"
+                " sent nothing we heard in the window (outbound_only): inbound fields are null"
+            )
         return {
             **self._header(w),
             "spread_factor": sf,

@@ -42,7 +42,8 @@ All notable changes are documented here. Format loosely follows
   decoded a frame from that it transmitted, its own or a relayed copy attributed to it:
   `meshmap_nodes` adds `neighbour`, `transmitted`, `relayed_copies` and `origin_hops` and
   lists relays whose own packets never reach us; topology and link quality add
-  `origin_hops`.
+  `origin_hops`. `meshmap_link_quality` also lists a node that heard us in a traceroute but
+  sent nothing we heard (`outbound_only`, inbound fields null).
 - **MeshMap CRC-failed frames** - `meshmap_corrupt` (`meshmap corrupt`) reads the frames
   meshtasticd logs to `rx_corrupt` when they fail the LoRa CRC. A frame is `matched` to its
   packet only when a good copy with an encrypted `payload` confirms it bit for bit, leaving out

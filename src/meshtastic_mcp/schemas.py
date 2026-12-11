@@ -839,6 +839,10 @@ class MeshmapLinkQualityEntry(TypedDict):
     short_name: str | None
     nodedb_last_heard_ms: _LAST_HEARD_NODEDB
     relay_byte: int
+    outbound_only: Annotated[
+        bool,
+        Field(description="heard us in traceroutes but sent nothing we heard: inbound fields null"),
+    ]
     frames: Annotated[int, Field(description="copies it transmitted: its own direct ones + relays")]
     direct_frames: int
     relayed_frames: int
@@ -857,7 +861,8 @@ class MeshmapLinkQualityEntry(TypedDict):
         float | None, Field(description="median SNR above floor_db; a lower bound if saturated")
     ]
     below_nominal_floor: Annotated[
-        int | None, Field(description="copies below nominal_floor_db; null without a session")
+        int | None,
+        Field(description="copies below nominal_floor_db; null without a session or frames"),
     ]
     direct_delivery: Annotated[
         MeshmapDirectDelivery | None, Field(description="null unless it sent packets of its own")

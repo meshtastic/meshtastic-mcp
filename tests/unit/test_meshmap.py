@@ -1516,6 +1516,52 @@ def test_one_traceroute_measurement_counts_once_however_many_copies_carry_it(
     assert links["!f0cfe97e"]["outbound_snr"]["n"] == 1
 
 
+ZULU, TR_DEST = 0xABAB00AB, 0x0D0D0D0D
+
+
+def test_link_quality_lists_a_node_that_only_heard_us(tmp_path, capsys) -> None:
+    """Guards outbound-only entries: two of our traceroutes went out through Zulu, which heard
+    us at -13.0 and -13.75 dB (the first hop of each reply's forward route), but nothing Zulu
+    sent reached us (the replies came via 0x99). Zulu gets an entry with outbound_snr, frames
+    0, outbound_only set and every inbound field null, and a note says so."""
+    path = _build(
+        tmp_path / "outbound.db",
+        frames=[
+            (0, TR_DEST, US, 700, 3, 1, 0x99, -10.0, -110, 40, 1, 70),
+            (1000, TR_DEST, US, 701, 3, 1, 0x99, -10.5, -111, 40, 1, 70),
+        ],
+        nodes=[],
+        reports=[(0, TR_DEST, US, 700, 600), (1000, TR_DEST, US, 701, 601)],
+        hops=[
+            (0, TR_DEST, 700, 0, 0, ZULU, -52),
+            (0, TR_DEST, 700, 1, 0, None, None),
+            (1000, TR_DEST, 701, 0, 0, ZULU, -55),
+            (1000, TR_DEST, 701, 1, 0, None, None),
+        ],
+        nodedb=[(ZULU, "Zulu", "ZUL", 9, ROLE_ROUTER, 0, 1)],
+    )
+    with meshmap.open_db(path) as db:
+        r = db.link_quality()
+    links = _by(r["links"], "id")
+    z = links["!abab00ab"]
+    assert (z["kind"], z["outbound_only"], z["frames"]) == ("neighbour", True, 0)
+    assert (z["outbound_snr"]["n"], z["outbound_snr"]["min"], z["outbound_snr"]["max"]) == (
+        2,
+        -13.75,
+        -13.0,
+    )
+    inbound = ("snr", "snr_stddev", "rssi", "margin_db", "below_nominal_floor", "asymmetry_db")
+    assert [z[k] for k in inbound] == [None] * len(inbound)
+    assert links["relay:0x99"]["outbound_only"] is False
+    assert [k["id"] for k in r["links"]][-1] == "!abab00ab"
+    assert any("1 node heard us in traceroutes" in n for n in r["notes"])
+    from meshtastic_mcp import __main__ as cli
+
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "link-quality", "--db", str(path)])
+    assert "!abab00ab    ZUL    frames     0  snr -" in capsys.readouterr().out
+
+
 def test_link_quality_takes_a_relayed_copy_with_no_snr(tmp_path) -> None:
     """Guards link_quality against a relayed copy with no SNR and no repeat: its byte has no
     SNRs to resolve over, so it is resolved on its own and the copy counts without SNR."""

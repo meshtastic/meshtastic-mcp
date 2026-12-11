@@ -712,6 +712,7 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 f"direct {direct}  "
                 f"out {_fmt_snr(k['outbound_snr'])}  asym {k['asymmetry_db']}"
                 f"{'  COLLISION PROVEN' if k['collision_proven'] else ''}"
+                f"{'  OUTBOUND ONLY' if k['outbound_only'] else ''}"
             )
     elif cmd == "noise_floor":
         print(f"  copies below {r['snr_below']:g} dB: {r['copies']}  overall {r['noise_dbm']}")
