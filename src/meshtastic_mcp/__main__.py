@@ -833,6 +833,7 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 f"fspl {_fmt_fspl(k)}"
                 f"{'  COLLISION PROVEN' if k['collision_proven'] else ''}"
                 f"{'  OUTBOUND ONLY' if k['outbound_only'] else ''}"
+                + "".join(f"  cr 4/{c['cr']} x{c['frames']}" for c in k["coding_rates"])
             )
             print(_fmt_evidence(k["neighbour_evidence"], k["nodenum"] is not None))
     elif cmd == "noise_floor":

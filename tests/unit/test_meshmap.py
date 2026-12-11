@@ -5092,6 +5092,109 @@ def test_a_copy_of_the_same_packet_starting_at_the_burst_is_the_likely_collider(
     assert (hit["verified"], hit["same_packet"], hit["overlaps"]) == (True, True, True)
 
 
+def _with_cr(db: Path, *updates: tuple[str, tuple]) -> Path:
+    conn = sqlite3.connect(db)
+    for sql, args in updates:
+        conn.execute(sql, args)
+    conn.commit()
+    conn.close()
+    return db
+
+
+def test_a_copys_coding_rate_times_it_when_meshtasticd_did_not(tmp_path) -> None:
+    """Guards airtime with rx_frame.cr: R1's copy of packet 100 carried 4/8 and no airtime, so
+    it is timed at 4/8 (1542.1 ms, not LongFast's 4/5 1050.6); its copy of 101 also carried
+    4/8 but meshtasticd timed it at 1234 ms, which wins; a copy with cr 9, not a LoRa coding
+    rate, and the copies with neither fall back to the session's 4/5. Link quality lists each
+    transmitter's coding rates: R1 4/8 twice and 4/7 once, A (its own frames) 4/5 once."""
+    db = _with_cr(
+        _build(tmp_path / "cr.db"),
+        ("UPDATE rx_frame SET cr = 8 WHERE packet_id = 100 AND relay_byte = 0xA1", ()),
+        (
+            "UPDATE rx_frame SET cr = 8, airtime_ms = 1234 WHERE packet_id = 101 AND relay_byte = ?",
+            (0xA1,),
+        ),
+        ("UPDATE rx_frame SET cr = 9 WHERE packet_id = 200 AND relay_byte = 0xA1", ()),
+        ("UPDATE rx_frame SET cr = 7 WHERE packet_id = 400", ()),
+        ("UPDATE rx_frame SET cr = 5 WHERE packet_id = 100 AND relay_byte = 0x01", ()),
+    )
+    at8 = meshmap.lora_airtime_ms(106, 11, 250, 8, 16)
+    at7 = meshmap.lora_airtime_ms(106, 11, 250, 7, 16)
+    assert round(at8, 1) == 1542.1
+    with meshmap.open_db(db) as m:
+        r1 = _by(m.relays()["relays"], "relay_byte")[0xA1]
+        lq = _by(m.link_quality()["links"], "id")
+    assert r1["airtime_ms"] == round(at8 + 1234 + at7 + 2 * LONGFAST_106_MS, 1)
+    assert lq["!222200a1"]["coding_rates"] == [
+        {"cr": 7, "frames": 1},
+        {"cr": 8, "frames": 2},
+        {"cr": 9, "frames": 1},
+    ]
+    assert lq["!11110001"]["coding_rates"] == [{"cr": 5, "frames": 1}]
+    assert lq["!333300b2"]["coding_rates"] == []
+
+
+def test_an_outlier_copys_coding_rate_is_left_out_like_its_snr(pi_db) -> None:
+    """Guards coding rates against outliers: relay:0xf0's -20.25 dB copy (packet 99) lies
+    outside its main SNR cluster, so another node may have sent it; its 4/8 is left out, as
+    its SNR is, and the 48 main-cluster copies give 4/5."""
+    db = _with_cr(
+        pi_db,
+        ("UPDATE rx_frame SET cr = 5 WHERE relay_byte = 0xF0", ()),
+        ("UPDATE rx_frame SET cr = 8 WHERE packet_id = 99", ()),
+    )
+    with meshmap.open_db(db) as m:
+        f0 = _by(m.link_quality()["links"], "id")["relay:0xf0"]
+    assert (f0["frames"], f0["outlier_frames"]) == (49, 1)
+    assert f0["coding_rates"] == [{"cr": 5, "frames": 48}]
+
+
+def test_cli_prints_each_neighbours_coding_rates(tmp_path, capsys) -> None:
+    """Guards the link-quality line: the coding rates a neighbour's frames carried, with how
+    many frames each."""
+    from meshtastic_mcp import __main__ as cli
+
+    db = _with_cr(
+        _build(tmp_path / "cr.db"),
+        ("UPDATE rx_frame SET cr = 8 WHERE relay_byte = 0xA1 AND packet_id IN (100, 101)", ()),
+        ("UPDATE rx_frame SET cr = 7 WHERE packet_id = 400", ()),
+    )
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "link-quality", "--db", str(db)])
+    out = capsys.readouterr().out
+    line = next(x for x in out.splitlines() if x.startswith("  !222200a1"))
+    assert line.endswith("  cr 4/7 x1  cr 4/8 x2")
+    assert "  cr 4/" not in next(x for x in out.splitlines() if x.startswith("  !333300b2"))
+
+
+def test_a_database_without_the_cr_column_times_copies_at_the_sessions_rate(tmp_path) -> None:
+    """Guards older databases: one written before rx_frame.cr times every copy at the
+    session's 4/5, as before, and lists no coding rates."""
+    db = _with_cr(_build(tmp_path / "old.db"), ("ALTER TABLE rx_frame DROP COLUMN cr", ()))
+    with meshmap.open_db(db) as m:
+        r1 = _by(m.relays()["relays"], "relay_byte")[0xA1]
+        lq = _by(m.link_quality()["links"], "id")
+    assert r1["airtime_ms"] == round(5 * LONGFAST_106_MS, 1)
+    assert all(e["coding_rates"] == [] for e in lq.values())
+
+
+def test_a_colliders_coding_rate_sets_when_it_started(tmp_path) -> None:
+    """Guards collider timing with rx_frame.cr: packet 0x2002's copy via 0xc3 carried 4/8, so
+    it was on air longer and started earlier than at the session's 4/5: its offset from C8's
+    first error moves back by the difference."""
+    db = _with_cr(
+        _build_corrupt(tmp_path / "corrupt.db"),
+        ("UPDATE rx_frame SET cr = 8 WHERE packet_id = ? AND relay_byte = ?", (0x2002, 0xC3)),
+    )
+    _, frames = _corrupt_frames(db)
+    c8 = frames[530_000]
+    first = C0 + 530_000 - LONGFAST_56_MS + BLOCK1_MS + 8 * BLOCK_MS
+    hit = next(h for h in c8["colliders"] if h["relay_byte"] == 0xC3)
+    at8 = meshmap.lora_airtime_ms(56, 11, 250, 8, 16)
+    assert hit["offset_ms"] == round(C0 + 530_574 - at8 - first, 1)
+    assert hit["offset_ms"] < 14.9
+
+
 def test_corrupt_summary_counts_tiers_patterns_near_misses_and_ratio(corrupt_db) -> None:
     """Guards the summary: four matched, two unverified, one header error with no bytes
     (counted, never listed); near misses per relay byte; one same-packet collider; and the

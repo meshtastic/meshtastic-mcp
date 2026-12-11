@@ -265,9 +265,13 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   rebroadcasts each. The proof outranks an SNR split
   as evidence that a collision exists, but does not say which nodes.
 - **Airtime**: `rx_frame.airtime_ms` when meshtasticd wrote it, else Semtech's LoRa formula
-  with the session's spreading factor, bandwidth, coding rate and preamble, payload = `size` +
-  16 header bytes, explicit header, CRC on, low data rate optimization when a symbol exceeds
-  16 ms. Frames older than the first session use its settings.
+  with the session's spreading factor, bandwidth and preamble and the copy's own coding rate
+  (`rx_frame.cr`, 4/5 to 4/8 from its LoRa header) when recorded, else the session's; payload
+  = `size` + 16 header bytes, explicit header, CRC on, low data rate optimization when a symbol
+  exceeds 16 ms. Frames older than the first session use its settings. A database without the
+  `cr` column reads it as unknown. Link quality lists the coding rates each neighbour's frames
+  carried as `coding_rates` (`[{cr, frames}]`, outliers left out; CLI "cr 4/8 x12"): the
+  transmitter sets it, so a relay's copies show the relay's.
 - **SNR saturation**: on strong links SNR stops tracking signal strength (on the Pi capture,
   +5.5 to +7.75 dB at −26 to −47 dBm), so SNR ranks only weak links and RSSI ranks strong ones.
 - **NodeDB SNR**: for a node more than 0 hops away, nodedb's `snr` is the last relay's copy,
@@ -571,8 +575,8 @@ Parameters: `match_window_s` (default 60, CLI `--match-window-s`), `max_error_fr
   suggests a collision; scattered errors suggest a frame near the noise floor.
 - **Colliders**: for `burst` and `mixed` frames only, every `rx_frame` LoRa copy or other `rx_corrupt` row whose start (its
   `rx_time_ms` minus its airtime) is within one block of `first_error_ms`, or which was on air
-  during the errored blocks (`overlaps`). meshtasticd never writes `rx_frame.airtime_ms`, so a
-  good copy's airtime is computed from the session. Its `rx_time_ms` is stamped where the
+  during the errored blocks (`overlaps`). A good copy's airtime is as in Airtime above
+  (`airtime_ms`, else computed at its `cr`). Its `rx_time_ms` is stamped where the
   router takes the packet, slightly after an `rx_corrupt` row's, which is stamped in the
   radio's error path: a good copy's start reads late by the queue delay (a few ms on native),
   one reason the tolerance is a whole block. `offset_ms` is its start minus the first error. A
@@ -595,7 +599,7 @@ Parameters: `match_window_s` (default 60, CLI `--match-window-s`), `max_error_fr
 
 | Table | Rows |
 | --- | --- |
-| `rx_frame` | One per copy heard: `rx_time_ms`, sender, destination, packet id, channel hash, `hop_start`, `hop_limit`, `relay_byte`, `next_hop_byte` (null for pre-2.3 senders), transport, `snr`, `rssi` (LoRa only), `size` (bytes after the 16-byte header), `portnum`, `decoded` (0 no channel, 1 decoded, 2 decode failed), `payload` (the encrypted bytes after the header, as received; null on older rows). `airtime_ms` (used ahead of the computed airtime when set) and `our_action` are not written yet. |
+| `rx_frame` | One per copy heard: `rx_time_ms`, sender, destination, packet id, channel hash, `hop_start`, `hop_limit`, `relay_byte`, `next_hop_byte` (null for pre-2.3 senders), transport, `snr`, `rssi` (LoRa only), `size` (bytes after the 16-byte header), `airtime_ms` (as the radio timed it; null when unknown or not LoRa), `cr` (the x of coding rate 4/x from its LoRa header, 5-8; null when unknown or not LoRa; absent from older databases), `portnum`, `decoded` (0 no channel, 1 decoded, 2 decode failed), `payload` (the encrypted bytes after the header, as received; null on older rows). `our_action` is not written yet. |
 | `rx_corrupt` | One per frame that failed the LoRa CRC: `rx_time_ms`, `size` (the whole frame, header included), `snr`, `rssi`, `airtime_ms`, `error` (RadioLib state), `header_valid` (1: the LoRa PHY header's CRC passed, so the length is right; it says nothing about the 16-byte mesh header, which is payload to the PHY. 0: PHY header error. Null unknown), `raw` (the whole frame as read; null when `header_valid` is 0). Absent from databases written before MeshMap kept CRC-failed frames. |
 | `node` | One per sender: first and last heard (epoch s), role and hardware model from NODEINFO. |
 | `position` | One per decoded POSITION_APP packet (not per copy), keyed by (`nodenum`, `packet_id`), from the first copy heard: `rx_time_ms`, `pos_time` (the sender's fix time, s), `latitude_i` / `longitude_i` (1e-7 degree), `altitude` (m MSL), `precision_bits`, `location_source` (LocSource), `ground_speed` (m/s); null when the sender left them unset. Packets with no coordinates are not stored. |

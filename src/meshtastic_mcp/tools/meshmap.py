@@ -170,7 +170,8 @@ def meshmap_relays(
     for certain, though not which. A copy is first if it was the first we heard of that
     packet (sole if the only one), redundant otherwise, and `redundant_after_strong` counts
     redundant copies after one at 0 dB or better; copies of our own packets count as self
-    echoes. Airtime is rx_frame.airtime_ms, else computed from the session row. Via-MQTT
+    echoes. Airtime is rx_frame.airtime_ms, else computed from the session row at the copy's
+    rx_frame.cr (coding rate 4/cr) when recorded, else the session's rate. Via-MQTT
     copies count like any other (`via_mqtt_copies`, `via_mqtt_airtime_ms`), the gateway's own
     rebroadcast included, but never prove a collision: MQTT can deliver a packet twice.
 
@@ -335,6 +336,8 @@ def meshmap_link_quality(
     rounded to 0.5 km with at least ±0.5 km, and path loss computed from them, unless
     `precise_distances`.
     `neighbour_evidence` gives why it is a neighbour as counts, as in meshmap_topology.
+    `coding_rates` counts its frames by the coding rate 4/cr their LoRa header carried
+    (rx_frame.cr; outliers left out, empty when unrecorded).
 
     Returns `{spread_factor, nominal_floor_db, observed_floor_db, floor_db, floor_source,
     saturation_db, total, truncated, links: [{id, node_id, kind, short_name, relay_byte,
@@ -342,7 +345,7 @@ def meshmap_link_quality(
     via_mqtt_copies, possible_collision, collision_proven, snr, snr_stddev, rssi, saturated,
     rank_by, margin_db,
     below_nominal_floor, direct_delivery: {origin_packets, direct_packets, ratio},
-    neighbour_evidence, outbound_snr,
+    neighbour_evidence, coding_rates: [{cr, frames}], outbound_snr,
     asymmetry_db, origin_hops, position, distance_m, distance_uncertainty_m, distance_note,
     position_source:
     {ours, theirs}, frequency_mhz, fspl_db, fspl_db_range, fspl_note, rssi_median}], notes}`.

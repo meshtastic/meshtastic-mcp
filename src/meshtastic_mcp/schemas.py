@@ -1085,6 +1085,11 @@ class MeshmapOurEnds(TypedDict):
     theirs: Literal["position", "nodedb"] | None
 
 
+class MeshmapCodingRate(TypedDict):
+    cr: Annotated[int, Field(description="the x of coding rate 4/x, 5-8")]
+    frames: int
+
+
 class MeshmapLinkQualityEntry(TypedDict):
     id: Annotated[str, Field(description="!xxxxxxxx, or relay:0xNN for an unresolved byte")]
     nodenum: int | None
@@ -1129,6 +1134,13 @@ class MeshmapLinkQualityEntry(TypedDict):
     ]
     neighbour_evidence: Annotated[
         MeshmapNeighbourEvidence, Field(description="why it is a neighbour, as counts")
+    ]
+    coding_rates: Annotated[
+        list[MeshmapCodingRate],
+        Field(
+            description="the LoRa coding rates (4/cr) its frames' headers carried, outliers left"
+            " out; empty when rx_frame.cr is unknown"
+        ),
     ]
     outbound_snr: Annotated[
         MeshmapStats | None, Field(description="dB: how it heard us, from traceroutes")

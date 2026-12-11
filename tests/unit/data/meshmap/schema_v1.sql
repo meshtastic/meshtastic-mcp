@@ -18,6 +18,7 @@ CREATE TABLE rx_frame(
   rssi INTEGER,
   size INTEGER NOT NULL,
   airtime_ms INTEGER,
+  cr INTEGER,
   portnum INTEGER,
   our_action INTEGER NOT NULL DEFAULT 0,
   decoded INTEGER NOT NULL DEFAULT 0,

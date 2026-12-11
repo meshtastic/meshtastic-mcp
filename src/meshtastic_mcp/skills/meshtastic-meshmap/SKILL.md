@@ -35,7 +35,10 @@ and ISO. Lists are capped by `limit`; check `truncated`.
   `route_hop`; a `session` row per start or radio change; one `position` row per
   POSITION_APP packet decoded, and NodeDB's stored position in `nodedb` (our own node's is our
   only location).
-- Not yet: `rx_frame.airtime_ms` and `rx_frame.our_action`. `meshmap_relays` computes airtime, and uses `airtime_ms` once written.
+- `rx_frame.airtime_ms` (the radio's timing) and `rx_frame.cr` (the copy's coding rate 4/x) may
+  be NULL, and older databases lack `cr`: airtime is `airtime_ms`, else computed at `cr`, else
+  at the session's rate. `meshmap_link_quality` lists each neighbour's `coding_rates`. Not yet
+  written: `rx_frame.our_action`.
 - `remote_report` stores a payload once per copy heard, so count distinct
   (sender, packet_id) when counting reports.
 

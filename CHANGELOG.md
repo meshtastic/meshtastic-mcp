@@ -31,7 +31,9 @@ All notable changes are documented here. Format loosely follows
   bucket. `meshmap_relays`, `meshmap_links` and `meshmap_topology` report `collision_proven`
   with `repeat_in_packet` when one relay byte carried two copies of one packet; relays add
   `sole_copies` and `redundant_after_strong` and take airtime from `rx_frame.airtime_ms` when
-  set; `meshmap_nodes` flags `all_undecoded` senders (a channel or key we do not share). A
+  set, else compute it at the copy's own coding rate (`rx_frame.cr`, from meshtasticd's v1
+  schema as of its coding-rate change; older databases without it use the session's), and
+  link quality lists each neighbour's `coding_rates`; `meshmap_nodes` flags `all_undecoded` senders (a channel or key we do not share). A
   traceroute copy whose last route entry ends in its relay byte is attributed to that node
   (`traceroute_copy`) whatever the byte resolves to, and its SNR is the node's own. A
   candidate whose own SNR (traceroute copies, then direct frames) is within 3 dB of a byte's

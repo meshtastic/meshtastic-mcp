@@ -545,6 +545,9 @@ def snr_clusters(
     ]
 
 
+LORA_CODING_RATES = (5, 6, 7, 8)  # the x of 4/x a LoRa header can carry
+
+
 def lora_airtime_ms(
     payload_bytes: int,
     spread_factor: int,
@@ -1213,7 +1216,10 @@ class MeshMap:
             r[0] for r in self._rows("SELECT name FROM sqlite_master WHERE type = 'table'")
         )
         self.has_corrupt = "rx_corrupt" in self.tables
-        self.has_payload = any(r[1] == "payload" for r in self._rows("PRAGMA table_info(rx_frame)"))
+        frame_columns = {r[1] for r in self._rows("PRAGMA table_info(rx_frame)")}
+        self.has_payload = "payload" in frame_columns
+        # rx_frame.cr, the coding rate each LoRa copy's header carried, came after payload.
+        self.cr_column = "cr" if "cr" in frame_columns else "NULL AS cr"
         # Positions: the position table as MeshMap writes it, and NodeDB's stored positions.
         self.has_positions = "position" in self.tables and any(
             r[1] == "packet_id" for r in self._rows("PRAGMA table_info(position)")
@@ -1275,7 +1281,9 @@ class MeshMap:
         i = bisect_right(self._session_starts_ms, rx_time_ms) - 1
         return self.sessions[max(i, 0)]
 
-    def frame_airtime_ms(self, rx_time_ms: int, size: int) -> float | None:
+    def frame_airtime_ms(self, rx_time_ms: int, size: int, cr: int | None = None) -> float | None:
+        """Time on air from the session's SF, bandwidth and preamble, at coding rate 4/`cr`
+        (the copy's own, from its LoRa header) when that is 5-8, else the session's."""
         s = self.session_at(rx_time_ms)
         if s is None:
             return None
@@ -1283,15 +1291,18 @@ class MeshMap:
             size + HEADER_BYTES,
             s["spread_factor"],
             s["bandwidth_khz"],
-            s["coding_rate"],
+            cr if cr in LORA_CODING_RATES else s["coding_rate"],
             s["preamble_symbols"],
         )
 
-    def copy_airtime_ms(self, rx_time_ms: int, size: int, recorded: int | None) -> float | None:
-        """A copy's airtime: `rx_frame.airtime_ms` when meshtasticd wrote it, else computed."""
+    def copy_airtime_ms(
+        self, rx_time_ms: int, size: int, recorded: int | None, cr: int | None = None
+    ) -> float | None:
+        """A copy's airtime: `rx_frame.airtime_ms` when meshtasticd wrote it, else computed at
+        the copy's `rx_frame.cr` when known, else the session's coding rate."""
         if recorded is not None:
             return float(recorded)
-        return self.frame_airtime_ms(rx_time_ms, size)
+        return self.frame_airtime_ms(rx_time_ms, size, cr)
 
     def corrupt_airtime_ms(self, rx_time_ms: int, size: int, recorded: int | None) -> float | None:
         """A CRC-failed frame's airtime; its `size` counts the whole frame, header included."""
@@ -2110,7 +2121,7 @@ class MeshMap:
 
         rows = self._rows(
             "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr, size,"
-            f" airtime_ms, via_mqtt FROM rx_frame WHERE {_RF_LAST_HOP}"
+            f" airtime_ms, {self.cr_column}, via_mqtt FROM rx_frame WHERE {_RF_LAST_HOP}"
             f" AND {_in_window()} ORDER BY sender, packet_id, rx_time_ms",
             w.params(),
         )
@@ -2130,7 +2141,7 @@ class MeshMap:
                 e = entry(r["relay_byte"])
                 e["copies"] += 1
                 e["via_mqtt_copies"] += r["via_mqtt"]
-                airtime = self.copy_airtime_ms(r["rx_time_ms"], r["size"], r["airtime_ms"])
+                airtime = self.copy_airtime_ms(r["rx_time_ms"], r["size"], r["airtime_ms"], r["cr"])
                 airtime_known = airtime_known or airtime is not None
                 no_airtime += airtime is None
                 e["_timed"] = e["_timed"] or airtime is not None
@@ -2675,7 +2686,7 @@ class MeshMap:
         rows = list(
             self._rows(
                 "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr, rssi,"
-                f" via_mqtt FROM rx_frame WHERE {_RF_LAST_HOP}"
+                f" via_mqtt, {self.cr_column} FROM rx_frame WHERE {_RF_LAST_HOP}"
                 f" AND {_in_window()} ORDER BY rx_time_ms",
                 w.params(),
             )
@@ -2726,6 +2737,7 @@ class MeshMap:
                     "collision_proven": False,
                     "_snr": [],
                     "_rssi": [],
+                    "_cr": Counter(),
                 }
             return e
 
@@ -2759,6 +2771,8 @@ class MeshMap:
                 e["_snr"].append(r["snr"])
             if r["rssi"] is not None:
                 e["_rssi"].append(r["rssi"])
+            if r["cr"] is not None:
+                e["_cr"][r["cr"]] += 1
 
         outbound: dict[int, list[float]] = defaultdict(list)
         for (node, _), snrs in self._outbound(w).items():
@@ -2777,6 +2791,7 @@ class MeshMap:
         out = []
         for e in links.values():
             snrs, num = e.pop("_snr"), e["nodenum"]
+            e["coding_rates"] = [{"cr": cr, "frames": n} for cr, n in sorted(e.pop("_cr").items())]
             snr, rssi = stats(snrs), stats(e.pop("_rssi"))
             out_snr = stats(outbound.get(num, [])) if num is not None else None
             packets = sent.get(num, set()) if num is not None else set()
@@ -4374,14 +4389,14 @@ class MeshMap:
             )
 
         for r in self._rows(
-            "SELECT rx_time_ms, sender, packet_id, relay_byte, size, airtime_ms, snr FROM rx_frame"
-            f" WHERE {_RF_LAST_HOP} AND rx_time_ms BETWEEN ? AND ?",
+            f"SELECT rx_time_ms, sender, packet_id, relay_byte, size, airtime_ms, {self.cr_column},"
+            f" snr FROM rx_frame WHERE {_RF_LAST_HOP} AND rx_time_ms BETWEEN ? AND ?",
             (t_lo, t_hi),
         ):
             consider(
                 "frame",
                 r["rx_time_ms"],
-                self.copy_airtime_ms(r["rx_time_ms"], r["size"], r["airtime_ms"]),
+                self.copy_airtime_ms(r["rx_time_ms"], r["size"], r["airtime_ms"], r["cr"]),
                 _packet_ref(r["sender"], r["packet_id"]),
                 True,
                 r["relay_byte"],
