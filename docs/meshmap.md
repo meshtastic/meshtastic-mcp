@@ -54,7 +54,7 @@ authorizer that allows only SELECT; a live database in WAL mode reads while mesh
 | `meshmap_topology` | `meshmap topology` | A graph: `nodes` (kind `self`, `neighbour`, `ambiguous_neighbour`, `origin`, `mqtt_only`, `route_only`, with role, hardware and names) and `links` (`neighbour` → self with inbound SNR, outbound SNR, frame counts, self echoes and collision evidence; `path` origin → neighbour with count and hops used; `observed` hop → hop between two other nodes, from traceroutes we overheard, with SNR), each node's latest `position` and each link's `distance_m` where both ends are placed. |
 | `meshmap_link_quality` | `meshmap link-quality` | One entry per neighbour heard transmitting, best first: SNR and RSSI statistics, saturation, margin over the decode floor, copies below the nominal floor, direct delivery, outbound SNR and asymmetry, distance from us and free-space path loss beside the median RSSI. |
 | `meshmap_noise_floor` | `meshmap noise-floor` | RSSI − SNR over weak copies, overall and per time bucket. `snr_below` (default −3 dB, CLI `--snr-below`) and `bucket_s` (default 3600, 60-604800, CLI `--bucket-s`). |
-| `meshmap_mobility` | `meshmap mobility` | Per neighbour heard transmitting, a verdict `stationary`, `signal varying`, `drifting`, `mobile` or `unknown` with its evidence, caveat and the window it covers: bucket median SNR (RSSI when saturated), spread, trend and drift, the verdict's confidence, the hops and relays its own packets took, and its role. `bucket_s` (default 3600, CLI `--bucket-s`). See Mobility. |
+| `meshmap_mobility` | `meshmap mobility` | Per neighbour heard transmitting, a verdict `stationary`, `signal varying`, `drifting`, `mobile` or `unknown` with its evidence, caveat and the window it covers: bucket median SNR (RSSI when saturated), spread, trend and drift, the verdict's confidence, the hops and relays its own packets took, and its role. `bucket_s` (default 3600, CLI `--bucket-s`). `known_fixed` (CLI `--known-fixed`) and `meshmap-known.json` declare nodes fixed. See Mobility. |
 | `meshmap_mqtt` | `meshmap mqtt` | Via-MQTT traffic on our LoRa channel: each packet's entry copy, the gateway entry points ranked by packets with confidence and evidence, re-injections, the origins behind each (`mqtt_only` or `also_rf`), each relay's share of copies and airtime on via-MQTT traffic, and copies and packets per `bucket_s` (default 3600, 60-604800, CLI `--bucket-s`) by origin and gateway. See Via-MQTT gateway. |
 | `meshmap_reach` | `meshmap reach` | By local hour (0-23) and distance band from us: in `origin` mode (default), the packets that reached us via the mesh, by their origin's distance, with distinct origins and the fewest and median hops; in `direct` mode (CLI `--direct`), the frames heard straight from their sender. Unplaced senders apart; each sender's distance and band, furthest first, with no coordinates. `units` km or mi (CLI `--units mi`), `bands` in those units (default 10, 40 km or 6, 25 mi; CLI `--bands 10,40`; `bands_km` / `--bands-km` in km) and `tz_offset_min` (default this machine's local time; CLI `--tz-offset-min`). See Reach. |
 | `meshmap_packet` | `meshmap packet SENDER ID` | Every copy of one packet: time, delay behind the first, direct or the resolved relay, hops used, SNR, RSSI, MQTT, decode state, self echo. |
@@ -372,6 +372,23 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   fix count, the latest position, `moved_m` against `allowed_m` for the pair furthest beyond,
   `max_ground_speed`, `median_ground_speed` and `speed_fixes` (fixes that report one). The
   CLI prints `confidence` after the basis.
+
+  Nodes the operator knows are fixed are declared with `known_fixed` (CLI `--known-fixed
+  !0e807cf0,!e66788f0`, repeatable) and in `meshmap-known.json` beside the database, a JSON
+  object of node id to a free-text note:
+
+  ```json
+  {"!0e807cf0": "permanent install", "!e66788f0": "on the water tower"}
+  ```
+
+  The two are merged. A missing file is ignored; malformed JSON, anything but an object of
+  strings, or a key that is not a node id is refused with the file's path. The file is only
+  read. A declared node's `verdict` is `fixed (declared)`, `basis` `declared`, `confidence`
+  `high`, and `declared_fixed` is `{note, source}` (`file`, `parameter` or `file+parameter`);
+  its caveat reports any signal change as propagation variation ("declared fixed (permanent
+  install); RSSI varied 7 dB over 12 h: propagation variation"), never drift or movement. Its
+  evidence and signal fields stay. The result lists `known_fixed` (`{id, note, source,
+  heard}`), `known_file` and `known_file_found`; the CLI prints "declared fixed: ..." first.
 - **Reach**: `mode` says what counts (`mode_label` says it in words, and so does the CLI's
   first line):
 

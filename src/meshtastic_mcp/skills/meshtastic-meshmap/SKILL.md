@@ -178,6 +178,9 @@ it arrives. `meshmap_nodes` and `meshmap_topology` carry `mqtt_gateways` per nod
   or fewer the position cannot show movement within its cell, so it is never the `basis`.
   `signal+speed` means a sustained speed backs a mobile signal; `signal+hops` that a hop
   change backs a drifting or mobile one. Speeds that were ignored leave the basis `signal`.
+  When the operator says a node is a permanent install, pass it in `known_fixed` (or have
+  them list it in `meshmap-known.json` beside the database): it reads `fixed (declared)` and
+  its signal change is reported as propagation variation.
 - `meshmap_reach(tz_offset_min=...)` counts, by local hour and distance band (default <10,
   10-40, >=40 km; `units="mi"` gives 6 and 25 mi), the packets that reached us via the mesh
   by their origin's distance, with distinct origins and the fewest and median hops: far bands

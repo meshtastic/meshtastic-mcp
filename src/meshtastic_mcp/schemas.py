@@ -1252,6 +1252,13 @@ class MeshmapMobilityPosition(TypedDict):
     speed_fixes: Annotated[int, Field(description="its fixes that report a ground speed")]
 
 
+class MeshmapDeclared(TypedDict):
+    note: Annotated[str | None, Field(description="the file's free-text note")]
+    source: Annotated[
+        Literal["file", "parameter", "file+parameter"], Field(description="where it was declared")
+    ]
+
+
 class MeshmapMobilityNode(TypedDict):
     id: str
     nodenum: int
@@ -1267,7 +1274,9 @@ class MeshmapMobilityNode(TypedDict):
         Literal["fixed"] | None, Field(description="fixed for ROUTER, ROUTER_LATE, CLIENT_BASE")
     ]
     verdict: Annotated[
-        Literal["stationary", "signal varying", "drifting", "mobile", "unknown"],
+        Literal[
+            "stationary", "signal varying", "drifting", "mobile", "unknown", "fixed (declared)"
+        ],
         Field(
             description="signal_verdict as positions overrule it (see basis); drifting and"
             " mobile need a position, a hop change or a sustained ground speed behind them: a"
@@ -1348,6 +1357,7 @@ class MeshmapMobilityNode(TypedDict):
             "signal+speed",
             "signal+hops",
             "signal+speed+hops",
+            "declared",
         ],
         Field(
             description="what decided `verdict`: position (fixes apart, or agreeing fixes finer"
@@ -1370,6 +1380,15 @@ class MeshmapMobilityNode(TypedDict):
     position: Annotated[
         MeshmapMobilityPosition | None, Field(description="null with no known position")
     ]
+    declared_fixed: Annotated[
+        MeshmapDeclared | None, Field(description="the operator declared it fixed; else null")
+    ]
+
+
+class MeshmapKnownFixed(MeshmapDeclared):
+    id: str
+    nodenum: int
+    heard: Annotated[bool, Field(description="among the nodes judged in this window")]
 
 
 class MeshmapMobility(_MeshmapWindow):
@@ -1377,6 +1396,11 @@ class MeshmapMobility(_MeshmapWindow):
 
     bucket_s: int
     thresholds: MeshmapMobilityThresholds
+    known_file: Annotated[str, Field(description="meshmap-known.json beside the database")]
+    known_file_found: bool
+    known_fixed: Annotated[
+        list[MeshmapKnownFixed], Field(description="known_fixed merged with known_file")
+    ]
     nodes: list[MeshmapMobilityNode]
 
 

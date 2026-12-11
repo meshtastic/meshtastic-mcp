@@ -11,6 +11,7 @@ per-traceroute views from it. The MCP tools and the `meshtastic-mcp meshmap` CLI
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -118,6 +119,11 @@ FIXED_ROLE_NOTE = "fixed role: likely propagation (e.g. diurnal)"
 # change or a sustained ground speed behind them, since a signal alone cannot tell a moved node
 # from changing propagation. Every verdict the signal decides alone is at most medium confidence.
 SIGNAL_VARYING = "signal varying"
+# Nodes the operator declares fixed (`known_fixed`, and KNOWN_FILE beside the database: a JSON
+# object of node id to a free-text note). Their verdict is DECLARED_FIXED, and a signal change
+# is propagation variation, never drift or movement. Nothing is ever written to the file.
+KNOWN_FILE = "meshmap-known.json"
+DECLARED_FIXED = "fixed (declared)"
 SIGNAL_ONLY_NOTE = (
     "its signal alone says mobile; with no position, hop change or sustained ground speed"
     " behind it, that is signal variation, not movement"
@@ -1013,6 +1019,20 @@ def _header_as_read(raw: bytes) -> dict[str, Any]:
         "next_hop_byte": next_hop,
         "relay_byte": relay,
     }
+
+
+def _declare_fixed(e: dict[str, Any], note: str | None, source: str) -> None:
+    """Make a mobility entry DECLARED_FIXED: its signal change is propagation variation, never
+    drift or movement. Its evidence and signal fields stay."""
+    e["declared_fixed"] = {"note": note, "source": source}
+    caveat = "declared fixed" + (f" ({note})" if note else "")
+    if e["spread_db"] is not None:
+        unit = "RSSI" if e["metric"] == "rssi" else "SNR"
+        caveat += (
+            f"; {unit} varied {e['spread_db']:g} dB over {e['covered_h']:g} h: propagation"
+            " variation"
+        )
+    e.update(verdict=DECLARED_FIXED, basis="declared", confidence="high", caveat=caveat)
 
 
 class MeshMap:
@@ -2700,13 +2720,15 @@ class MeshMap:
         until: TimeArg = None,
         limit: int = DEFAULT_LIMIT,
         bucket_s: int = MOBILITY_BUCKET_S,
+        known_fixed: Iterable[int | str] | None = None,
     ) -> dict[str, Any]:
         """Whether each neighbour stays put: stationary, signal varying, drifting, mobile or
-        unknown, with the
+        unknown (or fixed (declared), for `known_fixed` and KNOWN_FILE's nodes), with the
         hourly SNR (or RSSI) it rests on, the hops and relays its own packets took, and its role."""
         _check_limit(limit)
         if not 60 <= bucket_s <= 604_800:
             raise MeshMapError(f"bucket_s must be between 60 and 604800, got {bucket_s}")
+        known, known_path, known_found = self.known_fixed(known_fixed)
         w = self.window(since, until)
         span_ms = bucket_s * 1000
         rows = list(
@@ -2758,8 +2780,17 @@ class MeshMap:
                 [self._fix(r, ref) for r in fixes.get(num, [])],
                 None if stored is None else self._fix(stored, ref),
             )
+            if num in known:
+                _declare_fixed(e, **known[num])
             out.append(e)
-        order = {"mobile": 0, "drifting": 1, SIGNAL_VARYING: 2, "stationary": 3, "unknown": 4}
+        order = {
+            "mobile": 0,
+            "drifting": 1,
+            SIGNAL_VARYING: 2,
+            "stationary": 3,
+            DECLARED_FIXED: 4,
+            "unknown": 5,
+        }
         out.sort(key=lambda e: (order[e["verdict"]], e["id"]))
         return {
             **self._header(w),
@@ -2785,11 +2816,59 @@ class MeshMap:
                 "speed_sustained_m_s": SPEED_SUSTAINED_M_S,
                 "coarse_precision_bits": COARSE_PRECISION_BITS,
             },
+            "known_file": str(known_path),
+            "known_file_found": known_found,
+            "known_fixed": [
+                {
+                    "id": node_id(num),
+                    "nodenum": num,
+                    **k,
+                    "heard": any(e["nodenum"] == num for e in out),
+                }
+                for num, k in sorted(known.items())
+            ],
             "total": len(out),
             "truncated": len(out) > limit,
             "nodes": out[:limit],
             "notes": self._notes(w) + _mqtt_note(sum(e["via_mqtt_copies"] for e in out)),
         }
+
+    def known_fixed(
+        self, extra: Iterable[int | str] | None = None
+    ) -> tuple[dict[int, dict[str, Any]], Path, bool]:
+        """Nodes declared fixed: KNOWN_FILE beside the database (a JSON object of node id to a
+        free-text note; missing is fine, malformed is an error) merged with `extra`. Returns
+        `({nodenum: {note, source}}, file path, whether the file exists)`; `source` is file,
+        parameter or file+parameter."""
+        path = self.path.parent / KNOWN_FILE
+        out: dict[int, dict[str, Any]] = {}
+        try:
+            text: str | None = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            text = None
+        except (OSError, UnicodeDecodeError) as exc:
+            raise MeshMapError(f"cannot read {path}: {exc}") from exc
+        if text is not None:
+            shape = 'a JSON object of node id to note, e.g. {"!0e807cf0": "permanent install"}'
+            try:
+                data = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise MeshMapError(f"{path} is not valid JSON ({exc}); expected {shape}") from exc
+            if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
+                raise MeshMapError(f"{path} must be {shape}")
+            for key, note in data.items():
+                try:
+                    num = parse_nodenum(key)
+                except MeshMapError as exc:
+                    raise MeshMapError(f"{path}: {exc}") from exc
+                out[num] = {"note": note, "source": "file"}
+        for value in extra or ():
+            num = parse_nodenum(value)
+            if num in out:
+                out[num]["source"] = "file+parameter"
+            else:
+                out[num] = {"note": None, "source": "parameter"}
+        return out, path, text is not None
 
     @staticmethod
     def _position_verdict(
@@ -2805,6 +2884,7 @@ class MeshMap:
         medium."""
         signal, conf = e["verdict"], e["signal_confidence"]
         e["signal_verdict"] = signal
+        e["declared_fixed"] = None
         latest = fixes[-1] if fixes else stored
         speeds = [f["ground_speed"] for f in fixes if f["ground_speed"] is not None]
         median = statistics.median(speeds) if speeds else None

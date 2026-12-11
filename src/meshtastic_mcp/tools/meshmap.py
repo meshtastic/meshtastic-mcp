@@ -382,6 +382,7 @@ def meshmap_mobility(
     until: str | int | None = None,
     limit: int = 50,
     bucket_s: int = 3600,
+    known_fixed: list[str] | None = None,
     db: str | None = None,
 ) -> MeshmapMobility:
     """Judge whether each neighbour stays put: stationary, signal varying, drifting, mobile or
@@ -429,13 +430,21 @@ def meshmap_mobility(
     position is never the `basis` and the caveat says it cannot show movement within its
     cell.
 
-    Returns `{bucket_s, thresholds, total, truncated, nodes: [{id, short_name, role_name,
+    Nodes the operator declares fixed, `known_fixed` merged with `meshmap-known.json` beside
+    the database (a JSON object of node id to a free-text note, e.g. {"!0e807cf0": "permanent
+    install"}; a missing file is fine, a malformed one an error; nothing is written to it),
+    read `fixed (declared)` (`basis` `declared`, `declared_fixed` {note, source}): any signal
+    change is propagation variation ("RSSI varied 7 dB over 12 h"), never drift or movement.
+    Their evidence and signal fields stay.
+
+    Returns `{bucket_s, thresholds, known_file, known_file_found, known_fixed: [{id, note,
+    source, heard}], total, truncated, nodes: [{id, short_name, role_name,
     role_hint, verdict, confidence, signal_confidence, caveat, evidence, metric, saturated,
     frames, via_mqtt_copies, first_ms, last_ms, covered_h, silent_h, buckets: [{start_iso, n,
     median, counted}], spread_db, trend_db_per_h, trend_change_db, trend_r2, drift_db,
     signal_flat, hops_used: {packets, values, variance, fewest_per_bucket}, relays: [{via, copies}],
-    heard_us_after, signal_verdict, basis, position: {fixes, latest, moved_m, allowed_m,
-    max_ground_speed, median_ground_speed, speed_fixes}}], notes}`.
+    heard_us_after, signal_verdict, basis, declared_fixed, position: {fixes, latest, moved_m,
+    allowed_m, max_ground_speed, median_ground_speed, speed_fixes}}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
@@ -443,10 +452,15 @@ def meshmap_mobility(
         until: Window end, in the same forms; omit for the newest frame.
         limit: Most nodes to return (1-1000), moving ones first.
         bucket_s: Bucket width in seconds (60-604800).
+        known_fixed: Node ids ("!0e807cf0", "0x0e807cf0" or a number) the operator knows are
+            fixed, merged with meshmap-known.json.
         db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
             /var/lib/meshtasticd/meshmap.db.
     """
-    return cast(MeshmapMobility, _run(lambda m: m.mobility(since, until, limit, bucket_s), db))
+    return cast(
+        MeshmapMobility,
+        _run(lambda m: m.mobility(since, until, limit, bucket_s, known_fixed), db),
+    )
 
 
 @app.tool()

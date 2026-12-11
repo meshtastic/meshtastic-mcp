@@ -80,6 +80,9 @@ All notable changes are documented here. Format loosely follows
   verdict the signal decides alone is at most medium confidence, for every role. At 16
   precision bits or fewer the basis is the signal, with the precision note as caveat; ignored
   ground speeds leave it `signal`.
+  Nodes declared fixed by `known_fixed` (`--known-fixed`) or in `meshmap-known.json` beside
+  the database (node id to a free-text note; missing is fine, malformed refused, never
+  written) read `fixed (declared)`, their signal change reported as propagation variation.
 - **MeshMap CRC-failed frames** - `meshmap_corrupt` (`meshmap corrupt`) reads the frames
   meshtasticd logs to `rx_corrupt` when they fail the LoRa CRC. A frame is `matched` to its
   packet only when a good copy with an encrypted `payload` confirms it bit for bit, leaving out

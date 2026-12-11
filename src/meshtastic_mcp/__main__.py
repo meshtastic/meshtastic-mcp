@@ -898,6 +898,10 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 + f"frames {e['frames']}{hops}{flag}"
             )
     elif cmd == "mobility":
+        known = r["known_fixed"]
+        if known:
+            names = ", ".join(k["id"] + ("" if k["heard"] else " (not heard)") for k in known)
+            print(f"  declared fixed: {names}")
         for e in r["nodes"]:
             spread = "-" if e["spread_db"] is None else f"{e['spread_db']:g} dB"
             conf = e["confidence"]
@@ -1058,7 +1062,10 @@ def _cmd_meshmap(args) -> int:
             result = mm.run(lambda m: m.packet(args.sender, args.packet_id), args.db)
         elif cmd == "mobility":
             result = mm.run(
-                lambda m: m.mobility(args.since, args.until, args.limit, args.bucket_s), args.db
+                lambda m: m.mobility(
+                    args.since, args.until, args.limit, args.bucket_s, args.known_fixed
+                ),
+                args.db,
             )
         elif cmd == "mqtt":
             result = mm.run(
@@ -1385,6 +1392,15 @@ def main(argv=None) -> None:
             )
         if name in ("noise-floor", "mobility", "mqtt"):
             m.add_argument("--bucket-s", type=int, default=3600, help="bucket width in seconds")
+        if name == "mobility":
+            m.add_argument(
+                "--known-fixed",
+                type=lambda text: [x.strip() for x in text.split(",") if x.strip()],
+                action="extend",
+                default=None,
+                help="node ids known to be fixed, comma-separated (!0e807cf0,!e66788f0);"
+                " merged with meshmap-known.json beside the database",
+            )
         if name == "corrupt":
             m.add_argument(
                 "--match-window-s",

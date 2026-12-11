@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import re
 import sqlite3
 import struct
 from pathlib import Path
@@ -3509,6 +3510,141 @@ def test_position_evidence_names_the_distance_and_the_precision(tmp_path) -> Non
     assert _mobility(tmp_path / "d.db")[STAY]["position"] is None
 
 
+# ---------- declared-fixed nodes ------------------------------------------------
+
+
+def _known(tmp_path: Path, content: str) -> None:
+    (tmp_path / meshmap.KNOWN_FILE).write_text(content, encoding="utf-8")
+
+
+DECLARED_DRIFT = "declared fixed; SNR varied 3.25 dB over 3.05 h: propagation variation"
+
+
+def test_a_node_declared_fixed_by_parameter_reads_fixed(tmp_path) -> None:
+    """Guards known_fixed: DRIFT (a 3.25 dB signal change) declared by the caller reads fixed
+    (declared), its change reported as propagation variation, never drift or movement; its
+    evidence and signal fields stay. No file beside the database is fine."""
+    with meshmap.open_db(_mobility_db(tmp_path / "m.db")) as db:
+        r = db.mobility(known_fixed=["!5a5a0002"])
+    drift = _by(r["nodes"], "nodenum")[DRIFT]
+    assert (drift["verdict"], drift["basis"], drift["confidence"]) == (
+        "fixed (declared)",
+        "declared",
+        "high",
+    )
+    assert drift["caveat"] == DECLARED_DRIFT
+    assert not any(w in drift["caveat"] for w in ("drift", "mov"))
+    assert drift["declared_fixed"] == {"note": None, "source": "parameter"}
+    assert drift["evidence"][0].startswith("bucket median SNR spans 3.25 dB")
+    assert (drift["signal_verdict"], drift["spread_db"]) == ("drifting", 3.25)
+    assert r["known_file_found"] is False
+    assert r["known_file"] == str(tmp_path / "meshmap-known.json")
+    assert r["known_fixed"] == [
+        {"id": "!5a5a0002", "nodenum": DRIFT, "note": None, "source": "parameter", "heard": True}
+    ]
+    assert _by(r["nodes"], "nodenum")[STAY]["declared_fixed"] is None
+
+
+def test_a_node_declared_fixed_in_the_file_carries_its_note(tmp_path) -> None:
+    """Guards meshmap-known.json: MOVER (11.25 dB) declared in the file reads fixed (declared)
+    with the file's note; a declared node never heard is listed as not heard."""
+    _known(tmp_path, '{"!5a5a0003": "permanent install", "0x0a0a0a0a": "on the roof"}')
+    with meshmap.open_db(_mobility_db(tmp_path / "m.db")) as db:
+        r = db.mobility()
+    mover = _by(r["nodes"], "nodenum")[MOVER]
+    assert (mover["verdict"], mover["declared_fixed"]) == (
+        "fixed (declared)",
+        {"note": "permanent install", "source": "file"},
+    )
+    assert mover["caveat"] == (
+        "declared fixed (permanent install); SNR varied 11.25 dB over 2.05 h: propagation variation"
+    )
+    assert r["known_file_found"] is True
+    assert [(k["id"], k["heard"]) for k in r["known_fixed"]] == [
+        ("!0a0a0a0a", False),
+        ("!5a5a0003", True),
+    ]
+
+
+def test_the_known_file_and_the_parameter_merge(tmp_path) -> None:
+    """Guards the merge: the file declares MOVER, the parameter DRIFT and MOVER; both read
+    fixed (declared), MOVER from both sources with the file's note."""
+    _known(tmp_path, '{"!5a5a0003": "permanent install"}')
+    with meshmap.open_db(_mobility_db(tmp_path / "m.db")) as db:
+        r = db.mobility(known_fixed=[DRIFT, "!5a5a0003"])
+    nodes = _by(r["nodes"], "nodenum")
+    assert nodes[DRIFT]["declared_fixed"] == {"note": None, "source": "parameter"}
+    assert nodes[MOVER]["declared_fixed"] == {
+        "note": "permanent install",
+        "source": "file+parameter",
+    }
+    assert {n["nodenum"] for n in r["nodes"] if n["verdict"] == "fixed (declared)"} == {
+        DRIFT,
+        MOVER,
+    }
+    assert [n["verdict"] for n in r["nodes"]][-3:] == [
+        "fixed (declared)",
+        "fixed (declared)",
+        "unknown",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        ("{not json", "is not valid JSON"),
+        ('["!5a5a0002"]', "must be a JSON object of node id to note"),
+        ('{"!5a5a0002": 1}', "must be a JSON object of node id to note"),
+        ('{"base": "roof"}', "meshmap-known.json: not a node number: 'base'"),
+    ],
+)
+def test_a_malformed_known_file_is_refused(tmp_path, content, message) -> None:
+    _known(tmp_path, content)
+    with (
+        meshmap.open_db(_mobility_db(tmp_path / "m.db")) as db,
+        pytest.raises(meshmap.MeshMapError, match=re.escape(message)),
+    ):
+        db.mobility()
+
+
+def test_a_declared_node_on_rssi_reports_its_rssi_variation(tmp_path) -> None:
+    """Guards the unit of the variation line: 3708, judged on RSSI (its SNR saturated), reads
+    RSSI varied, not SNR."""
+    with meshmap.open_db(_mobility_db(tmp_path / "m.db", extra_rssi={MOB_3708: RSSI_3708})) as db:
+        e = _by(db.mobility(known_fixed=[MOB_3708])["nodes"], "nodenum")[MOB_3708]
+    assert e["caveat"] == "declared fixed; RSSI varied 2 dB over 10.05 h: propagation variation"
+
+
+def test_mobility_tool_takes_known_fixed(server, tmp_path) -> None:
+    """Guards meshmap_mobility's known_fixed argument through the tool."""
+    db = _mobility_db(tmp_path / "m.db")
+    result = _call(server, "meshmap_mobility", {"db": str(db), "known_fixed": ["!5a5a0002"]})
+    assert result.is_error is False, result.content
+    r = result.structured_content
+    assert [k["id"] for k in r["known_fixed"]] == ["!5a5a0002"]
+    assert _by(r["nodes"], "nodenum")[DRIFT]["verdict"] == "fixed (declared)"
+
+
+def test_cli_declares_nodes_fixed(tmp_path, capsys) -> None:
+    """Guards `meshmap mobility --known-fixed`: comma-separated and repeatable, listed first,
+    and each declared node's line reads FIXED (DECLARED) with its propagation caveat."""
+    from meshtastic_mcp import __main__ as cli
+
+    db = str(_mobility_db(tmp_path / "m.db"))
+    with pytest.raises(SystemExit) as exit_:
+        cli.main(
+            [
+                *("meshmap", "mobility", "--db", db),
+                *("--known-fixed", "!5a5a0002,!0a0a0a0a", "--known-fixed", "!5a5a0003"),
+            ]
+        )
+    assert exit_.value.code == 0
+    out = capsys.readouterr().out
+    assert "  declared fixed: !0a0a0a0a (not heard), !5a5a0002, !5a5a0003\n" in out
+    assert "!5a5a0002           FIXED (DECLARED) by declared (high confidence)" in out
+    assert f"    caveat: {DECLARED_DRIFT}\n" in out
+
+
 def test_cli_prints_mobility_verdicts_with_evidence_and_caveat(tmp_path, capsys) -> None:
     """Guards `meshmap mobility`: one line per node with its verdict and its confidence,
     whatever decided it, then its evidence and caveat."""
@@ -5015,6 +5151,7 @@ def _call(server, name: str, args: dict):
         ("meshmap_link_quality", {"since": "-1h"}),
         ("meshmap_noise_floor", {"bucket_s": 600}),
         ("meshmap_mobility", {"bucket_s": 600}),
+        ("meshmap_mobility", {"known_fixed": ["!11110001", "!0a0a0a0a"]}),
         ("meshmap_packet", {"sender": "!11110001", "packet_id": 100}),
         ("meshmap_redundancy", {"until": T0 + 9000}),
         ("meshmap_corrupt", {"bucket_s": 600, "baseline_hours": 0}),
