@@ -121,7 +121,9 @@ is set, and treat an edge with a handful of samples as unconfirmed.
   traceroutes; check `n`).
 - Positions: `meshmap_nodes()` and `meshmap_topology()` nodes carry `position` (latest, in
   degrees, with `uncertainty_m` from `precision_bits` and `age_s`) for a map;
-  `meshmap_link_quality()` gives `distance_m` ± `distance_uncertainty_m` from us and
+  `meshmap_link_quality()` gives `distance_m` ± `distance_uncertainty_m` from us (with
+  `distance_note: "same or adjacent precision cell"` once the uncertainty reaches the distance:
+  report "within ~N km", never the bare distance) and
   `fspl_db` beside `rssi_median`. FSPL assumes no transmit power: the gap to RSSI is transmit
   power plus antenna gains minus excess loss.
 - `meshmap_mobility()` gives each neighbour a verdict from its hourly median SNR (RSSI when

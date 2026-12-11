@@ -602,6 +602,13 @@ _DISTANCE = Annotated[
 _DISTANCE_UNCERTAINTY = Annotated[
     float | None, Field(description="m, the two positions' uncertainty_m added")
 ]
+_DISTANCE_NOTE = Annotated[
+    Literal["same or adjacent precision cell"] | None,
+    Field(
+        description="set when distance_uncertainty_m >= distance_m: the two are only known to"
+        " be within the uncertainty of each other"
+    ),
+]
 
 
 class MeshmapDirect(TypedDict):
@@ -908,6 +915,7 @@ class MeshmapGraphLink(TypedDict):
     hops_used: NotRequired[list[int]]
     distance_m: _DISTANCE
     distance_uncertainty_m: _DISTANCE_UNCERTAINTY
+    distance_note: _DISTANCE_NOTE
     position_source: Annotated[
         MeshmapLinkEnds, Field(description="where each end's position came from; null: none")
     ]
@@ -993,6 +1001,7 @@ class MeshmapLinkQualityEntry(TypedDict):
     position: Annotated[MeshmapPosition | None, Field(description="its latest; null if none")]
     distance_m: _DISTANCE
     distance_uncertainty_m: _DISTANCE_UNCERTAINTY
+    distance_note: _DISTANCE_NOTE
     position_source: Annotated[
         MeshmapOurEnds,
         Field(description="ours is our NodeDB row; theirs the latest position, else NodeDB"),

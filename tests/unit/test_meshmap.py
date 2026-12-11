@@ -1983,8 +1983,10 @@ def test_link_quality_gives_each_neighbours_distance_and_free_space_loss(tmp_pat
     assert r1["position_source"] == {"ours": "nodedb", "theirs": "position"}
     assert (r1["frequency_mhz"], r1["fspl_db"]) == (906.875, 98.5)
     assert r1["rssi_median"] == r1["rssi"]["median"]
+    assert r1["distance_note"] is None
     a = lq["!11110001"]
     assert (a["distance_m"], a["distance_uncertainty_m"], a["fspl_db"]) == (3335.7, 4122.2, 102.1)
+    assert a["distance_note"] == "same or adjacent precision cell"
     assert a["position_source"] == {"ours": "nodedb", "theirs": "nodedb"}
     r2 = lq["!333300b2"]
     assert (r2["distance_m"], r2["fspl_db"], r2["position_source"]["theirs"]) == (None, None, None)
@@ -2026,6 +2028,7 @@ def test_nodes_and_topology_place_each_node_by_its_latest_position(tmp_path) -> 
     links = {(k["source"], k["target"]): k for k in top["links"]}
     path = links[("!11110001", "!222200a1")]
     assert (path["distance_m"], path["distance_uncertainty_m"]) == (4009.1, 4122.2)
+    assert path["distance_note"] == "same or adjacent precision cell"
     assert path["position_source"] == {"source": "nodedb", "target": "position"}
     assert links[("!333300b2", "!cd9e2dda")]["distance_m"] is None
     assert graph["!333300b2"]["position"] is None
@@ -2050,7 +2053,46 @@ def test_cli_prints_positions_and_distances(tmp_path, capsys) -> None:
     assert "at 0.50000,0.53000 ±4122.2 m (nodedb, 0 min old)" in out["nodes"]
     assert "at 0.52000,0.50000 (position, 0 min old)" in out["topology"]
     assert "dist 2.22 km  fspl 98.5 dB" in out["link-quality"]
-    assert "dist 3.34 km ±4.12  fspl 102.1 dB" in out["link-quality"]
+    assert "dist within ~4 km  fspl 102.1 dB" in out["link-quality"]
+    assert "!11110001 => !222200a1  count 3  hops [1, 2]  within ~4 km" in out["topology"]
+
+
+@pytest.mark.parametrize(
+    ("distance", "uncertainty", "text"),
+    [
+        (2223.9, 0.0, "2.22 km"),
+        (3335.7, 4122.2, "within ~4 km"),
+        (1112.0, 1112.0, "within ~1 km"),
+        (1112.1, 1112.0, "1 km ±1"),
+        (1112.0, 515.3, "1.1 km ±0.5"),
+        (12345.0, 40.0, "12.35 km ±0.04"),
+        (12345.0, 4.0, "12.345 km ±0.004"),
+        (12345.0, 380.0, "12.3 km ±0.4"),
+    ],
+)
+def test_cli_rounds_a_distance_to_its_uncertainty(distance, uncertainty, text) -> None:
+    """Guards the printed distance: no more figures than the uncertainty supports, and only
+    "within" the uncertainty once it reaches the distance (at 13 bits four nodes can share one
+    cell's centre)."""
+    from meshtastic_mcp import __main__ as cli
+
+    assert cli._fmt_km(distance, uncertainty) == text
+
+
+@pytest.mark.parametrize(
+    ("uncertainty", "note"), [(1112.0, meshmap.SAME_CELL_NOTE), (1111.9, None)]
+)
+def test_a_distance_no_larger_than_its_uncertainty_is_noted(uncertainty, note) -> None:
+    """Guards distance_note at its edge: 0.01 degree is 1112.0 m, so an uncertainty of 1112.0 m
+    notes the same or adjacent precision cell and 1111.9 m does not. The raw numbers stay."""
+    here = {"latitude": 0.5, "longitude": 0.5, "uncertainty_m": 0.0}
+    there = {"latitude": 0.51, "longitude": 0.5, "uncertainty_m": uncertainty}
+    assert meshmap.MeshMap._distance(here, there) == {
+        "distance_m": 1112.0,
+        "distance_uncertainty_m": uncertainty,
+        "distance_note": note,
+    }
+    assert meshmap.MeshMap._distance(here, here)["distance_note"] is None
 
 
 def test_a_database_with_the_old_position_layout_reads_without_positions(tmp_path) -> None:

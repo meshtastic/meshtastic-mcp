@@ -247,7 +247,8 @@ def meshmap_topology(
     cluster, left out of `snr`); `path` links run origin -> neighbour with `count` and the
     `hops_used` seen. Each node has `position` (its latest, else null; ours is our NodeDB
     row's) to place it on a map; each link has `distance_m` and `distance_uncertainty_m`
-    between its ends where both have one, and `position_source` per end.
+    between its ends where both have one, `distance_note` "same or adjacent precision cell"
+    when the uncertainty is at least the distance, and `position_source` per end.
     Our node is named from its nodedb row.
 
     Returns `{window_start_ms, window_end_ms, node_counts, nodes: [{id, nodenum, kind, self,
@@ -255,7 +256,7 @@ def meshmap_topology(
     pre_2_3, origin_hops, position}], links: [{source, target, kind, frames, direct_frames,
     relayed_frames, self_echoes, outlier_frames, possible_collision, collision_proven,
     relay_byte, candidates, repeat_in_packet, snr_clusters, split, snr, outbound_snr, count,
-    hops_used, distance_m, distance_uncertainty_m, position_source}], notes}`.
+    hops_used, distance_m, distance_uncertainty_m, distance_note, position_source}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
@@ -289,16 +290,19 @@ def meshmap_link_quality(
     `asymmetry_db` is median inbound SNR minus median outbound SNR (positive: we hear it
     better than it hears us). `distance_m` is great-circle from our NodeDB position to its
     latest (`position_source` says where each end came from), `distance_uncertainty_m` the two
-    precision uncertainties added. `fspl_db` is the free-space path loss over that distance at
-    the session's `frequency_mhz`; set beside `rssi_median` it is for comparing, not a link
-    budget: no transmit power or antenna gain is assumed.
+    precision uncertainties added; `distance_note` reads "same or adjacent precision cell" when
+    that is at least the distance, which then only bounds how far apart the two are.
+    `fspl_db` is the free-space path loss over that distance at the session's
+    `frequency_mhz`; set beside `rssi_median` it is for comparing, not a link budget: no
+    transmit power or antenna gain is assumed.
 
     Returns `{spread_factor, nominal_floor_db, observed_floor_db, floor_db, floor_source,
     saturation_db, total, truncated, links: [{id, node_id, kind, short_name, relay_byte,
     outbound_only, frames, direct_frames, relayed_frames, self_echoes, outlier_frames,
     possible_collision, collision_proven, snr, snr_stddev, rssi, saturated, rank_by, margin_db,
     below_nominal_floor, direct_delivery: {origin_packets, direct_packets, ratio}, outbound_snr,
-    asymmetry_db, origin_hops, position, distance_m, distance_uncertainty_m, position_source:
+    asymmetry_db, origin_hops, position, distance_m, distance_uncertainty_m, distance_note,
+    position_source:
     {ours, theirs}, frequency_mhz, fspl_db, rssi_median}], notes}`.
 
     Args:

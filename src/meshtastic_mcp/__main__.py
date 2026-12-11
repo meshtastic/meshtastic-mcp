@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import json as _json_mod
+import math
 import os
 import re
 import shutil
@@ -641,10 +642,22 @@ def _fmt_pos(p: dict | None) -> str:
     return f"  at {at}{err} ({p['source']}{age})"
 
 
+def _decimals(x: float) -> int:
+    """Decimal places that keep one significant figure of `x` > 0."""
+    return max(0, -math.floor(math.log10(x)))
+
+
 def _fmt_km(m: float | None, err: float | None) -> str:
+    """A distance to the uncertainty's scale; within ~err when err is at least the distance."""
     if m is None:
         return "-"
-    return f"{m / 1000:.2f} km" + (f" ±{err / 1000:.2f}" if err else "")
+    if not err:
+        return f"{m / 1000:.2f} km"
+    e = err / 1000
+    if err >= m:
+        return f"within ~{e:.{_decimals(e)}f} km"
+    places = min(3, _decimals(e))
+    return f"{m / 1000:.{places}f} km ±{e:.{places}f}"
 
 
 def _relay_snr_flag(f: dict) -> str:

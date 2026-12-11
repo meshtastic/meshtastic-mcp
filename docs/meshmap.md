@@ -275,8 +275,12 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   side (about 360° / 2^p). `uncertainty_m` is half the cell's diagonal at that latitude, the
   furthest the true position can be. Null, 0 and 32 are full precision: 0 m.
 - **Distance**: great-circle (haversine, Earth radius 6 371 008.8 m) between two positions;
-  `distance_uncertainty_m` is the two `uncertainty_m` added. `link_quality` measures from our
-  position to each neighbour's, `topology` along each link with both ends placed;
+  `distance_uncertainty_m` is the two `uncertainty_m` added. When it is at least `distance_m`,
+  `distance_note` reads "same or adjacent precision cell": the two are only known to be within
+  the uncertainty of each other (at 13 bits, four nodes can share one cell's centre). The CLI
+  then prints "within ~4 km", and otherwise rounds the distance to the uncertainty's first
+  significant figure ("1.1 km ±0.5"); the JSON keeps the raw numbers. `link_quality` measures
+  from our position to each neighbour's, `topology` along each link with both ends placed;
   `position_source` names each end's source.
 - **Path loss**: `fspl_db` = 20 log10(4π d f / c), the free-space loss over `distance_m` at the
   session's `frequency_mhz`. It assumes no transmit power or antenna gain: transmit power +

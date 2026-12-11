@@ -87,6 +87,7 @@ FIXED_ROLES = frozenset({"ROUTER", "ROUTER_LATE", "CLIENT_BASE"})
 # Positions. A node moved when two of its fixes lie further apart than their precision
 # uncertainties plus POSITION_SLACK_M, the wander of a still GPS receiver's fixes.
 POSITION_SLACK_M = 30.0
+SAME_CELL_NOTE = "same or adjacent precision cell"  # distance_uncertainty_m >= distance_m
 LOC_MANUAL = 1  # meshtastic_Position_LocSource LOC_MANUAL: set by hand
 EARTH_RADIUS_M = 6_371_008.8  # mean Earth radius
 METRES_PER_DEGREE = math.pi * EARTH_RADIUS_M / 180
@@ -1220,13 +1221,17 @@ class MeshMap:
 
     @staticmethod
     def _distance(a: dict[str, Any] | None, b: dict[str, Any] | None) -> dict[str, Any]:
-        """`{distance_m, distance_uncertainty_m}` between two positions; nulls without both."""
+        """`{distance_m, distance_uncertainty_m, distance_note}` between two positions; nulls
+        without both. An uncertainty at least the distance puts the two in the same or adjacent
+        precision cells: the distance only says they are within the uncertainty."""
         if a is None or b is None:
-            return {"distance_m": None, "distance_uncertainty_m": None}
-        d = haversine_m(a["latitude"], a["longitude"], b["latitude"], b["longitude"])
+            return {"distance_m": None, "distance_uncertainty_m": None, "distance_note": None}
+        d = round(haversine_m(a["latitude"], a["longitude"], b["latitude"], b["longitude"]), 1)
+        u = round(a["uncertainty_m"] + b["uncertainty_m"], 1)
         return {
-            "distance_m": round(d, 1),
-            "distance_uncertainty_m": round(a["uncertainty_m"] + b["uncertainty_m"], 1),
+            "distance_m": d,
+            "distance_uncertainty_m": u,
+            "distance_note": SAME_CELL_NOTE if u and u >= d else None,
         }
 
     def _describe(self, num: int) -> dict[str, Any]:
