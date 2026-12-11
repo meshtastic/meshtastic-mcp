@@ -2016,6 +2016,7 @@ def _mobility_db(
     hopper_via: int = 4,
     positions: list[tuple] = (),
     nodedb_positions: dict[int, tuple] | None = None,
+    extra: dict[int, list[float]] | None = None,
 ) -> Path:
     frames: list[tuple] = []
     pid = iter(range(1000, 100_000))
@@ -2065,7 +2066,11 @@ def _mobility_db(
         hour(h, HOPPER, {2: -4.75, 3: -5.25}[h], n=hopper_via, relay=STAY & 0xFF, hops=1)
     for h in (0, 1):
         hour(h, SILENT, -17.0)
+    for num, medians in (extra or {}).items():
+        for h, m in enumerate(medians):
+            hour(h, num, m)
     nodes = [
+        *((num, ROLE_CLIENT, 9) for num in extra or {}),
         (STAY, ROLE_CLIENT, 9),
         (DRIFT, ROLE_ROUTER, 9),
         (MOVER, ROLE_CLIENT, 9),
@@ -2122,6 +2127,12 @@ def test_mobility_judges_each_neighbour_from_its_hourly_median_snr(tmp_path) -> 
         3.25,
         1.07,
     )
+    assert (drift["trend_change_db"], drift["drift_db"], drift["signal_confidence"]) == (
+        3.22,  # 1.075 dB/h over 3 h
+        3.25,
+        "medium",
+    )
+    assert (stay["drift_db"], stay["signal_confidence"]) == (0.75, "high")
     assert drift["caveat"].startswith("a change of a few dB over hours fits slow movement")
     assert drift["caveat"].endswith("its role (ROUTER) suggests a fixed node")
     assert drift["role_hint"] == "fixed"
@@ -2130,12 +2141,18 @@ def test_mobility_judges_each_neighbour_from_its_hourly_median_snr(tmp_path) -> 
     assert (mover["verdict"], mover["spread_db"], mover["caveat"]) == ("mobile", 11.25, None)
     assert mover["evidence"][0] == (
         "bucket median SNR spans 11.25 dB (-14.25 to -3) over 3 buckets, trend -5.62 dB/h"
+        " (11.25 dB across them)"
     )
+    assert mover["signal_confidence"] == "low"
+    assert "thin: 3 counted buckets, under 4" in mover["evidence"]
 
     few = nodes[FEW]
     assert (few["verdict"], few["spread_db"], few["trend_db_per_h"]) == ("unknown", None, None)
     assert [(b["n"], b["counted"]) for b in few["buckets"]] == [(4, True), (2, False)]
     assert few["evidence"][0] == "1 bucket(s) with at least 3 frames; need 2"
+    assert few["signal_confidence"] is None
+    assert r["thresholds"]["uncertain_band_db"] == [2.5, 4.0]
+    assert r["thresholds"]["thin_below_buckets"] == 4
 
 
 @pytest.mark.parametrize(
@@ -2156,6 +2173,66 @@ def test_mobility_thresholds_sit_where_the_docs_say(tmp_path, kw, node, verdict)
     drifting; 10.0 dB is still drifting and 10.25 dB mobile; an hour of 3 frames counts and
     one of 2 does not, for SNR and for the fewest hops alike."""
     assert _mobility(tmp_path / "m.db", **kw)[node]["verdict"] == verdict
+
+
+BAND, FIELD_1198, FIELD_BD54 = 0x5A5A0008, 0x5A5A1198, 0x5A5ABD54
+
+
+@pytest.mark.parametrize(
+    ("medians", "verdict", "confidence"),
+    [
+        ([-10.0, -12.5, -12.5, -10.0], "stationary", "high"),
+        ([-10.0, -12.75, -12.75, -10.0], "stationary", "medium"),
+        ([-10.0, -14.0, -14.0, -10.0], "drifting", "medium"),
+        ([-10.0, -14.25, -14.25, -10.0], "drifting", "high"),
+        ([-10.0, -10.5, -10.0], "stationary", "low"),
+        ([-10.0, -10.5, -10.5, -10.0], "stationary", "high"),
+    ],
+)
+def test_mobility_confidence_band_and_thin_edges(tmp_path, medians, verdict, confidence) -> None:
+    """Guards the confidence edges from both sides with no trend (the medians dip and come
+    back): a 2.5 dB spread is a confident stationary and 2.75 dB a medium one; 4.0 dB is a
+    medium drifting and 4.25 dB a confident one; three counted buckets are thin (low), four
+    are not."""
+    e = _mobility(tmp_path / "m.db", extra={BAND: medians})[BAND]
+    assert (e["verdict"], e["signal_confidence"], e["trend_change_db"]) == (
+        verdict,
+        confidence,
+        0.0,
+    )
+
+
+def test_mobility_field_cases_land_in_the_uncertain_band(tmp_path) -> None:
+    """Pins the two field cases that set the rules. 1198-like: 8 hourly medians spread 3.25 dB
+    with no trend to speak of (+0.08 dB/h): noise that the spread alone called drifting; it is
+    still drifting, but only medium confidence. bd54-like: 3 dB lower for its first 4 hours
+    than its last 4 (spread 3.0 dB, +0.56 dB/h, so 3.94 dB across the buckets): the spread alone
+    called it stationary; the trend makes it drifting, medium confidence."""
+    nodes = _mobility(
+        tmp_path / "m.db",
+        extra={
+            FIELD_1198: [-19.0, -16.75, -17.0, -19.5, -20.0, -17.0, -18.5, -16.75],
+            FIELD_BD54: [-20.0, -20.0, -20.0, -20.0, -17.0, -17.25, -17.0, -17.0],
+        },
+    )
+    got = {
+        num: tuple(
+            nodes[num][k]
+            for k in (
+                "spread_db",
+                "trend_db_per_h",
+                "trend_change_db",
+                "drift_db",
+                "verdict",
+                "signal_confidence",
+            )
+        )
+        for num in (FIELD_1198, FIELD_BD54)
+    }
+    assert got == {
+        FIELD_1198: (3.25, 0.08, 0.54, 3.25, "drifting", "medium"),
+        FIELD_BD54: (3.0, 0.56, 3.94, 3.94, "drifting", "medium"),
+    }
 
 
 def test_a_saturated_link_is_judged_on_rssi(tmp_path) -> None:
@@ -2183,6 +2260,7 @@ def test_a_change_in_the_fewest_hops_makes_a_steady_node_drifting(tmp_path) -> N
     nodes = _mobility(tmp_path / "m.db")
     hopper = nodes[HOPPER]
     assert (hopper["verdict"], hopper["spread_db"]) == ("drifting", 0.0)
+    assert hopper["signal_confidence"] == "medium"
     assert hopper["hops_used"] == {
         "packets": 16,
         "values": [0, 1],
@@ -2324,9 +2402,10 @@ def test_cli_prints_mobility_verdicts_with_evidence_and_caveat(tmp_path, capsys)
     assert exit_.value.code == 0
     out = capsys.readouterr().out
     assert (
-        "!5a5a0002           DRIFTING   by signal  snr spread 3.25 dB  frames 16  covered 3.05 h  ROUTER"
-        in out
+        "!5a5a0002           DRIFTING   by signal (medium confidence)  snr spread 3.25 dB  frames 16"
+        "  covered 3.05 h  ROUTER" in out
     )
+    assert "!5a5a0003           MOBILE     by signal (low confidence)  snr spread 11.25 dB" in out
     assert "    caveat: a change of a few dB over hours fits slow movement" in out
     assert "!5a5a0004           UNKNOWN    by signal  snr spread -" in out
 

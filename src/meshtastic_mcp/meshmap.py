@@ -68,15 +68,20 @@ NOISE_SNR_BELOW_DB = -3.0  # rssi - snr reads the noise floor only on copies thi
 NOISE_BUCKET_S = 3600
 REPEAT_EXAMPLES = 3
 # meshmap_mobility: a node's hourly median SNR (RSSI on a saturated link). Hours with fewer than
-# MOBILITY_MIN_FRAMES frames are left out; fewer than MOBILITY_MIN_HOURS left is `unknown`. A
-# spread of hourly medians within STATIONARY_SPREAD_DB is `stationary`, above MOBILE_SPREAD_DB
-# `mobile`, and in between `drifting`, as is a change in the fewest hops its own packets took
-# between buckets with at least MOBILITY_MIN_FRAMES of them.
+# MOBILITY_MIN_FRAMES frames are left out; fewer than MOBILITY_MIN_HOURS left is `unknown`. Its
+# drift is the larger of the medians' spread and the trend's change across them (slope times the
+# hours from the first counted bucket to the last). A drift within STATIONARY_SPREAD_DB is
+# `stationary`, above MOBILE_SPREAD_DB `mobile`, and in between `drifting`, as is a change in the
+# fewest hops its own packets took between buckets with at least MOBILITY_MIN_FRAMES of them.
+# Confidence: `low` from fewer than MOBILITY_THIN_BUCKETS counted buckets, else `medium` with the
+# drift inside MOBILITY_UNCERTAIN_DB or on a change of hops alone, else `high`.
 MOBILITY_BUCKET_S = 3600
 MOBILITY_MIN_FRAMES = 3
 MOBILITY_MIN_HOURS = 2
 STATIONARY_SPREAD_DB = 3.0
 MOBILE_SPREAD_DB = 10.0
+MOBILITY_UNCERTAIN_DB = (2.5, 4.0)  # above the first, up to the second
+MOBILITY_THIN_BUCKETS = 4
 SILENT_AFTER_S = 7200  # not heard for this long before the window's end: say so
 FIXED_ROLES = frozenset({"ROUTER", "ROUTER_LATE", "CLIENT_BASE"})
 # Positions. A node moved when two of its fixes lie further apart than their precision
@@ -2491,6 +2496,8 @@ class MeshMap:
                 "min_buckets": MOBILITY_MIN_HOURS,
                 "stationary_spread_db": STATIONARY_SPREAD_DB,
                 "mobile_spread_db": MOBILE_SPREAD_DB,
+                "uncertain_band_db": list(MOBILITY_UNCERTAIN_DB),
+                "thin_below_buckets": MOBILITY_THIN_BUCKETS,
                 "saturation_db": SATURATION_DB,
                 "silent_after_s": SILENT_AFTER_S,
                 "fixed_roles": sorted(FIXED_ROLES),
@@ -2610,11 +2617,14 @@ class MeshMap:
         series = [(t, len(v), round(statistics.median(v), 2)) for t, v in sorted(per.items())]
         counted = [(t, m) for t, n, m in series if n >= MOBILITY_MIN_FRAMES]
         medians = [m for _, m in counted]
-        spread = trend = None
+        spread = trend = trend_change = drift = None
         if len(counted) >= 2:
             spread = round(max(medians) - min(medians), 2)
             xs = [(t - counted[0][0]) / 3_600_000 for t, _ in counted]
-            trend = round(statistics.linear_regression(xs, medians).slope, 2)
+            slope = statistics.linear_regression(xs, medians).slope
+            trend = round(slope, 2)
+            trend_change = round(abs(slope) * xs[-1], 2)
+            drift = max(spread, trend_change)
         by_bucket: dict[int, list[int]] = defaultdict(list)
         for first, n in hops.values():
             by_bucket[first // span_ms * span_ms].append(n)
@@ -2623,6 +2633,7 @@ class MeshMap:
         unit = "RSSI" if metric == "rssi" else "SNR"
         evidence: list[str] = []
         caveats: list[str] = []
+        confidence: str | None = None
         if len(counted) < MOBILITY_MIN_HOURS:
             verdict = "unknown"
             evidence.append(
@@ -2630,20 +2641,23 @@ class MeshMap:
                 f" {MOBILITY_MIN_HOURS}"
             )
         else:
-            assert spread is not None and trend is not None
+            assert spread is not None and trend is not None and drift is not None
             evidence.append(
                 f"bucket median {unit} spans {spread:g} dB ({min(medians):g} to {max(medians):g})"
-                f" over {len(counted)} buckets, trend {trend:+g} dB/h"
+                f" over {len(counted)} buckets, trend {trend:+g} dB/h ({trend_change:g} dB across"
+                " them)"
             )
-            if spread > MOBILE_SPREAD_DB:
+            low, high = MOBILITY_UNCERTAIN_DB
+            confidence = "medium" if low < drift <= high else "high"
+            if drift > MOBILE_SPREAD_DB:
                 verdict = "mobile"
-            elif spread > STATIONARY_SPREAD_DB:
+            elif drift > STATIONARY_SPREAD_DB:
                 verdict = "drifting"
                 caveats.append(DRIFT_CAVEAT)
             else:
                 verdict = "stationary"
             if verdict == "stationary" and len(set(hours_hops)) > 1:
-                verdict = "drifting"
+                verdict, confidence = "drifting", "medium"
                 caveats.append(
                     "the fewest hops its packets took changed between buckets"
                     f" ({hours_hops}); a fixed node's path also changes as relays come and go"
@@ -2655,6 +2669,9 @@ class MeshMap:
             )
         if len(set(hours_hops)) > 1 and verdict != "drifting":
             evidence.append(f"fewest hops per bucket: {hours_hops}")
+        if confidence is not None and len(counted) < MOBILITY_THIN_BUCKETS:
+            confidence = "low"
+            evidence.append(f"thin: {len(counted)} counted buckets, under {MOBILITY_THIN_BUCKETS}")
         role = describe["role_name"]
         if role in FIXED_ROLES:
             evidence.append(f"role {role} suggests a fixed node")
@@ -2680,6 +2697,7 @@ class MeshMap:
             **describe,
             "role_hint": "fixed" if role in FIXED_ROLES else None,
             "verdict": verdict,
+            "signal_confidence": confidence,
             "caveat": "; ".join(caveats) or None,
             "evidence": evidence,
             "metric": metric,
@@ -2701,6 +2719,8 @@ class MeshMap:
             ],
             "spread_db": spread,
             "trend_db_per_h": trend,
+            "trend_change_db": trend_change,
+            "drift_db": drift,
             "hops_used": {
                 "packets": len(per_packet),
                 "values": sorted(set(per_packet)),

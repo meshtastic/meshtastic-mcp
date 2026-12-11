@@ -54,7 +54,7 @@ authorizer that allows only SELECT; a live database in WAL mode reads while mesh
 | `meshmap_topology` | `meshmap topology` | A graph: `nodes` (kind `self`, `neighbour`, `ambiguous_neighbour`, `origin`, with role, hardware and names) and `links` (`neighbour` → self with inbound SNR, outbound SNR, frame counts, self echoes and collision evidence; `path` origin → neighbour with count and hops used), each node's latest `position` and each link's `distance_m` where both ends are placed. |
 | `meshmap_link_quality` | `meshmap link-quality` | One entry per neighbour heard transmitting, best first: SNR and RSSI statistics, saturation, margin over the decode floor, copies below the nominal floor, direct delivery, outbound SNR and asymmetry, distance from us and free-space path loss beside the median RSSI. |
 | `meshmap_noise_floor` | `meshmap noise-floor` | RSSI − SNR over weak copies, overall and per time bucket. `snr_below` (default −3 dB, CLI `--snr-below`) and `bucket_s` (default 3600, 60-604800, CLI `--bucket-s`). |
-| `meshmap_mobility` | `meshmap mobility` | Per neighbour heard transmitting, a verdict `stationary`, `drifting`, `mobile` or `unknown` with its evidence, caveat and the window it covers: bucket median SNR (RSSI when saturated), spread and trend, the hops and relays its own packets took, and its role. `bucket_s` (default 3600, CLI `--bucket-s`). See Mobility. |
+| `meshmap_mobility` | `meshmap mobility` | Per neighbour heard transmitting, a verdict `stationary`, `drifting`, `mobile` or `unknown` with its evidence, caveat and the window it covers: bucket median SNR (RSSI when saturated), spread, trend and drift, the verdict's confidence, the hops and relays its own packets took, and its role. `bucket_s` (default 3600, CLI `--bucket-s`). See Mobility. |
 | `meshmap_packet` | `meshmap packet SENDER ID` | Every copy of one packet: time, delay behind the first, direct or the resolved relay, hops used, SNR, RSSI, MQTT, decode state, self echo. |
 | `meshmap_redundancy` | `meshmap redundancy` | Copies per packet over LoRa: extra copies of all frames from other nodes, echoes of our own apart, a copies histogram, busiest packets first. |
 | `meshmap_corrupt` | `meshmap corrupt` | CRC-failed frames: each matched to its packet where a good copy confirms it, with its error bits, the LoRa blocks and times they fell in, burst / scattered / mixed, and the copies heard that may have collided; the rest unverified with plausibility checks. Totals by tier and pattern, near misses per relay byte, corrupt-to-good ratio per `bucket_s`. See CRC-failed frames. |
@@ -218,20 +218,28 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   multiples of `bucket_s` since the epoch.
 - **Mobility**: from the frames a neighbour transmitted (as for Neighbour, outliers left
   out), the median SNR per `bucket_s` bucket; when its median SNR is above `saturation_db`
-  (5 dB) and RSSI was recorded, the median RSSI instead (`metric`). Thresholds, all in
-  `thresholds`:
+  (5 dB) and RSSI was recorded, the median RSSI instead (`metric`). `drift_db` is the larger
+  of `spread_db` (max − min of the counted bucket medians) and `trend_change_db` (the
+  least-squares slope's magnitude times the hours from the first counted bucket to the last),
+  so a steady trend counts against `stationary` even when the spread is small. Thresholds, all
+  in `thresholds`:
 
   | Setting | Value | Meaning |
   | --- | --- | --- |
   | `min_frames_per_bucket` | 3 | a bucket with fewer frames is not counted (`counted` false) |
   | `min_buckets` | 2 | fewer counted buckets: `unknown` |
-  | `stationary_spread_db` | 3.0 | spread (max − min of counted bucket medians) at or below: `stationary` |
-  | `mobile_spread_db` | 10.0 | spread above: `mobile`; between the two: `drifting` |
+  | `stationary_spread_db` | 3.0 | `drift_db` at or below: `stationary` |
+  | `mobile_spread_db` | 10.0 | `drift_db` above: `mobile`; between the two: `drifting` |
+  | `uncertain_band_db` | [2.5, 4.0] | `drift_db` above 2.5, up to 4.0: `signal_confidence` `medium` |
+  | `thin_below_buckets` | 4 | fewer counted buckets: `signal_confidence` `low` |
   | `silent_after_s` | 7200 | not heard this long before the window's last frame: said in `evidence` |
   | `fixed_roles` | ROUTER, ROUTER_LATE, CLIENT_BASE | reported as `role_hint` `fixed` |
 
-  A node `stationary` by spread whose fewest hops changed between buckets holding at least
+  A node `stationary` by drift whose fewest hops changed between buckets holding at least
   `min_frames_per_bucket` of its own packets (`hops_used.fewest_per_bucket`) is `drifting`.
+  `signal_confidence` qualifies `signal_verdict`: `low` from fewer than `thin_below_buckets`
+  counted buckets; else `medium` with `drift_db` inside `uncertain_band_db`, or when a change
+  of hops alone made it `drifting`; else `high`; null when `unknown`.
   `drifting` always has a `caveat`: a change of a few dB over hours fits slow movement and a
   fixed node under changing propagation alike, and a path changes as relays come and go. The
   role never changes the verdict; a fixed role on a `drifting` or `mobile` node is added to

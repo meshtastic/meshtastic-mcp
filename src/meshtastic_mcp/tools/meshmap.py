@@ -353,11 +353,15 @@ def meshmap_mobility(
     Rests on the median SNR of the frames it transmitted per `bucket_s` (UTC hours by
     default), or RSSI on a saturated link (median SNR above `saturation_db`). Buckets with
     fewer than `min_frames_per_bucket` frames are left out; fewer than `min_buckets` counted
-    is `unknown`. A spread of bucket medians up to `stationary_spread_db` (3 dB) is
-    `stationary`, above `mobile_spread_db` (10 dB) `mobile`, and in between `drifting`, as is a
-    change in the fewest hops its own packets took between buckets holding at least
-    `min_frames_per_bucket` of them. `drifting` carries a `caveat`: a few dB over hours fits
-    slow movement and a fixed node under changing propagation alike. A ROUTER,
+    is `unknown`. `drift_db`, the larger of the bucket medians' spread and the trend's change
+    across them (slope x hours from the first counted bucket to the last), up to
+    `stationary_spread_db` (3 dB) is `stationary`, above `mobile_spread_db` (10 dB) `mobile`,
+    and in between `drifting`, as is a change in the fewest hops its own packets took between
+    buckets holding at least `min_frames_per_bucket` of them. `signal_confidence` is `low` under
+    `thin_below_buckets` (4) counted buckets, else `medium` with drift_db in
+    `uncertain_band_db` (2.5-4 dB) or on a change of hops alone, else `high`. `drifting`
+    carries a `caveat`: a few dB over hours fits slow movement and a fixed node under changing
+    propagation alike. A ROUTER,
     ROUTER_LATE or CLIENT_BASE role is reported as a fixed hint and never changes the verdict.
     The relays its packets came through are reported, not scored: flooding varies them for a
     fixed node too. `evidence` says what was seen, including a node not heard for
@@ -369,8 +373,9 @@ def meshmap_mobility(
     says `mobile`.
 
     Returns `{bucket_s, thresholds, total, truncated, nodes: [{id, short_name, role_name,
-    role_hint, verdict, caveat, evidence, metric, saturated, frames, first_ms, last_ms,
-    covered_h, silent_h, buckets: [{start_iso, n, median, counted}], spread_db, trend_db_per_h,
+    role_hint, verdict, signal_confidence, caveat, evidence, metric, saturated, frames,
+    first_ms, last_ms, covered_h, silent_h, buckets: [{start_iso, n, median, counted}],
+    spread_db, trend_db_per_h, trend_change_db, drift_db,
     hops_used: {packets, values, variance, fewest_per_bucket}, relays: [{via, copies}],
     heard_us_after, signal_verdict, basis, position: {fixes, latest, moved_m, allowed_m,
     max_ground_speed}}], notes}`.

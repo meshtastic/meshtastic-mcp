@@ -1059,8 +1059,15 @@ class MeshmapHeardUs(TypedDict):
 class MeshmapMobilityThresholds(TypedDict):
     min_frames_per_bucket: int
     min_buckets: int
-    stationary_spread_db: float
-    mobile_spread_db: float
+    stationary_spread_db: Annotated[float, Field(description="drift_db up to this: stationary")]
+    mobile_spread_db: Annotated[float, Field(description="drift_db above this: mobile")]
+    uncertain_band_db: Annotated[
+        list[float],
+        Field(description="[low, high]: drift_db above low, up to high, is medium confidence"),
+    ]
+    thin_below_buckets: Annotated[
+        int, Field(description="fewer counted buckets than this: low confidence")
+    ]
     saturation_db: float
     silent_after_s: int
     fixed_roles: list[str]
@@ -1099,9 +1106,17 @@ class MeshmapMobilityNode(TypedDict):
     verdict: Annotated[
         Literal["stationary", "drifting", "mobile", "unknown"],
         Field(
-            description="bucket medians spread <= stationary_spread_db: stationary; above"
+            description="drift_db <= stationary_spread_db: stationary; above"
             " mobile_spread_db: mobile; between, or the fewest hops changed: drifting; fewer"
             " than min_buckets counted buckets: unknown"
+        ),
+    ]
+    signal_confidence: Annotated[
+        Literal["high", "medium", "low"] | None,
+        Field(
+            description="of signal_verdict: low under thin_below_buckets counted buckets;"
+            " medium with drift_db inside uncertain_band_db or on a change of hops alone; else"
+            " high; null when unknown"
         ),
     ]
     caveat: Annotated[str | None, Field(description="why the verdict may be wrong")]
@@ -1123,6 +1138,14 @@ class MeshmapMobilityNode(TypedDict):
     ]
     trend_db_per_h: Annotated[
         float | None, Field(description="least-squares slope of the counted bucket medians")
+    ]
+    trend_change_db: Annotated[
+        float | None,
+        Field(description="|slope| x hours from the first counted bucket to the last"),
+    ]
+    drift_db: Annotated[
+        float | None,
+        Field(description="the larger of spread_db and trend_change_db; the verdict's input"),
     ]
     hops_used: MeshmapHopsUsed
     relays: Annotated[
