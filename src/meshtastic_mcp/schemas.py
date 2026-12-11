@@ -1290,6 +1290,24 @@ class MeshmapCorruptFrame(TypedDict):
     reason: NotRequired[Literal["no_candidate", "too_far", "ambiguous"]]
     candidates: NotRequired[Annotated[int, Field(description="packets of its length nearby")]]
     best: NotRequired[MeshmapCorruptCandidate | None]
+    best_error_fraction: NotRequired[
+        Annotated[
+            float | None,
+            Field(description="best's error_bits / compared_bits; too_far when above the max"),
+        ]
+    ]
+    max_error_fraction: NotRequired[Annotated[float, Field(description="the match threshold")]]
+    runner_up_ratio: NotRequired[
+        Annotated[
+            float | None,
+            Field(
+                description="runner_up's error bits / best's; ambiguous when under runner_up_factor"
+            ),
+        ]
+    ]
+    runner_up_factor: NotRequired[
+        Annotated[int, Field(description="how many times as far the runner-up must be")]
+    ]
     maybe: NotRequired[
         Annotated[
             MeshmapHeaderAsRead | None,

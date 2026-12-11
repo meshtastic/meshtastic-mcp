@@ -850,8 +850,20 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 who = f"{m['from_id']}? {m['packet_id_hex']}?" if m else "?"
                 failed = [k for k, v in f["checks"].items() if v is not True]
                 phy = {True: "PHY header ok", False: "PHY header error", None: "PHY header ?"}
+                why, b = f["reason"], f["best"]
+                if b is not None:
+                    why += (
+                        f": best {b['sender_id']} {b['packet_id_hex']} {b['error_bits']}/"
+                        f"{b['compared_bits']} bits = {f['best_error_fraction']:g}"
+                        f" {'>' if why == 'too_far' else '<='} {f['max_error_fraction']:g}"
+                    )
+                if f["reason"] == "ambiguous" and f["runner_up_ratio"] is not None:
+                    why += (
+                        f", runner-up {f['runner_up_ratio']:g}x as far, needs"
+                        f" {f['runner_up_factor']}x"
+                    )
                 print(
-                    f"  {f['rx_time_iso']}  unverified ({f['reason']})  {who}  "
+                    f"  {f['rx_time_iso']}  unverified ({why})  {who}  "
                     f"{phy[f['header_valid']]}  failed checks: {', '.join(failed) or 'none'}"
                 )
     elif cmd == "query":

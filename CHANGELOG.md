@@ -69,7 +69,8 @@ All notable changes are documented here. Format loosely follows
   in, burst / scattered / mixed, copies heard that may have collided (burst and mixed only;
   scattered errors read `collider: n/a`), and near misses (a
   relay's copy no good frame shows). Other frames are `unverified`, their header as read with
-  plausibility checks, and count nowhere else; header errors and rows with no bytes (a failed
+  plausibility checks and, for `too_far` and `ambiguous`, the best candidate's error fraction
+  against the threshold and the runner-up's distance ratio, and count nowhere else; header errors and rows with no bytes (a failed
   radio read) are only counted. `header_valid` means only that the LoRa PHY header passed its
   CRC (the length is right), never that the 16-byte mesh header is; the CLI says "PHY header
   ok".

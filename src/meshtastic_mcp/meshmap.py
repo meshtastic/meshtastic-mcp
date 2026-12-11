@@ -2981,12 +2981,23 @@ class MeshMap:
                     else hdr["channel_hash"] in self._channel_hashes(),
                     "size": row["size"] >= HEADER_BYTES,
                 }
+                best, runner = match["best"], match["runner_up"]
+                ratio = None
+                # Two packets always differ in compared bits (sender, id), so best has errors.
+                if best is not None and runner is not None and best["error_bits"]:
+                    ratio = round(runner["error_bits"] / best["error_bits"], 2)
                 e.update(
                     tier="unverified",
                     reason=match["status"],
                     candidates=match["candidates"],
-                    best=match["best"],
-                    runner_up=match["runner_up"],
+                    best=best,
+                    runner_up=runner,
+                    best_error_fraction=None
+                    if best is None
+                    else round(best["error_bits"] / best["compared_bits"], 4),
+                    max_error_fraction=max_fraction,
+                    runner_up_ratio=ratio,
+                    runner_up_factor=CORRUPT_RUNNER_UP_FACTOR,
                     maybe=hdr,
                     checks=checks,
                     plausible=all(v is True for v in checks.values()),

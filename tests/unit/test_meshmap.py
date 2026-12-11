@@ -2669,6 +2669,9 @@ def test_two_equally_close_packets_leave_a_frame_unverified(corrupt_db) -> None:
     c4 = frames[330_000]
     assert (c4["tier"], c4["reason"], c4["candidates"]) == ("unverified", "ambiguous", 2)
     assert (c4["best"]["error_bits"], c4["runner_up"]["error_bits"]) == (1, 1)
+    # Close enough (1 of 429 bits, under 0.125), but the runner-up is as close, not twice as far.
+    assert (c4["best_error_fraction"], c4["max_error_fraction"]) == (0.0023, 0.125)
+    assert (c4["runner_up_ratio"], c4["runner_up_factor"]) == (1.0, 2)
     assert c4["plausible"] is True
     assert "sender" not in c4 and "error_bits" not in c4
 
@@ -2680,6 +2683,7 @@ def test_an_unmatched_frame_reports_each_plausibility_check_as_maybe(corrupt_db)
     _, frames = _corrupt_frames(corrupt_db)
     c5 = frames[400_000]
     assert (c5["tier"], c5["reason"], c5["best"]) == ("unverified", "no_candidate", None)
+    assert (c5["best_error_fraction"], c5["runner_up_ratio"]) == (None, None)
     m = c5["maybe"]
     assert (m["from_id"], m["packet_id_hex"], m["hop_start"], m["hop_limit"]) == (
         "!deadbeef",
@@ -2752,14 +2756,25 @@ def test_corrupt_rows_with_a_valid_header_but_no_bytes_are_counted_never_matched
     assert relays[0xA1]["corrupt_copies"] == 1
 
 
-def test_corrupt_match_window_and_error_fraction_are_parameters(corrupt_db) -> None:
+def test_corrupt_match_window_and_error_fraction_are_parameters(corrupt_db, capsys) -> None:
     """Guards the parameters: a 10 s window leaves C1, 20 s from its good copies, with no
     candidate, and a 1/50 error fraction turns C2's 20 of 429 bits too far."""
     _, frames = _corrupt_frames(corrupt_db, match_window_s=10)
     assert (frames[20_000]["tier"], frames[20_000]["reason"]) == ("unverified", "no_candidate")
     _, frames = _corrupt_frames(corrupt_db, max_error_fraction=0.02)
     assert (frames[130_000]["tier"], frames[130_000]["reason"]) == ("unverified", "too_far")
+    # 20 of 429 bits is 0.0466, over 0.02; B's 0x4000, the runner-up, is 169 bits off.
+    c2 = frames[130_000]
+    assert (c2["best_error_fraction"], c2["max_error_fraction"]) == (0.0466, 0.02)
+    assert c2["runner_up_ratio"] == 8.45
     assert frames[20_000]["tier"] == "matched"
+    from meshtastic_mcp import __main__ as cli
+
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "corrupt", "--max-error-fraction", "0.02", "--db", str(corrupt_db)])
+    assert "unverified (too_far: best !11110001 0x00001002 20/429 bits = 0.0466 > 0.02)" in (
+        capsys.readouterr().out
+    )
     with (
         meshmap.open_db(corrupt_db) as db,
         pytest.raises(meshmap.MeshMapError, match="match_window_s"),
@@ -2822,6 +2837,10 @@ def test_cli_prints_corrupt_frames(corrupt_db, capsys) -> None:
     assert "matched 4  unverified 2  header errors 1  no bytes 0" in out
     assert "!88880088 0x00002002  20 bits (header 0)  blocks [9,10]  burst  relay 0xb2" in out
     assert "PHY header ok  failed checks: from_in_nodedb, hops, channel_hash_seen" in out
+    assert (
+        "unverified (ambiguous: best !11110001 0x00003000 1/429 bits = 0.0023 <= 0.125,"
+        " runner-up 1x as far, needs 2x)" in out
+    )
     with pytest.raises(SystemExit):
         cli.main(["meshmap", "relays", "--db", str(corrupt_db)])
     assert "self 0  corrupt 1  airtime" in capsys.readouterr().out

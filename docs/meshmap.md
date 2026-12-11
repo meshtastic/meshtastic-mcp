@@ -303,7 +303,9 @@ Parameters: `match_window_s` (default 60, CLI `--match-window-s`), `max_error_fr
     when it differs in at most `max_error_fraction` of the compared bits and every other
     packet's closest copy is at least twice as far (or there is none).
   - `unverified`: no match. `reason` is `no_candidate`, `too_far` or `ambiguous`, with the
-    closest two candidates. The header as read is under `maybe` (null under 16 bytes).
+    closest two candidates (`best`, `runner_up`). `best_error_fraction` is the best
+    candidate's error bits over its compared bits against `max_error_fraction` (`too_far`
+    when above it); `runner_up_ratio` is the runner-up's error bits over the best's against `runner_up_factor` (2; `ambiguous` when under it). The header as read is under `maybe` (null under 16 bytes).
     `checks`: `from_in_nodedb` (the from field is in the `nodedb` table), `hops`
     (hop_limit ≤ hop_start ≤ 7; the 3-bit field cannot exceed 7), `channel_hash_seen` (in a
     good `rx_frame` row), `size` (at least the 16-byte header); `plausible` when all pass.
