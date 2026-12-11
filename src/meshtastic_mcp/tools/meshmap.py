@@ -455,7 +455,8 @@ def meshmap_corrupt(
     `max_error_fraction` of the compared bits (all but hop_limit, next_hop and relay_node) and
     every other packet's best copy is at least twice as far; the error bits, their LoRa blocks
     and times, `pattern` (burst / scattered / mixed / clean) and the `colliders` heard
-    (`collider` same_packet / other / unheard) follow. `near_miss` marks a copy via a relay
+    (`collider` same_packet / other / unheard, for burst and mixed frames; n/a for scattered,
+    noise-like ones) follow. `near_miss` marks a copy via a relay
     byte no good copy of the packet carried. Tier `unverified`: no match; the header as read
     is under `maybe` with plausibility `checks`. `header_valid` true means only that the LoRa
     PHY header passed its CRC, so the length is right; the 16-byte mesh header is payload to the

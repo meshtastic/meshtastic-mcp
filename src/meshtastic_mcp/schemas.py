@@ -1278,8 +1278,11 @@ class MeshmapCorruptFrame(TypedDict):
     ]
     collider: NotRequired[
         Annotated[
-            Literal["same_packet", "other", "unheard"] | None,
-            Field(description="null without errors or timing"),
+            Literal["same_packet", "other", "unheard", "n/a"] | None,
+            Field(
+                description="burst or mixed errors only; n/a for scattered (noise-like) errors;"
+                " null without errors or timing"
+            ),
         ]
     ]
     colliders: NotRequired[list[MeshmapCollider]]

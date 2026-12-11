@@ -66,7 +66,8 @@ All notable changes are documented here. Format loosely follows
   meshtasticd logs to `rx_corrupt` when they fail the LoRa CRC. A frame is `matched` to its
   packet only when a good copy with an encrypted `payload` confirms it bit for bit, leaving out
   the bits relays change; it then reports the error bits, the LoRa blocks and times they fell
-  in, burst / scattered / mixed, copies heard that may have collided, and near misses (a
+  in, burst / scattered / mixed, copies heard that may have collided (burst and mixed only;
+  scattered errors read `collider: n/a`), and near misses (a
   relay's copy no good frame shows). Other frames are `unverified`, their header as read with
   plausibility checks, and count nowhere else; header errors and rows with no bytes (a failed
   radio read) are only counted. `header_valid` means only that the LoRa PHY header passed its

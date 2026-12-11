@@ -336,7 +336,7 @@ Parameters: `match_window_s` (default 60, CLI `--match-window-s`), `max_error_fr
   has one error bit and no two are adjacent; `mixed` otherwise; `clean` when no compared bit
   differs (the errors fell in hop_limit, next_hop, relay_node or the CRC itself). A burst
   suggests a collision; scattered errors suggest a frame near the noise floor.
-- **Colliders**: every `rx_frame` LoRa copy or other `rx_corrupt` row whose start (its
+- **Colliders**: for `burst` and `mixed` frames only, every `rx_frame` LoRa copy or other `rx_corrupt` row whose start (its
   `rx_time_ms` minus its airtime) is within one block of `first_error_ms`, or which was on air
   during the errored blocks (`overlaps`). meshtasticd never writes `rx_frame.airtime_ms`, so a
   good copy's airtime is computed from the session. Its `rx_time_ms` is stamped where the
@@ -345,8 +345,9 @@ Parameters: `match_window_s` (default 60, CLI `--match-window-s`), `max_error_fr
   one reason the tolerance is a whole block. `offset_ms` is its start minus the first error. A
   corrupt candidate carries its matched identity (`verified`), else its header as read.
   `collider`: `same_packet` when a verified candidate is a copy of the frame's own packet
-  (another relay rebroadcasting it: a relay storm), `other`, or `unheard`; null without
-  errors or timing.
+  (another relay rebroadcasting it: a relay storm), `other`, or `unheard`; `n/a` for a
+  `scattered` frame, whose lone bit errors look like noise rather than an overlap (no
+  `colliders` are listed); null without errors or timing.
 - **Summary**: `tiers`, `patterns` (matched frames), `near_misses_by_relay_byte`,
   `same_packet_colliders`, and per bucket the `rx_corrupt` rows (every tier), the `rx_frame`
   rows heard over LoRa (`good`) and `corrupt_ratio` = corrupt / (corrupt + good).

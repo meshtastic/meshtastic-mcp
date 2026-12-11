@@ -842,7 +842,8 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                     f"  {f['rx_time_iso']}  {f['sender_id']} {f['packet_id_hex']}  "
                     f"{f['error_bits']} bits (header {f['header_error_bits']})  blocks [{blocks}]  "
                     f"{f['pattern'] or '?'}  relay 0x{f['relay_byte']:02x}"
-                    f"{' NEAR MISS' if f['near_miss'] else ''}  collider {f['collider'] or '-'}"
+                    f"{' NEAR MISS' if f['near_miss'] else ''}  collider "
+                    f"{'n/a (noise-like)' if f['collider'] == 'n/a' else f['collider'] or '-'}"
                 )
             else:
                 m = f["maybe"]

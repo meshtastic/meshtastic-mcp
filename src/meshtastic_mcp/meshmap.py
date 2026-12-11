@@ -3207,7 +3207,10 @@ class MeshMap:
                     patterns[e["pattern"]] += 1
                 if e["near_miss"]:
                     near[e["relay_byte"]] += 1
-                if e["_first_error"] is not None:
+                if e["pattern"] == "scattered":
+                    # Lone bit errors look like noise, not an overlap: no collider to name.
+                    e["collider"] = "n/a"
+                elif e["_first_error"] is not None:
                     e["colliders"] = self._colliders(e, window_ms, max_error_fraction)
                     e["collider"] = (
                         "same_packet"

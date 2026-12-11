@@ -2601,8 +2601,34 @@ def test_a_single_bit_flip_matches_its_packet_and_times_its_block(corrupt_db) ->
         }
     ]
     assert c1["first_error_ms"] == round(C0 + 20_000 - LONGFAST_56_MS + start)
-    assert (c1["pattern"], c1["collider"], c1["colliders"]) == ("scattered", "unheard", [])
+    assert (c1["pattern"], c1["collider"], c1["colliders"]) == ("scattered", "n/a", [])
     assert c1["runner_up"] is None  # no other packet of its length within 60 s
+
+
+def test_a_scattered_frame_names_no_collider_even_with_a_copy_starting_at_its_error(
+    tmp_path, capsys
+) -> None:
+    """Guards the collider rule: C1's one flipped bit is noise-like, so it gets `collider` n/a
+    and no colliders, even when a good copy (one with no payload, so never a match candidate)
+    started right at its first error and would otherwise be named."""
+    from meshtastic_mcp import __main__ as cli
+
+    db = _build_corrupt(tmp_path / "c.db")
+    first_error = C0 + 20_000 - LONGFAST_56_MS + BLOCK1_MS + 5 * BLOCK_MS
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "INSERT INTO rx_frame(rx_time_ms, sender, destination, packet_id, transport, snr, rssi,"
+        " size) VALUES (?, ?, 4294967295, 20480, 1, -5.0, -100, 40)",
+        (round(first_error + LONGFAST_56_MS), B),
+    )
+    conn.commit()
+    conn.close()
+    _, frames = _corrupt_frames(db)
+    c1 = frames[20_000]
+    assert (c1["pattern"], c1["collider"], c1["colliders"]) == ("scattered", "n/a", [])
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "corrupt", "--db", str(db)])
+    assert "scattered  relay 0xb2 NEAR MISS  collider n/a (noise-like)" in capsys.readouterr().out
 
 
 def test_a_trailing_burst_with_nothing_heard_nearby_has_an_unheard_collider(corrupt_db) -> None:

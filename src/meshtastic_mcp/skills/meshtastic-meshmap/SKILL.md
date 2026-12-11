@@ -162,7 +162,8 @@ good copies (relays rebroadcast the encrypted payload unchanged), then maps the 
 LoRa blocks and times. Read `patterns`: a `burst` (errors in consecutive blocks) suggests a
 collision and `colliders` lists the copies heard that started near the first error;
 `collider: same_packet` is another relay rebroadcasting the same packet (a relay storm).
-`scattered` single-bit errors suggest a weak link. `near_misses_by_relay_byte` counts copies
+`scattered` single-bit errors suggest a weak link; they get `collider: n/a`, never a
+collider. `near_misses_by_relay_byte` counts copies
 from relays whose transmission of that packet never arrived intact. `buckets` gives the
 corrupt-to-good ratio per hour; a rising ratio is congestion or interference.
 
