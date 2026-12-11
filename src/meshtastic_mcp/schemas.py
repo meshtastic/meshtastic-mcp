@@ -564,6 +564,46 @@ class MeshmapSummary(TypedDict):
     notes: list[str]
 
 
+class MeshmapPosition(TypedDict):
+    source: Annotated[
+        Literal["position", "nodedb"],
+        Field(description="its newest position packet in the window, else NodeDB's stored one"),
+    ]
+    latitude: Annotated[float, Field(description="degrees")]
+    longitude: Annotated[float, Field(description="degrees")]
+    altitude: Annotated[
+        int | None, Field(description="m MSL; NodeDB's reads 1 where the sender sent 0")
+    ]
+    precision_bits: Annotated[int | None, Field(description="null or 32: full precision")]
+    uncertainty_m: Annotated[
+        float,
+        Field(
+            description="how far the true position can be: half the diagonal of the"
+            " 2^(32-p) x 1e-7 degree cell the firmware truncates to; 0 at full precision"
+        ),
+    ]
+    location_source: int | None
+    location_source_name: Annotated[
+        str | None, Field(description="LOC_MANUAL, LOC_INTERNAL, LOC_EXTERNAL; null unset")
+    ]
+    ground_speed: Annotated[int | None, Field(description="m/s; position packets only")]
+    rx_time_ms: Annotated[int | None, Field(description="when we heard it; null from NodeDB")]
+    fix_time_ms: Annotated[int | None, Field(description="the sender's own fix time")]
+    age_s: Annotated[
+        float | None,
+        Field(description="seconds before the window's end (rx time, else fix time)"),
+    ]
+
+
+_DISTANCE = Annotated[
+    float | None,
+    Field(description="m, great-circle between the two positions; null without both"),
+]
+_DISTANCE_UNCERTAINTY = Annotated[
+    float | None, Field(description="m, the two positions' uncertainty_m added")
+]
+
+
 class MeshmapDirect(TypedDict):
     count: int
     snr: MeshmapStats | None
@@ -611,6 +651,7 @@ class MeshmapNode(TypedDict):
         list[int],
         Field(description="hops its own packets took to reach us (0: heard direct); empty if none"),
     ]
+    position: Annotated[MeshmapPosition | None, Field(description="latest known; null if none")]
 
 
 class MeshmapNodes(_MeshmapWindow):
@@ -803,9 +844,15 @@ class MeshmapGraphNode(TypedDict):
         list[int],
         Field(description="hops its own packets took to reach us (0: heard direct); empty if none"),
     ]
+    position: Annotated[MeshmapPosition | None, Field(description="latest known; null if none")]
     relay_byte: NotRequired[int]
     method: NotRequired[_RESOLUTION_METHOD]
     candidates: NotRequired[list[str]]
+
+
+class MeshmapLinkEnds(TypedDict):
+    source: Literal["position", "nodedb"] | None
+    target: Literal["position", "nodedb"] | None
 
 
 class MeshmapGraphLink(TypedDict):
@@ -842,6 +889,11 @@ class MeshmapGraphLink(TypedDict):
     ]
     count: NotRequired[int]
     hops_used: NotRequired[list[int]]
+    distance_m: _DISTANCE
+    distance_uncertainty_m: _DISTANCE_UNCERTAINTY
+    position_source: Annotated[
+        MeshmapLinkEnds, Field(description="where each end's position came from; null: none")
+    ]
 
 
 class MeshmapTopology(_MeshmapHeader):
@@ -859,6 +911,11 @@ class MeshmapDirectDelivery(TypedDict):
         float,
         Field(description="direct_packets / origin_packets: a lower bound on the link's delivery"),
     ]
+
+
+class MeshmapOurEnds(TypedDict):
+    ours: Literal["position", "nodedb"] | None
+    theirs: Literal["position", "nodedb"] | None
 
 
 class MeshmapLinkQualityEntry(TypedDict):
@@ -916,6 +973,22 @@ class MeshmapLinkQualityEntry(TypedDict):
         list[int],
         Field(description="hops its own packets took to reach us (0: heard direct); empty if none"),
     ]
+    position: Annotated[MeshmapPosition | None, Field(description="its latest; null if none")]
+    distance_m: _DISTANCE
+    distance_uncertainty_m: _DISTANCE_UNCERTAINTY
+    position_source: Annotated[
+        MeshmapOurEnds,
+        Field(description="ours is our NodeDB row; theirs the latest position, else NodeDB"),
+    ]
+    frequency_mhz: Annotated[float | None, Field(description="the session's, for fspl_db")]
+    fspl_db: Annotated[
+        float | None,
+        Field(
+            description="free-space path loss over distance_m at frequency_mhz; compare with"
+            " transmit power + antenna gains - rssi_median, which this does not assume"
+        ),
+    ]
+    rssi_median: Annotated[float | None, Field(description="dBm, median RSSI of its frames")]
 
 
 class MeshmapLinkQuality(_MeshmapWindow):
@@ -991,6 +1064,22 @@ class MeshmapMobilityThresholds(TypedDict):
     saturation_db: float
     silent_after_s: int
     fixed_roles: list[str]
+    position_slack_m: Annotated[
+        float, Field(description="added to two fixes' uncertainties before calling it movement")
+    ]
+
+
+class MeshmapMobilityPosition(TypedDict):
+    fixes: Annotated[int, Field(description="position packets in the window")]
+    latest: Annotated[MeshmapPosition, Field(description="its newest fix, else NodeDB's")]
+    moved_m: Annotated[
+        float | None, Field(description="m between the two fixes furthest beyond allowed_m")
+    ]
+    allowed_m: Annotated[
+        float | None,
+        Field(description="m: those fixes' uncertainty_m added, plus position_slack_m"),
+    ]
+    max_ground_speed: Annotated[int | None, Field(description="m/s over its fixes")]
 
 
 class MeshmapMobilityNode(TypedDict):
@@ -1042,6 +1131,17 @@ class MeshmapMobilityNode(TypedDict):
     heard_us_after: Annotated[
         MeshmapHeardUs | None,
         Field(description="the latest traceroute hop where it heard us, if after its last frame"),
+    ]
+    signal_verdict: Annotated[
+        Literal["stationary", "drifting", "mobile", "unknown"],
+        Field(description="the verdict from SNR / RSSI and hops alone"),
+    ]
+    basis: Annotated[
+        Literal["position", "location_source", "signal"],
+        Field(description="what decided `verdict`"),
+    ]
+    position: Annotated[
+        MeshmapMobilityPosition | None, Field(description="null with no known position")
     ]
 
 

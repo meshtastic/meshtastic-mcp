@@ -39,22 +39,7 @@ CREATE TABLE node(
   first_heard INTEGER NOT NULL,
   last_heard INTEGER NOT NULL,
   role INTEGER,
-  hw_model INTEGER,
-  mobility INTEGER NOT NULL DEFAULT 0,
-  mobility_conf REAL);
-CREATE TABLE link(
-  src INTEGER NOT NULL,
-  dst INTEGER NOT NULL,
-  evidence INTEGER NOT NULL,
-  first_seen INTEGER NOT NULL,
-  last_seen INTEGER NOT NULL,
-  samples INTEGER NOT NULL DEFAULT 0,
-  snr_avg REAL,
-  snr_var REAL,
-  successes INTEGER NOT NULL DEFAULT 0,
-  attempts INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (src, dst, evidence)) WITHOUT ROWID;
-CREATE INDEX link_dst ON link(dst);
+  hw_model INTEGER);
 CREATE TABLE remote_report(
   rx_time_ms INTEGER NOT NULL,
   sender INTEGER NOT NULL,
@@ -78,12 +63,17 @@ CREATE INDEX route_hop_node ON route_hop(nodenum);
 CREATE INDEX route_hop_time ON route_hop(rx_time_ms);
 CREATE TABLE position(
   nodenum INTEGER NOT NULL,
-  rx_time INTEGER NOT NULL,
+  packet_id INTEGER NOT NULL,
+  rx_time_ms INTEGER NOT NULL,
+  pos_time INTEGER /*s, the sender's own fix time; NULL when unset*/,
   latitude_i INTEGER NOT NULL,
   longitude_i INTEGER NOT NULL,
-  altitude INTEGER,
-  precision_bits INTEGER);
-CREATE INDEX position_node ON position(nodenum, rx_time);
+  altitude INTEGER /*m MSL; NULL when unset*/,
+  precision_bits INTEGER /*NULL when unset*/,
+  location_source INTEGER /*meshtastic_Position_LocSource; NULL when unset*/,
+  ground_speed INTEGER /*m/s; NULL when unset*/,
+  PRIMARY KEY (nodenum, packet_id)) WITHOUT ROWID;
+CREATE INDEX position_time ON position(rx_time_ms);
 CREATE TABLE session(
   started_at INTEGER NOT NULL,
   our_nodenum INTEGER NOT NULL,
@@ -108,5 +98,11 @@ CREATE TABLE nodedb(
   next_hop INTEGER,
   snr REAL,
   via_mqtt INTEGER NOT NULL,
-  heard_rf INTEGER NOT NULL);
+  heard_rf INTEGER NOT NULL,
+  latitude_i INTEGER /*NodeDB's stored position; all NULL when it has none*/,
+  longitude_i INTEGER,
+  altitude INTEGER /*reads 1 where the sender reported 0*/,
+  position_time INTEGER /*s*/,
+  location_source INTEGER,
+  precision_bits INTEGER /*NULL when NodeDB's is 0, unset*/);
 CREATE INDEX nodedb_heard ON nodedb(last_heard);

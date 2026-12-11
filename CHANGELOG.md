@@ -53,7 +53,15 @@ All notable changes are documented here. Format loosely follows
   median SNR (RSSI when saturated; 3 and 10 dB thresholds) and changes in the fewest hops its
   packets took, with the evidence, a caveat on every `drifting` verdict, its role as a fixed
   hint, the relays its packets came through, and a traceroute showing it heard us after we
-  last heard it.
+  last heard it. MeshMap's final v1 schema records positions (`position`, one row per
+  POSITION_APP packet, and NodeDB's stored position in `nodedb`) and drops the unused `link`
+  table and `node.mobility` columns; `meshmap_nodes` and `meshmap_topology` nodes carry each
+  node's latest `position` (degrees, `precision_bits`, `uncertainty_m` from the firmware's
+  truncation, source, age), `meshmap_link_quality` and topology links give `distance_m` ±
+  `distance_uncertainty_m`, link quality adds `fspl_db` beside `rssi_median`, and
+  `meshmap_mobility` lets positions overrule the signal: fixes apart beyond their precision
+  plus 30 m are mobile, agreeing fixes stationary to their precision, a ground speed drifting,
+  a LOC_MANUAL position stationary.
 - **MeshMap CRC-failed frames** - `meshmap_corrupt` (`meshmap corrupt`) reads the frames
   meshtasticd logs to `rx_corrupt` when they fail the LoRa CRC. A frame is `matched` to its
   packet only when a good copy with an encrypted `payload` confirms it bit for bit, leaving out

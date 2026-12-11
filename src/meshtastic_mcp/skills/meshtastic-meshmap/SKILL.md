@@ -32,9 +32,10 @@ and ISO. Lists are capped by `limit`; check `truncated`.
   RSSI, size, port, decode state); roles and hardware from NODEINFO; a
   snapshot of meshtasticd's NodeDB (`nodedb`: names, role, hops away, heard over RF); TRACEROUTE,
   NEIGHBORINFO, TELEMETRY and ROUTING payloads in `remote_report`; traceroute routes in
-  `route_hop`; a `session` row per start or radio change.
-- Not yet: positions (`position` is empty), the `link` table, `rx_frame.airtime_ms` and
-  `rx_frame.our_action`. `meshmap_relays` computes airtime, and uses `airtime_ms` once written.
+  `route_hop`; a `session` row per start or radio change; one `position` row per
+  POSITION_APP packet decoded, and NodeDB's stored position in `nodedb` (our own node's is our
+  only location).
+- Not yet: `rx_frame.airtime_ms` and `rx_frame.our_action`. `meshmap_relays` computes airtime, and uses `airtime_ms` once written.
 - `remote_report` stores a payload once per copy heard, so count distinct
   (sender, packet_id) when counting reports.
 
@@ -116,11 +117,18 @@ is set, and treat an edge with a handful of samples as unconfirmed.
   originated, heard directly; a lower bound, cancelled rebroadcasts are not losses) and
   `asymmetry_db` (median inbound SNR minus median outbound SNR, how it heard us in our
   traceroutes; check `n`).
+- Positions: `meshmap_nodes()` and `meshmap_topology()` nodes carry `position` (latest, in
+  degrees, with `uncertainty_m` from `precision_bits` and `age_s`) for a map;
+  `meshmap_link_quality()` gives `distance_m` ± `distance_uncertainty_m` from us and
+  `fspl_db` beside `rssi_median`. FSPL assumes no transmit power: the gap to RSSI is transmit
+  power plus antenna gains minus excess loss.
 - `meshmap_mobility()` gives each neighbour a verdict from its hourly median SNR (RSSI when
   saturated): spread up to 3 dB `stationary`, over 10 dB `mobile`, between `drifting`, as is a
   change in the fewest hops its own packets took; fewer than 2 hours with 3 frames is
   `unknown`. Read `drifting` with its `caveat`: a few dB over hours is as likely propagation
-  as movement. A ROUTER / ROUTER_LATE / CLIENT_BASE role is a fixed hint only.
+  as movement. A ROUTER / ROUTER_LATE / CLIENT_BASE role is a fixed hint only. Positions
+  overrule the signal (`basis`): fixes apart by more than their uncertainties plus 30 m are
+  `mobile`, fixes that agree `stationary` to their precision.
 - `meshmap_noise_floor()` gives RSSI − SNR over copies below -3 dB per hour; a steady value
   (about -100 dBm on a quiet LongFast site) is the local noise, a step is new interference.
 

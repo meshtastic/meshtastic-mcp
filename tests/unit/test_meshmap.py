@@ -98,6 +98,8 @@ def _build(
     hops: list[tuple] = HOPS,
     reports: list[tuple] = REPORTS,
     nodedb: list[tuple] = (),
+    positions: list[tuple] = (),
+    nodedb_positions: dict[int, tuple] | None = None,
 ) -> Path:
     conn = sqlite3.connect(path)
     conn.executescript((SCHEMA_DIR / "schema_v1.sql").read_text())
@@ -113,8 +115,24 @@ def _build(
         snr = row[7] if len(row) > 7 else None
         last_heard = row[8] if len(row) > 8 else T0 // 1000
         conn.execute(
-            "INSERT INTO nodedb VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, ?)",
+            "INSERT INTO nodedb(nodenum, updated_at, last_heard, long_name, short_name,"
+            " hw_model, role, hops_away, next_hop, snr, via_mqtt, heard_rf)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, ?)",
             (num, T0, last_heard, long_name, short_name, hw, role, hops_away, snr, heard_rf),
+        )
+    # num: (latitude_i, longitude_i, altitude, position_time, location_source, precision_bits)
+    for num, pos in (nodedb_positions or {}).items():
+        conn.execute(
+            "UPDATE nodedb SET latitude_i = ?, longitude_i = ?, altitude = ?, position_time = ?,"
+            " location_source = ?, precision_bits = ? WHERE nodenum = ?",
+            (*pos, num),
+        )
+    # (dt_ms, nodenum, packet_id, latitude_i, longitude_i, precision_bits, location_source,
+    #  ground_speed)
+    for dt, num, pid, lat, lon, bits, source, speed in positions:
+        conn.execute(
+            "INSERT INTO position VALUES (?, ?, ?, ?, ?, ?, 12, ?, ?, ?)",
+            (num, pid, T0 + dt, (T0 + dt) // 1000 - 2, lat, lon, bits, source, speed),
         )
     for dt, snd, dst, pid, hs, hl, relay, snr, rssi, size, dec, port in frames:
         next_hop = None if hs is None else 0
@@ -1773,6 +1791,199 @@ def test_cli_prints_link_quality_noise_floor_and_proven_collisions(
     assert expect in capsys.readouterr().out
 
 
+# ---------- positions -----------------------------------------------------------
+#
+# Synthetic coordinates near 0.5 N 0.5 E (open sea), in latitude_i / longitude_i units of
+# 1e-7 degree. One hundredth of a degree is 1112 m of latitude.
+
+L = 5_000_000
+POS_NODEDB = [
+    (US, "us", "us", 9, 0, 0, 1),
+    (A, "a", "a", 43, 0, 0, 1),
+    (R2, "r2", "r2", 9, 0, 0, 1),
+]
+# US at the origin, full precision (NULL); A 0.03 degree east, set by hand at 13 bits.
+# R2's NodeDB row has 0, 0: no position.
+POS_STORED = {
+    US: (L, L, 1, T0 // 1000 - 100, 2, None),
+    A: (L, L + 300_000, 30, T0 // 1000, 1, 13),
+    R2: (0, 0, 0, T0 // 1000, 2, None),
+}
+# R1 sent two fixes: 0.01 degree north at 16 bits, then 0.02 degree north at full precision.
+# A position packet of our own (far away) is not our location: our NodeDB row is.
+POS_ROWS = [
+    (100, R1, 9001, L + 100_000, L, 16, 2, 0),
+    (200, US, 9003, L + 900_000, L, None, 2, None),
+    (900, R1, 9002, L + 200_000, L, None, 2, None),
+]
+
+
+def _truncate(coordinate: int, precision: int) -> int:
+    """PositionPrecision.cpp truncateCoordinate, on a signed 32-bit coordinate."""
+    if precision == 0 or precision >= 32:
+        return coordinate
+    bits = coordinate & 0xFFFFFFFF
+    out = (bits & ((0xFFFFFFFF << (32 - precision)) & 0xFFFFFFFF)) + (1 << (31 - precision))
+    out &= 0xFFFFFFFF
+    return out - (1 << 32) if out >= 1 << 31 else out
+
+
+@pytest.mark.parametrize("precision", [10, 13, 16, 19, 24, 31])
+def test_precision_uncertainty_bounds_the_firmwares_truncation(precision) -> None:
+    """Guards the uncertainty against the firmware: positions truncated as
+    PositionPrecision.cpp does land within precision_uncertainty_m of the true point, and the
+    corners of a cell come within 1% of it, so the bound is tight."""
+    rng = random.Random(precision)
+    for _ in range(400):
+        lat_i, lon_i = (
+            rng.randrange(-800_000_000, 800_000_000),
+            rng.randrange(-1_800_000_000, 1_800_000_000),
+        )
+        lat, lon = lat_i * 1e-7, lon_i * 1e-7
+        t_lat, t_lon = _truncate(lat_i, precision) * 1e-7, _truncate(lon_i, precision) * 1e-7
+        bound = meshmap.precision_uncertainty_m(precision, t_lat)
+        error = meshmap.haversine_m(lat, lon, t_lat, t_lon)
+        assert error <= bound * 1.0001 + 0.01
+    cell = 1 << (32 - precision)
+    corner = 0x10000000 // cell * cell  # a cell's low corner, near 26.8 degrees
+    t = _truncate(corner, precision)
+    worst = meshmap.haversine_m(corner * 1e-7, corner * 1e-7, t * 1e-7, t * 1e-7)
+    assert worst >= meshmap.precision_uncertainty_m(precision, t * 1e-7) * 0.99
+
+
+def test_precision_uncertainty_is_zero_at_full_precision() -> None:
+    """Guards the unset cases: NULL, 0 and 32 or more are full precision; 16 bits at the
+    equator is a 0.0065536 degree cell, 515.3 m to its middle from a corner."""
+    for bits in (None, 0, 32, 33):
+        assert meshmap.precision_uncertainty_m(bits, 0.5) == 0.0
+    assert round(meshmap.precision_uncertainty_m(16, 0.0), 1) == 515.3
+    assert round(meshmap.haversine_m(0.5, 0.5, 0.51, 0.5), 1) == 1112.0
+    assert round(meshmap.fspl_db(1000.0, 906.875), 2) == 91.6
+
+
+def _pos_db(path: Path) -> Path:
+    return _build(path, nodedb=POS_NODEDB, nodedb_positions=POS_STORED, positions=POS_ROWS)
+
+
+def test_link_quality_gives_each_neighbours_distance_and_free_space_loss(tmp_path) -> None:
+    """Guards distance and path loss: R1 is 2223.9 m away by its newest fix in the window
+    (0.02 degree north, full precision), A 3335.7 m by its NodeDB position at 13 bits
+    (uncertainty 4122.2 m), and R2, with no position, has none. Our end is our NodeDB row.
+    fspl_db is the free-space loss at the session's 906.875 MHz; rssi_median sits beside it."""
+    db = _pos_db(tmp_path / "pos.db")
+    with meshmap.open_db(db) as m:
+        lq = _by(m.link_quality()["links"], "id")
+        early = _by(m.link_quality(until=T0 + 500)["links"], "id")
+    r1 = lq["!222200a1"]
+    assert (r1["distance_m"], r1["distance_uncertainty_m"]) == (2223.9, 0.0)
+    assert r1["position_source"] == {"ours": "nodedb", "theirs": "position"}
+    assert (r1["frequency_mhz"], r1["fspl_db"]) == (906.875, 98.5)
+    assert r1["rssi_median"] == r1["rssi"]["median"]
+    a = lq["!11110001"]
+    assert (a["distance_m"], a["distance_uncertainty_m"], a["fspl_db"]) == (3335.7, 4122.2, 102.1)
+    assert a["position_source"] == {"ours": "nodedb", "theirs": "nodedb"}
+    r2 = lq["!333300b2"]
+    assert (r2["distance_m"], r2["fspl_db"], r2["position_source"]["theirs"]) == (None, None, None)
+    # Before R1's second fix, its first (0.01 degree north, 16 bits) is the newest.
+    assert (early["!222200a1"]["distance_m"], early["!222200a1"]["distance_uncertainty_m"]) == (
+        1112.0,
+        515.3,
+    )
+
+
+def test_nodes_and_topology_place_each_node_by_its_latest_position(tmp_path) -> None:
+    """Guards the map fields: nodes and topology nodes carry the latest position in degrees
+    with its precision, source and age; topology links carry a distance where both ends have
+    a position and nulls where one does not."""
+    db = _pos_db(tmp_path / "pos.db")
+    with meshmap.open_db(db) as m:
+        nodes = _by(m.nodes()["nodes"], "nodenum")
+        top = m.topology()
+    r1 = nodes[R1]["position"]
+    assert (r1["source"], r1["latitude"], r1["longitude"], r1["precision_bits"]) == (
+        "position",
+        0.52,
+        0.5,
+        None,
+    )
+    assert (r1["altitude"], r1["rx_time_ms"], r1["age_s"]) == (12, T0 + 900, 20.1)
+    a = nodes[A]["position"]
+    assert (a["source"], a["longitude"], a["uncertainty_m"], a["location_source_name"]) == (
+        "nodedb",
+        0.53,
+        4122.2,
+        "LOC_MANUAL",
+    )
+    assert (a["fix_time_ms"], a["age_s"]) == (T0 // 1000 * 1000, 21.0)
+    assert nodes[OLD]["position"] is None
+    graph = _by(top["nodes"], "id")
+    assert graph["!cd9e2dda"]["position"]["source"] == "nodedb"
+    assert graph["!222200a1"]["position"]["latitude"] == 0.52
+    links = {(k["source"], k["target"]): k for k in top["links"]}
+    path = links[("!11110001", "!222200a1")]
+    assert (path["distance_m"], path["distance_uncertainty_m"]) == (4009.1, 4122.2)
+    assert path["position_source"] == {"source": "nodedb", "target": "position"}
+    assert links[("!333300b2", "!cd9e2dda")]["distance_m"] is None
+    assert graph["!333300b2"]["position"] is None
+    # Before R1's second fix, both ends of A -> R1 are uncertain (13 and 16 bits): they add.
+    with meshmap.open_db(db) as m:
+        early = {(k["source"], k["target"]): k for k in m.topology(until=T0 + 500)["links"]}
+    assert early[("!11110001", "!222200a1")]["distance_uncertainty_m"] == 4637.5
+
+
+def test_cli_prints_positions_and_distances(tmp_path, capsys) -> None:
+    """Guards the CLI: `meshmap nodes` and `topology` place each node, `link-quality` gives
+    each neighbour's distance and free-space loss."""
+    from meshtastic_mcp import __main__ as cli
+
+    db = _pos_db(tmp_path / "pos.db")
+    out = {}
+    for cmd in ("nodes", "topology", "link-quality"):
+        with pytest.raises(SystemExit) as exit_:
+            cli.main(["meshmap", cmd, "--db", str(db)])
+        assert exit_.value.code == 0
+        out[cmd] = capsys.readouterr().out
+    assert "at 0.50000,0.53000 ±4122.2 m (nodedb, 0 min old)" in out["nodes"]
+    assert "at 0.52000,0.50000 (position, 0 min old)" in out["topology"]
+    assert "dist 2.22 km  fspl 98.5 dB" in out["link-quality"]
+    assert "dist 3.34 km ±4.12  fspl 102.1 dB" in out["link-quality"]
+
+
+def test_a_database_with_the_old_position_layout_reads_without_positions(tmp_path) -> None:
+    """Guards pre-release v1 files: a position table keyed by rx_time and a nodedb with no
+    position columns read as no positions, not an error."""
+    ddl = (SCHEMA_DIR / "schema_v1.sql").read_text()
+    start, end = ddl.index("CREATE TABLE position("), ddl.index("CREATE TABLE session(")
+    ddl = (
+        ddl[:start]
+        + (
+            "CREATE TABLE position(nodenum INTEGER NOT NULL, rx_time INTEGER NOT NULL,"
+            " latitude_i INTEGER NOT NULL, longitude_i INTEGER NOT NULL, altitude INTEGER,"
+            " precision_bits INTEGER);\n"
+        )
+        + ddl[end:]
+    )
+    ddl = ddl[: ddl.index("  heard_rf INTEGER NOT NULL,")] + "  heard_rf INTEGER NOT NULL);\n"
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(ddl)
+    conn.execute("PRAGMA user_version=1")
+    conn.execute("INSERT INTO position VALUES (?, 1, ?, ?, 0, NULL)", (R1, L, L))
+    conn.execute("INSERT INTO nodedb VALUES (?, 1, 1, 'r1', 'r1', 9, 2, 0, NULL, 1.0, 0, 1)", (R1,))
+    conn.execute(
+        "INSERT INTO rx_frame(rx_time_ms, sender, destination, packet_id, hop_start, hop_limit,"
+        " relay_byte, transport, snr, rssi, size) VALUES (?, ?, -1, 1, 3, 3, ?, 1, 1.0, -90, 40)",
+        (T0, R1, R1 & 0xFF),
+    )
+    conn.commit()
+    conn.close()
+    with meshmap.open_db(path) as m:
+        assert (m.has_positions, m.has_nodedb_positions) == (False, False)
+        nodes, lq = m.nodes()["nodes"], m.link_quality()["links"]
+    assert [(n["nodenum"], n["position"]) for n in nodes] == [(R1, None)]
+    assert [(e["nodenum"], e["distance_m"]) for e in lq] == [(R1, None)]
+
+
 # ---------- mobility ----------------------------------------------------------
 #
 # Synthetic neighbours, each heard over four UTC hours (H0 is the first whole hour after T0),
@@ -1803,6 +2014,8 @@ def _mobility_db(
     mover_last: float = -14.25,
     few_second: int = 2,
     hopper_via: int = 4,
+    positions: list[tuple] = (),
+    nodedb_positions: dict[int, tuple] | None = None,
 ) -> Path:
     frames: list[tuple] = []
     pid = iter(range(1000, 100_000))
@@ -1868,6 +2081,9 @@ def _mobility_db(
         nodes=nodes,
         hops=[(H0 + 30_000, US, 78, 0, 0, STAY, -16), (trace, US, 77, 0, 0, SILENT, -52)],
         reports=[(H0 + 30_000, US, STAY, 78, 0), (trace, US, SILENT, 77, 0)],
+        nodedb=[(num, None, None, 9, None, 0, 1) for num in nodedb_positions or {}],
+        positions=positions,
+        nodedb_positions=nodedb_positions,
     )
 
 
@@ -1996,6 +2212,107 @@ def test_a_node_gone_quiet_that_still_heard_us_says_so(tmp_path) -> None:
     assert nodes[STAY]["heard_us_after"] is None
 
 
+def _fix(hour: int, num: int, pid: int, north: int = 0, bits=None, source=2, speed=None):
+    """A position row in `hour` of the mobility capture, `north` 1e-7 degree north of L."""
+    return (H0 + hour * H_MS + 5000, num, pid, L + north, L, bits, source, speed)
+
+
+@pytest.mark.parametrize(
+    ("kw", "node", "verdict", "basis", "signal"),
+    [
+        # Two full-precision fixes 1112 m apart: mobile, though its SNR holds.
+        (
+            {"positions": [_fix(0, STAY, 1), _fix(2, STAY, 2, 100_000)]},
+            STAY,
+            "mobile",
+            "position",
+            "stationary",
+        ),
+        # At 16 bits each fix is within 515.3 m: 1060.6 m with the 30 m slack is still put...
+        (
+            {"positions": [_fix(0, STAY, 1, 0, 16), _fix(2, STAY, 2, 95_000, 16)]},
+            STAY,
+            "stationary",
+            "position",
+            "stationary",
+        ),
+        # ...and 1067.5 m is movement.
+        (
+            {"positions": [_fix(0, STAY, 1, 0, 16), _fix(2, STAY, 2, 96_000, 16)]},
+            STAY,
+            "mobile",
+            "position",
+            "stationary",
+        ),
+        # DRIFT's SNR drifts, but its fixes agree: stationary at their precision.
+        (
+            {"positions": [_fix(0, DRIFT, 1, 0, 16), _fix(3, DRIFT, 2, 0, 16)]},
+            DRIFT,
+            "stationary",
+            "position",
+            "drifting",
+        ),
+        # One fix with a ground speed: at least drifting.
+        ({"positions": [_fix(1, STAY, 1, speed=3)]}, STAY, "drifting", "position", "stationary"),
+        ({"positions": [_fix(1, STAY, 1, speed=0)]}, STAY, "stationary", "signal", "stationary"),
+        # A position set by hand settles an unknown...
+        (
+            {"nodedb_positions": {FEW: (L, L, 5, 1, 1, None)}},
+            FEW,
+            "stationary",
+            "location_source",
+            "unknown",
+        ),
+        ({"nodedb_positions": {FEW: (L, L, 5, 1, 2, None)}}, FEW, "unknown", "signal", "unknown"),
+        # ...but not a signal that says mobile.
+        (
+            {"nodedb_positions": {MOVER: (L, L, 5, 1, 1, None)}},
+            MOVER,
+            "mobile",
+            "location_source",
+            "mobile",
+        ),
+    ],
+)
+def test_positions_overrule_the_signal_verdict(tmp_path, kw, node, verdict, basis, signal) -> None:
+    """Guards the position rules, strongest first, each from both sides: fixes further apart
+    than their uncertainties plus 30 m are mobile; a ground speed above 0 is drifting; fixes
+    that agree are stationary at their precision; a LOC_MANUAL position is stationary unless
+    the signal says mobile; otherwise the signal decides."""
+    e = _mobility(tmp_path / "m.db", **kw)[node]
+    assert (e["verdict"], e["basis"], e["signal_verdict"]) == (verdict, basis, signal)
+
+
+def test_position_evidence_names_the_distance_and_the_precision(tmp_path) -> None:
+    """Guards what the position rules say: the distance moved against what precision allows,
+    the precision a stationary verdict holds to, and the caveats when position and signal
+    disagree."""
+    moved = _mobility(
+        tmp_path / "a.db", positions=[_fix(0, STAY, 1, 0, 16), _fix(2, STAY, 2, 96_000, 16)]
+    )[STAY]
+    assert {k: moved["position"][k] for k in ("fixes", "moved_m", "allowed_m")} == {
+        "fixes": 2,
+        "moved_m": 1067.5,
+        "allowed_m": 1060.6,
+    }
+    assert moved["evidence"][0].startswith("moved 1067 m between fixes at")
+    assert moved["position"]["latest"]["latitude"] == 0.5096
+    still = _mobility(
+        tmp_path / "b.db", positions=[_fix(0, DRIFT, 1, 0, 16), _fix(3, DRIFT, 2, 0, 16)]
+    )[DRIFT]
+    assert still["evidence"][0] == (
+        "its 2 fixes agree within their precision: stationary to ±515.3 m (precision 16 bits)"
+    )
+    assert still["caveat"] == (
+        "its signal alone says drifting; movement within ±515.3 m (precision 16 bits) cannot be"
+        " ruled out"
+    )
+    manual = _mobility(tmp_path / "c.db", nodedb_positions={MOVER: (L, L, 5, 1, 1, None)})[MOVER]
+    assert manual["caveat"] == "its position is set by hand (LOC_MANUAL), a sign it is fixed"
+    assert manual["position"]["latest"]["source"] == "nodedb"
+    assert _mobility(tmp_path / "d.db")[STAY]["position"] is None
+
+
 def test_cli_prints_mobility_verdicts_with_evidence_and_caveat(tmp_path, capsys) -> None:
     """Guards `meshmap mobility`: one line per node with its verdict, then its evidence and
     caveat."""
@@ -2007,11 +2324,11 @@ def test_cli_prints_mobility_verdicts_with_evidence_and_caveat(tmp_path, capsys)
     assert exit_.value.code == 0
     out = capsys.readouterr().out
     assert (
-        "!5a5a0002           DRIFTING   snr spread 3.25 dB  frames 16  covered 3.05 h  ROUTER"
+        "!5a5a0002           DRIFTING   by signal  snr spread 3.25 dB  frames 16  covered 3.05 h  ROUTER"
         in out
     )
     assert "    caveat: a change of a few dB over hours fits slow movement" in out
-    assert "!5a5a0004           UNKNOWN    snr spread -" in out
+    assert "!5a5a0004           UNKNOWN    by signal  snr spread -" in out
 
 
 # ---------- packet and redundancy -----------------------------------------------

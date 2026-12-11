@@ -79,12 +79,18 @@ def meshmap_nodes(
     relayed copy attributed to it; `transmitted` counts those by how we know (direct, or the
     relay-byte method), so a relay whose own packets never reach us is listed too, with
     frames_originated 0. `origin_hops` is the hops its own packets took, apart from that.
+    `position` is its latest
+    position: its newest position packet in the window, else NodeDB's stored one (`source`),
+    as degrees with `precision_bits`, `uncertainty_m` (how far the truncated position can lie
+    from the true one) and `age_s`; null if none.
 
     Returns `{window_start_ms, window_end_ms, total, truncated, nodes: [{nodenum, node_id,
     role_name, hw_model_name, long_name, short_name, nodedb_last_heard_ms, first_heard_ms,
     last_heard_ms, frames_originated,
     direct: {count, snr, rssi}, decode_failures, packets, undecoded_packets, all_undecoded,
-    hop_starts, pre_2_3, neighbour, transmitted, relayed_copies, origin_hops}], notes}`.
+    hop_starts, pre_2_3, neighbour, transmitted, relayed_copies, origin_hops, position:
+    {source, latitude, longitude, altitude, precision_bits, uncertainty_m,
+    location_source_name, age_s}}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
@@ -235,15 +241,17 @@ def meshmap_topology(
     `collision_proven` and `repeat_in_packet` (the byte relayed one packet twice),
     `candidates`, `snr_clusters`, `split` and `outlier_frames` (copies outside the main
     cluster, left out of `snr`); `path` links run origin -> neighbour with `count` and the
-    `hops_used` seen.
+    `hops_used` seen. Each node has `position` (its latest, else null; ours is our NodeDB
+    row's) to place it on a map; each link has `distance_m` and `distance_uncertainty_m`
+    between its ends where both have one, and `position_source` per end.
     Our node is named from its nodedb row.
 
     Returns `{window_start_ms, window_end_ms, node_counts, nodes: [{id, nodenum, kind, self,
     role_name, hw_model_name, long_name, short_name, nodedb_last_heard_ms, frames_originated,
-    pre_2_3, origin_hops}], links: [{source, target, kind, frames, direct_frames, relayed_frames,
-    self_echoes, outlier_frames, possible_collision, collision_proven, relay_byte,
-    candidates, repeat_in_packet, snr_clusters, split, snr, outbound_snr, count, hops_used}],
-    notes}`.
+    pre_2_3, origin_hops, position}], links: [{source, target, kind, frames, direct_frames,
+    relayed_frames, self_echoes, outlier_frames, possible_collision, collision_proven,
+    relay_byte, candidates, repeat_in_packet, snr_clusters, split, snr, outbound_snr, count,
+    hops_used, distance_m, distance_uncertainty_m, position_source}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
@@ -275,14 +283,19 @@ def meshmap_link_quality(
     directly from it (`direct_packets`); the ratio is a lower bound: missing relay copies are
     cancelled rebroadcasts, not losses. `outbound_snr` is how it heard us in traceroutes;
     `asymmetry_db` is median inbound SNR minus median outbound SNR (positive: we hear it
-    better than it hears us).
+    better than it hears us). `distance_m` is great-circle from our NodeDB position to its
+    latest (`position_source` says where each end came from), `distance_uncertainty_m` the two
+    precision uncertainties added. `fspl_db` is the free-space path loss over that distance at
+    the session's `frequency_mhz`; set beside `rssi_median` it is for comparing, not a link
+    budget: no transmit power or antenna gain is assumed.
 
     Returns `{spread_factor, nominal_floor_db, observed_floor_db, floor_db, floor_source,
     saturation_db, total, truncated, links: [{id, node_id, kind, short_name, relay_byte,
     outbound_only, frames, direct_frames, relayed_frames, self_echoes, outlier_frames,
     possible_collision, collision_proven, snr, snr_stddev, rssi, saturated, rank_by, margin_db,
     below_nominal_floor, direct_delivery: {origin_packets, direct_packets, ratio}, outbound_snr,
-    asymmetry_db, origin_hops}], notes}`.
+    asymmetry_db, origin_hops, position, distance_m, distance_uncertainty_m, position_source:
+    {ours, theirs}, frequency_mhz, fspl_db, rssi_median}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
@@ -349,12 +362,18 @@ def meshmap_mobility(
     The relays its packets came through are reported, not scored: flooding varies them for a
     fixed node too. `evidence` says what was seen, including a node not heard for
     `silent_after_s` before the window's end and a traceroute after that showing it heard us.
+    Positions overrule the signal (`signal_verdict`), strongest first (`basis`): two fixes
+    further apart than their `uncertainty_m` plus `position_slack_m` (30 m) is `mobile`; a
+    ground speed above 0 is at least `drifting`; two or more fixes that agree is `stationary`
+    to their precision; a position set by hand (LOC_MANUAL) is `stationary` unless the signal
+    says `mobile`.
 
     Returns `{bucket_s, thresholds, total, truncated, nodes: [{id, short_name, role_name,
     role_hint, verdict, caveat, evidence, metric, saturated, frames, first_ms, last_ms,
     covered_h, silent_h, buckets: [{start_iso, n, median, counted}], spread_db, trend_db_per_h,
     hops_used: {packets, values, variance, fewest_per_bucket}, relays: [{via, copies}],
-    heard_us_after}], notes}`.
+    heard_us_after, signal_verdict, basis, position: {fixes, latest, moved_m, allowed_m,
+    max_ground_speed}}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601

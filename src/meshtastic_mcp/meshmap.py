@@ -47,7 +47,6 @@ DECODED_STATES = {0: "no_channel", 1: "decoded", 2: "decode_failed"}
 TABLES = (
     "rx_frame",
     "node",
-    "link",
     "remote_report",
     "route_hop",
     "position",
@@ -77,6 +76,13 @@ STATIONARY_SPREAD_DB = 3.0
 MOBILE_SPREAD_DB = 10.0
 SILENT_AFTER_S = 7200  # not heard for this long before the window's end: say so
 FIXED_ROLES = frozenset({"ROUTER", "ROUTER_LATE", "CLIENT_BASE"})
+# Positions. A node moved when two of its fixes lie further apart than their precision
+# uncertainties plus POSITION_SLACK_M, the wander of a still GPS receiver's fixes.
+POSITION_SLACK_M = 30.0
+LOC_MANUAL = 1  # meshtastic_Position_LocSource LOC_MANUAL: set by hand
+EARTH_RADIUS_M = 6_371_008.8  # mean Earth radius
+METRES_PER_DEGREE = math.pi * EARTH_RADIUS_M / 180
+SPEED_OF_LIGHT_M_S = 299_792_458.0
 DRIFT_CAVEAT = (
     "a change of a few dB over hours fits slow movement and equally a fixed node under changing"
     " propagation (temperature, humidity, foliage, traffic, a nearby transmitter); SNR alone"
@@ -242,6 +248,39 @@ def role_name(role: int | None) -> str | None:
     from meshtastic.protobuf import config_pb2
 
     return _enum_name(config_pb2.Config.DeviceConfig.Role, role)
+
+
+def location_source_name(source: int | None) -> str | None:
+    from meshtastic.protobuf import mesh_pb2
+
+    return _enum_name(mesh_pb2.Position.LocSource, source)
+
+
+def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Great-circle distance in metres between two points in degrees, on a sphere of
+    EARTH_RADIUS_M."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(a)))
+
+
+def precision_uncertainty_m(precision_bits: int | None, latitude: float) -> float:
+    """How far a position sent at `precision_bits` can lie from the true one, in metres.
+
+    As the firmware truncates it (PositionPrecision.cpp, truncateCoordinate): it keeps the top
+    p bits of latitude_i and longitude_i (units of 1e-7 degree) and moves the point to the middle
+    of that cell, so each axis is off by at most half a cell, 2^(31 - p) * 1e-7 degrees. This is
+    the half-diagonal of the cell at `latitude`. NULL, 0 or 32 and above is full precision: 0."""
+    if precision_bits is None or not 0 < precision_bits < 32:
+        return 0.0
+    half = 2 ** (31 - precision_bits) * 1e-7 * METRES_PER_DEGREE
+    return math.hypot(half, half * math.cos(math.radians(latitude)))
+
+
+def fspl_db(distance_m: float, frequency_mhz: float) -> float:
+    """Free-space path loss, 20 log10(4 pi d f / c), in dB."""
+    return 20 * math.log10(4 * math.pi * distance_m * frequency_mhz * 1e6 / SPEED_OF_LIGHT_M_S)
 
 
 def hw_model_name(hw: int | None) -> str | None:
@@ -908,6 +947,14 @@ class MeshMap:
         )
         self.has_corrupt = "rx_corrupt" in self.tables
         self.has_payload = any(r[1] == "payload" for r in self._rows("PRAGMA table_info(rx_frame)"))
+        # Positions: the position table as MeshMap writes it, and NodeDB's stored positions.
+        self.has_positions = "position" in self.tables and any(
+            r[1] == "packet_id" for r in self._rows("PRAGMA table_info(position)")
+        )
+        self.has_nodedb_positions = any(
+            r[1] == "precision_bits" for r in self._rows("PRAGMA table_info(nodedb)")
+        )
+        self._nodedb_fixes: dict[int, sqlite3.Row] | None = None
         self._relay_bytes: dict[tuple[int, int], frozenset[int]] = {}
         self._corrupt: dict[tuple[int, float, float], dict[str, Any]] = {}
         self._nodedb_cache: frozenset[int] | None = None
@@ -1086,6 +1133,94 @@ class MeshMap:
         self._info = info
         return info
 
+    # ---- positions
+
+    def _fixes(self, w: Window) -> dict[int, list[sqlite3.Row]]:
+        """Each node's position rows received in `w`, oldest first."""
+        out: dict[int, list[sqlite3.Row]] = defaultdict(list)
+        if not self.has_positions:
+            return out
+        for r in self._rows(
+            f"SELECT * FROM position WHERE {_in_window()} ORDER BY rx_time_ms, packet_id",
+            w.params(),
+        ):
+            out[r["nodenum"]].append(r)
+        return out
+
+    def _nodedb_fix(self, num: int) -> sqlite3.Row | None:
+        """NodeDB's stored position for `num`, if it has one."""
+        if self._nodedb_fixes is None:
+            self._nodedb_fixes = {}
+            if self.has_nodedb_positions:
+                for r in self._rows(
+                    "SELECT nodenum, latitude_i, longitude_i, altitude, position_time,"
+                    " location_source, precision_bits FROM nodedb"
+                    " WHERE latitude_i IS NOT NULL AND longitude_i IS NOT NULL"
+                    " AND NOT (latitude_i = 0 AND longitude_i = 0)"
+                ):
+                    self._nodedb_fixes[r["nodenum"]] = r
+        return self._nodedb_fixes.get(num)
+
+    def _ref_ms(self, w: Window) -> int | None:
+        """The time positions' ages count from: the window's end, else the newest frame."""
+        return w.end if w.end is not None else self.newest_ms()
+
+    def _fix(self, r: sqlite3.Row, ref_ms: int | None) -> dict[str, Any]:
+        """A `position` or `nodedb` row as degrees, with its precision, source and age."""
+        lat = r["latitude_i"] * 1e-7
+        columns = r.keys()  # a sqlite3.Row's `in` tests values, not columns
+        from_position = "packet_id" in columns
+        rx_ms = r["rx_time_ms"] if from_position else None
+        fix_s = r["pos_time"] if from_position else r["position_time"]
+        fix_ms = fix_s * 1000 if fix_s else None
+        seen = rx_ms if rx_ms is not None else fix_ms
+        return {
+            "source": "position" if from_position else "nodedb",
+            "latitude": round(lat, 7),
+            "longitude": round(r["longitude_i"] * 1e-7, 7),
+            "altitude": r["altitude"],
+            "precision_bits": r["precision_bits"],
+            "uncertainty_m": round(precision_uncertainty_m(r["precision_bits"], lat), 1),
+            "location_source": r["location_source"],
+            "location_source_name": location_source_name(r["location_source"]),
+            "ground_speed": r["ground_speed"] if from_position else None,
+            "rx_time_ms": rx_ms,
+            "fix_time_ms": fix_ms,
+            "age_s": None if seen is None or ref_ms is None else round((ref_ms - seen) / 1000, 1),
+        }
+
+    def _position(
+        self, num: int | None, fixes: dict[int, list[sqlite3.Row]], ref_ms: int | None
+    ) -> dict[str, Any] | None:
+        """A node's latest position: its newest position row in the window, else NodeDB's.
+        Our own node has only NodeDB's."""
+        if num is None:
+            return None
+        rows = [] if num in self.our_nodes else fixes.get(num, [])
+        if rows:
+            return self._fix(rows[-1], ref_ms)
+        stored = self._nodedb_fix(num)
+        return None if stored is None else self._fix(stored, ref_ms)
+
+    def _our_position(self, ref_ms: int | None) -> dict[str, Any] | None:
+        """Our node's NodeDB position, as of the session in effect at `ref_ms`."""
+        num = self._our_node(ref_ms) if ref_ms is not None else None
+        for n in [num, *sorted(self.our_nodes)]:
+            if n is not None and self._nodedb_fix(n) is not None:
+                return self._position(n, {}, ref_ms)
+        return None
+
+    @staticmethod
+    def _distance(a: dict[str, Any] | None, b: dict[str, Any] | None) -> dict[str, Any]:
+        """`{distance_m, distance_uncertainty_m}` between two positions; nulls without both."""
+        if a is None or b is None:
+            return {"distance_m": None, "distance_uncertainty_m": None}
+        d = haversine_m(a["latitude"], a["longitude"], b["latitude"], b["longitude"])
+        return {
+            "distance_m": round(d, 1),
+            "distance_uncertainty_m": round(a["uncertainty_m"] + b["uncertainty_m"], 1),
+        }
+
     def _describe(self, num: int) -> dict[str, Any]:
         i = self.node_info().get(num, {})
         return {
@@ -1226,7 +1361,9 @@ class MeshMap:
                 "pre_2_3": False,
             }
         hops = self._origin_hops(w)
+        fixes, ref = self._fixes(w), self._ref_ms(w)
         for num, n in nodes.items():
+            n["position"] = self._position(num, fixes, ref)
             n["direct"] = {"count": count[num], "snr": stats(snr[num]), "rssi": stats(rssi[num])}
             n["all_undecoded"] = n["packets"] > 0 and n["undecoded_packets"] == n["packets"]
             heard = tx.get(num, Counter())
@@ -1987,8 +2124,17 @@ class MeshMap:
             out_links.append(link)
         out_links.sort(key=lambda k: (k["kind"] != "neighbour", k["source"], k["target"]))
         hops = self._origin_hops(w)
+        fixes, ref = self._fixes(w), self._ref_ms(w)
         for n in nodes.values():
             n["origin_hops"] = [] if n["self"] else hops.get(n["nodenum"], [])
+            n["position"] = self._position(n["nodenum"], fixes, ref)
+        for link in out_links:
+            a, b = nodes[link["source"]]["position"], nodes[link["target"]]["position"]
+            link.update(self._distance(a, b))
+            link["position_source"] = {
+                "source": None if a is None else a["source"],
+                "target": None if b is None else b["source"],
+            }
         out_nodes = sorted(nodes.values(), key=lambda n: (_KIND_RANK[n["kind"]], n["id"]))
         counts = {k: sum(1 for n in out_nodes if n["kind"] == k) for k in _KIND_RANK}
         return {
@@ -2126,6 +2272,10 @@ class MeshMap:
         for (node, _), snrs in self._outbound(w).items():
             outbound[node].extend(snrs)
         hops = self._origin_hops(w)
+        fixes, ref = self._fixes(w), self._ref_ms(w)
+        our_pos = self._our_position(ref)
+        at = self.session_at(ref) if ref is not None else None
+        freq = None if at is None else at["frequency_mhz"]
         # A neighbour that heard us in a traceroute but sent nothing we heard in the window.
         one_sided = 0
         for num in sorted(outbound):
@@ -2163,6 +2313,20 @@ class MeshMap:
                 if snr is not None and out_snr is not None
                 else None,
                 origin_hops=[] if num is None else hops.get(num, []),
+            )
+            theirs = self._position(num, fixes, ref)
+            span = self._distance(our_pos, theirs)
+            d = span["distance_m"]
+            e.update(
+                position=theirs,
+                **span,
+                position_source={
+                    "ours": None if our_pos is None else our_pos["source"],
+                    "theirs": None if theirs is None else theirs["source"],
+                },
+                frequency_mhz=freq,
+                fspl_db=round(fspl_db(d, freq), 1) if d and freq else None,
+                rssi_median=None if rssi is None else rssi["median"],
             )
             out.append(e)
         out.sort(key=_quality_rank)
@@ -2298,12 +2462,19 @@ class MeshMap:
             hops[sender][r["packet_id"]] = (first, min(fewest, hs - hl))
         end = rows[-1]["rx_time_ms"] if rows else None
         heard_us = self._heard_us_last(w)
-        out = [
-            self._mobility_entry(
+        fixes, ref = self._fixes(w), self._ref_ms(w)
+        out = []
+        for num in frames:
+            e = self._mobility_entry(
                 num, frames[num], hops.get(num, {}), relays.get(num), heard_us, end, span_ms
             )
-            for num in frames
-        ]
+            stored = self._nodedb_fix(num)
+            self._position_verdict(
+                e,
+                [self._fix(r, ref) for r in fixes.get(num, [])],
+                None if stored is None else self._fix(stored, ref),
+            )
+            out.append(e)
         order = {"mobile": 0, "drifting": 1, "stationary": 2, "unknown": 3}
         out.sort(key=lambda e: (order[e["verdict"]], e["id"]))
         return {
@@ -2317,12 +2488,98 @@ class MeshMap:
                 "saturation_db": SATURATION_DB,
                 "silent_after_s": SILENT_AFTER_S,
                 "fixed_roles": sorted(FIXED_ROLES),
+                "position_slack_m": POSITION_SLACK_M,
             },
             "total": len(out),
             "truncated": len(out) > limit,
             "nodes": out[:limit],
             "notes": self._notes(w),
         }
+
+    @staticmethod
+    def _position_verdict(
+        e: dict[str, Any], fixes: list[dict[str, Any]], stored: dict[str, Any] | None
+    ) -> None:
+        """Let a node's positions overrule its signal verdict, strongest first: two fixes further
+        apart than their uncertainties plus POSITION_SLACK_M is mobile; a ground speed above 0
+        is at least drifting; two or more fixes and no speed is stationary at their precision; a
+        position set by hand (LOC_MANUAL) is stationary unless the signal says mobile."""
+        signal = e["verdict"]
+        e["signal_verdict"] = signal
+        e["basis"] = "signal"
+        latest = fixes[-1] if fixes else stored
+        e["position"] = (
+            None
+            if latest is None
+            else {
+                "fixes": len(fixes),
+                "latest": latest,
+                "moved_m": None,
+                "allowed_m": None,
+                "max_ground_speed": max(
+                    (f["ground_speed"] for f in fixes if f["ground_speed"] is not None),
+                    default=None,
+                ),
+            }
+        )
+        if latest is None:
+            return
+        pos = e["position"]
+        best: tuple[float, float, float, dict[str, Any], dict[str, Any]] | None = None
+        for i, a in enumerate(fixes):
+            for b in fixes[i + 1 :]:
+                d = haversine_m(a["latitude"], a["longitude"], b["latitude"], b["longitude"])
+                allowed = a["uncertainty_m"] + b["uncertainty_m"] + POSITION_SLACK_M
+                if best is None or d - allowed > best[0]:
+                    best = (d - allowed, d, allowed, a, b)
+        if best is not None:
+            pos["moved_m"], pos["allowed_m"] = round(best[1], 1), round(best[2], 1)
+        spread = max((f["uncertainty_m"] for f in fixes), default=latest["uncertainty_m"])
+        bits = min((f["precision_bits"] or 32 for f in fixes), default=32)
+        at = f"±{spread:g} m" + (f" (precision {bits} bits)" if bits < 32 else " (full precision)")
+        speed = pos["max_ground_speed"]
+        verdict, caveats = signal, [e["caveat"]] if e["caveat"] else []
+        if best is not None and best[0] > 0:
+            _, d, allowed, a, b = best
+            verdict, basis, caveats = "mobile", "position", []
+            e["evidence"].insert(
+                0,
+                f"moved {d:.0f} m between fixes at {iso_ms(a['rx_time_ms'])} and"
+                f" {iso_ms(b['rx_time_ms'])}, beyond the {allowed:.0f} m their precision and GPS"
+                " wander allow",
+            )
+        elif speed:
+            basis = "position"
+            verdict = "mobile" if signal == "mobile" else "drifting"
+            where = f"its {len(fixes)} fixes agree to {at}" if len(fixes) > 1 else "it sent one fix"
+            caveats = [
+                f"it reported a ground speed of up to {speed} m/s, but {where}; a still GPS can"
+                " report a small speed"
+            ]
+            e["evidence"].insert(0, f"ground speed up to {speed} m/s")
+        elif len(fixes) > 1:
+            verdict, basis, caveats = "stationary", "position", []
+            e["evidence"].insert(
+                0, f"its {len(fixes)} fixes agree within their precision: stationary to {at}"
+            )
+            if signal in ("drifting", "mobile"):
+                caveats.append(
+                    f"its signal alone says {signal}; movement within {at} cannot be ruled out"
+                )
+        elif latest["location_source"] == LOC_MANUAL:
+            basis = "location_source"
+            e["evidence"].insert(0, "its position is set by hand (LOC_MANUAL)")
+            if signal == "mobile":
+                caveats.append("its position is set by hand (LOC_MANUAL), a sign it is fixed")
+            else:
+                verdict, caveats = "stationary", []
+                if signal == "drifting":
+                    caveats.append("its signal alone says drifting")
+        else:
+            basis = "signal"
+        if basis != "signal" and e["role_hint"] == "fixed" and verdict != "stationary":
+            caveats.append(f"its role ({e['role_name']}) suggests a fixed node")
+        e.update(verdict=verdict, basis=basis, caveat="; ".join(caveats) or None)
 
     def _mobility_entry(
         self,

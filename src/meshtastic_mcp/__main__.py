@@ -629,6 +629,24 @@ def _fmt_hop_snr(snr: float | None) -> str:
     return "?" if snr is None else f"{snr:+.1f} dB"
 
 
+def _fmt_pos(p: dict | None) -> str:
+    if p is None:
+        return ""
+    at = f"{p['latitude']:.5f},{p['longitude']:.5f}"
+    err = f" ±{p['uncertainty_m']:g} m" if p["uncertainty_m"] else ""
+    age = ""
+    if p["age_s"] is not None:
+        age = f", {p['age_s'] / 60:.0f} min old" if p["age_s"] < 3600 else ""
+        age = age or f", {p['age_s'] / 3600:.1f} h old"
+    return f"  at {at}{err} ({p['source']}{age})"
+
+
+def _fmt_km(m: float | None, err: float | None) -> str:
+    if m is None:
+        return "-"
+    return f"{m / 1000:.2f} km" + (f" ±{err / 1000:.2f}" if err else "")
+
+
 def _meshmap_text(cmd: str, r: dict) -> None:
     for note in r.get("notes", []):
         print(f"note: {note}")
@@ -653,6 +671,7 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 f"originated {n['frames_originated']:>6} hops {n['origin_hops']}  "
                 f"direct {n['direct']['count']:>5} {_fmt_snr(n['direct']['snr'])}  "
                 f"relayed {n['relayed_copies']:>5}  fail {n['decode_failures']}{old}"
+                f"{_fmt_pos(n['position'])}"
             )
     elif cmd == "links":
         for k in r["links"]:
@@ -686,7 +705,10 @@ def _meshmap_text(cmd: str, r: dict) -> None:
         print(f"  nodes: {r['node_counts']}")
         for n in r["nodes"]:
             name = n["short_name"] or n["long_name"] or ""
-            print(f"  {n['kind']:<19} {n['id']:<12} {name:<6} {n['role_name'] or ''}")
+            print(
+                f"  {n['kind']:<19} {n['id']:<12} {name:<6} {n['role_name'] or ''}"
+                f"{_fmt_pos(n['position'])}"
+            )
         for k in r["links"]:
             if k["kind"] == "neighbour":
                 flag = ""
@@ -697,11 +719,13 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 print(
                     f"  {k['source']} -> {k['target']}  heard {k['frames']}  "
                     f"in {_fmt_snr(k['snr'])}  out {_fmt_snr(k['outbound_snr'])}  "
-                    f"echoes {k['self_echoes']}{flag}"
+                    f"echoes {k['self_echoes']}"
+                    f"  {_fmt_km(k['distance_m'], k['distance_uncertainty_m'])}{flag}"
                 )
             else:
                 print(
                     f"  {k['source']} => {k['target']}  count {k['count']}  hops {k['hops_used']}"
+                    f"  {_fmt_km(k['distance_m'], k['distance_uncertainty_m'])}"
                 )
     elif cmd == "link_quality":
         print(f"  floor {r['floor_db']} dB ({r['floor_source']}), SF{r['spread_factor']}")
@@ -719,7 +743,9 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 f"snr {med}  rssi {'-' if rssi is None else rssi['median']} dBm  "
                 f"{'SATURATED ' if k['saturated'] else ''}margin {k['margin_db']}  "
                 f"direct {direct}  "
-                f"out {_fmt_snr(k['outbound_snr'])}  asym {k['asymmetry_db']}"
+                f"out {_fmt_snr(k['outbound_snr'])}  asym {k['asymmetry_db']}  "
+                f"dist {_fmt_km(k['distance_m'], k['distance_uncertainty_m'])}  "
+                f"fspl {'-' if k['fspl_db'] is None else str(k['fspl_db']) + ' dB'}"
                 f"{'  COLLISION PROVEN' if k['collision_proven'] else ''}"
                 f"{'  OUTBOUND ONLY' if k['outbound_only'] else ''}"
             )
@@ -736,7 +762,7 @@ def _meshmap_text(cmd: str, r: dict) -> None:
             spread = "-" if e["spread_db"] is None else f"{e['spread_db']:g} dB"
             print(
                 f"  {e['id']:<12} {e['short_name'] or '':<6} {e['verdict'].upper():<10} "
-                f"{e['metric']} spread {spread}  frames {e['frames']}  "
+                f"by {e['basis']}  {e['metric']} spread {spread}  frames {e['frames']}  "
                 f"covered {e['covered_h']:g} h{'  ' + e['role_name'] if e['role_hint'] else ''}"
             )
             for line in e["evidence"]:

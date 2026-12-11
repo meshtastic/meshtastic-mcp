@@ -47,12 +47,12 @@ authorizer that allows only SELECT; a live database in WAL mode reads while mesh
 | Tool | CLI | Result |
 | --- | --- | --- |
 | `meshmap_summary` | `meshmap summary` | Schema version, sessions (our node, firmware, region, modem settings), time span, row count per table, frames by decode state, distinct senders, our own echoes. |
-| `meshmap_nodes` | `meshmap nodes` | One entry per sender other than us: first and last heard, frames originated, direct receptions with SNR and RSSI, decode failures, packets and undecoded packets with `all_undecoded`, role and hardware model, `hop_start` values (null: a pre-2.3 sender), `neighbour` with the frames it `transmitted` to us by how we know, `relayed_copies` and `origin_hops`. Relays whose own packets never reach us are listed too. |
+| `meshmap_nodes` | `meshmap nodes` | One entry per sender other than us: first and last heard, frames originated, direct receptions with SNR and RSSI, decode failures, packets and undecoded packets with `all_undecoded`, role and hardware model, `hop_start` values (null: a pre-2.3 sender), `neighbour` with the frames it `transmitted` to us by how we know, `relayed_copies`, `origin_hops` and its latest `position`. Relays whose own packets never reach us are listed too. |
 | `meshmap_links` | `meshmap links` | Directed links with evidence `direct` (sender heard with no hops taken), `relay` (last relay of a relayed frame, named by its relay byte) or `traceroute` (consecutive route hops), each with sample count and SNR. |
 | `meshmap_relays` | `meshmap relays` | One entry per relay byte: candidate nodes and roles, collision evidence, copies split into first (and sole), redundant (and redundant after a strong copy) and self echoes, matched CRC-failed copies (`corrupt_copies`), median delay behind the first copy, SNR, hop limit left, airtime of all and of redundant copies. |
 | `meshmap_traceroutes` | `meshmap traceroutes` | Traceroutes grouped by trip (requester and request id): answered or not, copies heard, forward and return routes with the SNR at each hop, unknown hops marked. `per_copy` (`--per-copy`) adds every copy. |
-| `meshmap_topology` | `meshmap topology` | A graph: `nodes` (kind `self`, `neighbour`, `ambiguous_neighbour`, `origin`, with role, hardware and names) and `links` (`neighbour` → self with inbound SNR, outbound SNR, frame counts, self echoes and collision evidence; `path` origin → neighbour with count and hops used). |
-| `meshmap_link_quality` | `meshmap link-quality` | One entry per neighbour heard transmitting, best first: SNR and RSSI statistics, saturation, margin over the decode floor, copies below the nominal floor, direct delivery, outbound SNR and asymmetry. |
+| `meshmap_topology` | `meshmap topology` | A graph: `nodes` (kind `self`, `neighbour`, `ambiguous_neighbour`, `origin`, with role, hardware and names) and `links` (`neighbour` → self with inbound SNR, outbound SNR, frame counts, self echoes and collision evidence; `path` origin → neighbour with count and hops used), each node's latest `position` and each link's `distance_m` where both ends are placed. |
+| `meshmap_link_quality` | `meshmap link-quality` | One entry per neighbour heard transmitting, best first: SNR and RSSI statistics, saturation, margin over the decode floor, copies below the nominal floor, direct delivery, outbound SNR and asymmetry, distance from us and free-space path loss beside the median RSSI. |
 | `meshmap_noise_floor` | `meshmap noise-floor` | RSSI − SNR over weak copies, overall and per time bucket. `snr_below` (default −3 dB, CLI `--snr-below`) and `bucket_s` (default 3600, 60-604800, CLI `--bucket-s`). |
 | `meshmap_mobility` | `meshmap mobility` | Per neighbour heard transmitting, a verdict `stationary`, `drifting`, `mobile` or `unknown` with its evidence, caveat and the window it covers: bucket median SNR (RSSI when saturated), spread and trend, the hops and relays its own packets took, and its role. `bucket_s` (default 3600, CLI `--bucket-s`). See Mobility. |
 | `meshmap_packet` | `meshmap packet SENDER ID` | Every copy of one packet: time, delay behind the first, direct or the resolved relay, hops used, SNR, RSSI, MQTT, decode state, self echo. |
@@ -240,6 +240,35 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   counted bucket medians. `heard_us_after` is the latest traceroute hop at which the node
   heard us, when that came after its last frame: still in range of us, though we no longer
   hear it.
+
+  Positions in the window then overrule that `signal_verdict`, the first rule that applies
+  deciding (`basis`): two fixes further apart than their `uncertainty_m` plus
+  `position_slack_m` (30 m, a still receiver's GPS wander) is `mobile`; a fix with
+  `ground_speed` above 0 is `drifting` (`mobile` if the signal says so), with a caveat that a
+  still GPS can report a small speed; two or more fixes that agree is `stationary` to their
+  precision, with a caveat when the signal disagrees; a latest position (fix, else NodeDB's)
+  with `location_source` LOC_MANUAL is `stationary` unless the signal says `mobile`. Otherwise
+  the signal decides (`basis` `signal`). `position` gives the fix count, the latest position,
+  `moved_m` against `allowed_m` for the pair furthest beyond, and `max_ground_speed`.
+- **Position**: a node's latest position is its newest `position` row in the window, else
+  NodeDB's stored one (`source` `position` or `nodedb`); ours is always our NodeDB row.
+  `nodes` and `topology` nodes carry it as `position`: degrees, `altitude`, `precision_bits`,
+  `uncertainty_m`, `location_source_name`, `ground_speed`, `rx_time_ms`, `fix_time_ms` and
+  `age_s` (before the window's end, else the newest frame). Older v1 files whose `position`
+  table has no `packet_id`, or whose `nodedb` has no position columns, read as no positions.
+- **Precision**: the firmware truncates a position to `precision_bits` p
+  (PositionPrecision.cpp `truncateCoordinate`): it keeps the top p bits of `latitude_i` and
+  `longitude_i` and moves the point to the middle of that cell, 2^(32 − p) × 1e-7 degree on a
+  side (about 360° / 2^p). `uncertainty_m` is half the cell's diagonal at that latitude, the
+  furthest the true position can be. Null, 0 and 32 are full precision: 0 m.
+- **Distance**: great-circle (haversine, Earth radius 6 371 008.8 m) between two positions;
+  `distance_uncertainty_m` is the two `uncertainty_m` added. `link_quality` measures from our
+  position to each neighbour's, `topology` along each link with both ends placed;
+  `position_source` names each end's source.
+- **Path loss**: `fspl_db` = 20 log10(4π d f / c), the free-space loss over `distance_m` at the
+  session's `frequency_mhz`. It assumes no transmit power or antenna gain: transmit power +
+  gains − `rssi_median` is the real path loss, and the difference from `fspl_db` is the excess
+  over free space.
 - **Undecoded**: `undecoded_packets` counts a sender's packets of which no copy decoded
   (`decoded` 0 or 2); `all_undecoded` is true when that is all of them. Frames that fail CRC go
   to `rx_corrupt`, never `rx_frame`, so this is a channel or key we do not share (or PKI
@@ -332,11 +361,11 @@ Parameters: `match_window_s` (default 60, CLI `--match-window-s`), `max_error_fr
 | `rx_frame` | One per copy heard: `rx_time_ms`, sender, destination, packet id, channel hash, `hop_start`, `hop_limit`, `relay_byte`, `next_hop_byte` (null for pre-2.3 senders), transport, `snr`, `rssi` (LoRa only), `size` (bytes after the 16-byte header), `portnum`, `decoded` (0 no channel, 1 decoded, 2 decode failed), `payload` (the encrypted bytes after the header, as received; null on older rows). `airtime_ms` (used ahead of the computed airtime when set) and `our_action` are not written yet. |
 | `rx_corrupt` | One per frame that failed the LoRa CRC: `rx_time_ms`, `size` (the whole frame, header included), `snr`, `rssi`, `airtime_ms`, `error` (RadioLib state), `header_valid` (1 valid LoRa header, 0 header error, null unknown), `raw` (the whole frame as read; null when `header_valid` is 0). Absent from databases written before MeshMap kept CRC-failed frames. |
 | `node` | One per sender: first and last heard (epoch s), role and hardware model from NODEINFO. |
+| `position` | One per decoded POSITION_APP packet (not per copy), keyed by (`nodenum`, `packet_id`), from the first copy heard: `rx_time_ms`, `pos_time` (the sender's fix time, s), `latitude_i` / `longitude_i` (1e-7 degree), `altitude` (m MSL), `precision_bits`, `location_source` (LocSource), `ground_speed` (m/s); null when the sender left them unset. Packets with no coordinates are not stored. |
 | `remote_report` | TRACEROUTE, NEIGHBORINFO, TELEMETRY and ROUTING payloads, once per copy, with `request_id`. |
 | `route_hop` | Traceroute routes: `direction` (0 towards, 1 back), `idx`, `nodenum` (null unknown), `snr_q4` (SNR x 4, null unknown). |
 | `session` | One per daemon start or radio change: `our_nodenum`, firmware, region, modem preset (null custom), frequency, bandwidth, spreading factor, coding rate (x in 4/x), preamble. |
-| `nodedb` | meshtasticd's NodeDB, upserted every few minutes: `updated_at` (epoch ms), `last_heard`, `long_name`, `short_name`, `hw_model`, `role`, `hops_away`, `next_hop` (low byte), `snr`, `via_mqtt`, `heard_rf`. Names, role and hardware are taken from here ahead of `node`. Includes our own node. `last_heard` is NULL when NodeDB never stamped the node. |
-| `link`, `position` | Not written yet. |
+| `nodedb` | meshtasticd's NodeDB, upserted every few minutes: `updated_at` (epoch ms), `last_heard`, `long_name`, `short_name`, `hw_model`, `role`, `hops_away`, `next_hop` (low byte), `snr`, `via_mqtt`, `heard_rf`, and NodeDB's stored position: `latitude_i`, `longitude_i`, `altitude` (reads 1 where the sender sent 0; `position` keeps the 0), `position_time` (s), `location_source`, `precision_bits` (null when unset), all null when it has none. Names, role and hardware are taken from here ahead of `node`. Includes our own node, whose position is our only location. `last_heard` is NULL when NodeDB never stamped the node. |
 
 `*_ms` columns and `nodedb.updated_at` are epoch milliseconds; other times are epoch
 seconds. Node numbers are
