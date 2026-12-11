@@ -644,7 +644,8 @@ def _meshmap_text(cmd: str, r: dict) -> None:
         for n in r["nodes"]:
             old = " pre-2.3" if n["pre_2_3"] else ""
             print(
-                f"  {n['node_id']}  {n['role_name'] or '?':<12} frames {n['frames']:>6}  "
+                f"  {n['node_id']}  {n['role_name'] or '?':<12} "
+                f"originated {n['frames_originated']:>6}  "
                 f"direct {n['direct']['count']:>5} {_fmt_snr(n['direct']['snr'])}  "
                 f"fail {n['decode_failures']}{old}"
             )
@@ -661,6 +662,11 @@ def _meshmap_text(cmd: str, r: dict) -> None:
         for e in r["relays"]:
             who = e["resolved_id"] or "/".join(c["node_id"] for c in e["candidates"]) or "unknown"
             flag = "  POSSIBLE COLLISION" if e["possible_collision"] else ""
+            if e["split_nodes"]:
+                parts = ", ".join(f"{s['node_id']} {s['copies']}" for s in e["split_nodes"])
+                flag = f"  SPLIT by {e['split']}: {parts}"
+            elif e["outlier_copies"]:
+                flag += f" ({e['outlier_copies']} outlier copies)"
             print(
                 f"  0x{e['relay_byte']:02x} {who} ({e['method']})  copies {e['copies']}  "
                 f"redundant {e['redundant_copies']}  self {e['self_echoes']}  "
@@ -673,10 +679,15 @@ def _meshmap_text(cmd: str, r: dict) -> None:
             print(f"  {n['kind']:<19} {n['id']:<12} {name:<6} {n['role_name'] or ''}")
         for k in r["links"]:
             if k["kind"] == "neighbour":
+                flag = ""
+                if k.get("split"):
+                    flag = f"  split from 0x{k['relay_byte']:02x} by {k['split']}"
+                elif k["possible_collision"]:
+                    flag = f"  POSSIBLE COLLISION, {k['outlier_frames']} outlier frames"
                 print(
-                    f"  {k['source']} -> {k['target']}  frames {k['frames']}  "
+                    f"  {k['source']} -> {k['target']}  heard {k['frames']}  "
                     f"in {_fmt_snr(k['snr'])}  out {_fmt_snr(k['outbound_snr'])}  "
-                    f"echoes {k['self_echoes']}"
+                    f"echoes {k['self_echoes']}{flag}"
                 )
             else:
                 print(

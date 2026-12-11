@@ -70,7 +70,8 @@ def meshmap_nodes(
     role and hardware come from the nodedb table (schema v3) ahead of NODEINFO.
 
     Returns `{window_start_ms, window_end_ms, total, truncated, nodes: [{nodenum, node_id,
-    role_name, hw_model_name, long_name, short_name, first_heard_ms, last_heard_ms, frames,
+    role_name, hw_model_name, long_name, short_name, nodedb_last_heard_ms, first_heard_ms,
+    last_heard_ms, frames_originated,
     direct: {count, snr, rssi}, decode_failures, hop_starts, pre_2_3}], notes}`.
 
     Args:
@@ -95,13 +96,15 @@ def meshmap_links(
 
     `direct` links are senders heard with no hops taken. `relay` links name the last relay
     of a relayed frame by its one-byte relay byte; `src` is the node it resolves to and
-    `method` says how (traceroute, direct_sender, nodedb_direct, sole_candidate), or null
-    with method ambiguous / no_candidate. `possible_collision` flags a byte that looks like
-    two nodes. `traceroute` links are consecutive traceroute hops; each hop's SNR was
-    measured by `dst`. `src_self` / `dst_self` mark our own node.
+    `method` says how (traceroute, direct_sender, nodedb_direct, sole_candidate, snr_split),
+    or null with method ambiguous / no_candidate. `possible_collision` flags a byte that looks
+    like two nodes; a byte split by SNR (`split`, `split_nodes`) gives one link per node.
+    `traceroute` links are consecutive traceroute hops; each hop's SNR was measured by `dst`.
+    `src_self` / `dst_self` mark our own node.
 
     Returns `{total, truncated, links: [{evidence, src_id, src_self, dst_id, dst_self,
-    relay_byte, method, candidates, possible_collision, snr_clusters, our_byte, samples,
+    relay_byte, method, candidates, possible_collision, snr_clusters, split, split_nodes,
+    our_byte, samples,
     snr: {n, mean, median, min, max}, first_seen_ms, last_seen_ms}], notes}`.
 
     Args:
@@ -127,11 +130,14 @@ def meshmap_relays(
     One entry per relay byte, resolved to a node where the database allows (`resolved`,
     `method`, ranked `candidates` with their evidence): the view for asking whether a ROUTER
     is harming the mesh. `possible_collision` with `snr_clusters` flags a byte shared by two
-    nodes. A copy is first if it was the first we heard of that packet, redundant
-    otherwise; copies of our own packets count as self echoes. Airtime needs schema v2.
+    nodes; `split_nodes` gives each its copies when their own SNRs tell them apart, else
+    `outlier_copies` counts the copies outside the larger cluster. A copy is first if it was
+    the first we heard of that packet, redundant otherwise; copies of our own packets count as
+    self echoes. Airtime needs schema v2.
 
     Returns `{airtime_available, unknown_relay_copies, total, truncated, relays: [{relay_byte,
-    resolved_id, method, candidates, possible_collision, snr_clusters, our_byte, copies,
+    resolved_id, method, candidates, possible_collision, snr_clusters, main_cluster, split,
+    split_nodes, outlier_copies, our_byte, copies,
     first_copies, redundant_copies, self_echoes, redundant_fraction, median_delay_ms, snr,
     hop_limit_left, airtime_ms, redundant_airtime_ms}], notes}`.
 
@@ -193,13 +199,17 @@ def meshmap_topology(
     resolved relay byte); ambiguous_neighbour (an unresolved relay byte, id `relay:0xNN`,
     with `candidates`); origin (heard only through relays). `neighbour` links run
     neighbour -> self with inbound `snr`, `outbound_snr` (how it heard us, from
-    traceroutes), frame counts and `self_echoes`; `path` links run origin -> neighbour with
-    `count` and the `hops_used` values seen.
+    traceroutes), `frames` (everything heard from it: its own direct frames plus relays),
+    `self_echoes`, and for a byte that may be two nodes `possible_collision`, `candidates`,
+    `snr_clusters`, `split` and `outlier_frames` (copies outside the main cluster, left out
+    of `snr`); `path` links run origin -> neighbour with `count` and the `hops_used` seen.
+    Our node is named from its nodedb row (schema v3).
 
     Returns `{window_start_ms, window_end_ms, node_counts, nodes: [{id, nodenum, kind, self,
-    role_name, hw_model_name, long_name, short_name, frames, pre_2_3}], links: [{source,
-    target, kind, frames, direct_frames, relayed_frames, self_echoes, snr, outbound_snr,
-    count, hops_used}], notes}`.
+    role_name, hw_model_name, long_name, short_name, nodedb_last_heard_ms, frames_originated,
+    pre_2_3}], links: [{source, target, kind, frames, direct_frames, relayed_frames,
+    self_echoes, outlier_frames, possible_collision, relay_byte, candidates, snr_clusters,
+    split, snr, outbound_snr, count, hops_used}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601

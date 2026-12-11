@@ -10,7 +10,8 @@ All notable changes are documented here. Format loosely follows
   `meshmap_traceroutes`, `meshmap_topology`, `meshmap_packet`, `meshmap_redundancy`,
   `meshmap_query` and `meshmap_snapshot` (toolset `meshmap`) and `meshtastic-mcp meshmap` read
   the SQLite database meshtasticd's MeshMap module records: direct, relay and traceroute links
-  with SNR, relay bytes resolved to nodes with the method and a collision check, relays ranked
+  with SNR, relay bytes resolved to nodes with the method and a collision check (a byte whose
+  SNR clusters match two nodes' own SNRs is split between them), relays ranked
   by the airtime they spend on copies we already had, a {nodes, links} graph of our
   neighbours and the origins they carry, every copy of one packet, extra-copy counts,
   traceroute routes with unknown hops, and single SELECTs behind a read-only authorizer.

@@ -53,6 +53,7 @@ TABLES = (
     "nodedb",
 )
 CLUSTER_GAP_DB = 10.0  # a gap this wide in one relay byte's SNRs suggests two nodes
+SPLIT_TOLERANCE_DB = 3.0  # a candidate's own SNR this close to a cluster's mean claims it
 
 _V1_NOTE = (
     "schema v1: no session table, so our own node and the modem settings are unknown; our own "
@@ -374,12 +375,14 @@ class _Resolver:
         self.our_bytes = frozenset(n & 0xFF for n in mm.our_nodes)
         self.info = mm.node_info()
         self.has_nodedb = mm.has_nodedb
-        self.direct: dict[int, int] = {
-            r[0]: r[1]
-            for r in mm._rows(
-                f"SELECT sender, COUNT(*) FROM rx_frame WHERE {_DIRECT} GROUP BY sender"
-            )
-        }
+        self.direct: dict[int, int] = {}
+        self.direct_snr: dict[int, float] = {}
+        for r in mm._rows(
+            f"SELECT sender, COUNT(*), AVG(snr) FROM rx_frame WHERE {_DIRECT} GROUP BY sender"
+        ):
+            self.direct[r[0]] = r[1]
+            if r[2] is not None:
+                self.direct_snr[r[0]] = r[2]
         self.traceroute: dict[int, int] = defaultdict(int)
         last: dict[tuple[int, int, int], tuple[int, int | None]] = {}
         for r in mm._rows(
@@ -429,9 +432,72 @@ class _Resolver:
         )
         return cands
 
+    def _evidence_snrs(self, num: int) -> list[tuple[str, float]]:
+        """How we hear `num` ourselves: its NodeDB SNR, then the mean of its direct frames."""
+        out = []
+        snr = self.info.get(num, {}).get("snr")
+        if snr is not None:
+            out.append(("nodedb_snr", float(snr)))
+        if num in self.direct_snr:
+            out.append(("direct_snr", self.direct_snr[num]))
+        return out
+
+    def _split(
+        self, cands: list[dict[str, Any]], clusters: list[dict[str, Any]]
+    ) -> list[dict[str, Any]] | None:
+        """Give each SNR cluster to the candidate whose own SNR lies within SPLIT_TOLERANCE_DB of
+        its mean, or None unless the two clusters go to two different candidates."""
+        parts = []
+        for index, cluster in enumerate(clusters):
+            best: tuple[float, int, str, float] | None = None
+            for c in cands:
+                for source, value in self._evidence_snrs(c["nodenum"]):
+                    dist = abs(value - cluster["mean"])
+                    if dist <= SPLIT_TOLERANCE_DB and (best is None or dist < best[0]):
+                        best = (dist, c["nodenum"], source, value)
+            if best is None:
+                return None
+            parts.append(
+                {
+                    "cluster": index,
+                    "nodenum": best[1],
+                    "node_id": node_id(best[1]),
+                    "evidence": best[2],
+                    "evidence_snr": round(best[3], 2),
+                    "copies": cluster["count"],
+                    "snr": {k: cluster[k] for k in ("mean", "min", "max")},
+                }
+            )
+        if parts[0]["nodenum"] == parts[1]["nodenum"]:
+            return None
+        return parts
+
+    @staticmethod
+    def cluster_of(res: dict[str, Any], snr: float | None) -> int | None:
+        """Which of `res`'s SNR clusters a copy at `snr` falls in; None without clusters. A copy
+        with no SNR counts in the main cluster."""
+        clusters = res.get("snr_clusters")
+        if not clusters:
+            return None
+        if snr is None:
+            return res["main_cluster"]
+        return 0 if snr <= (clusters[0]["max"] + clusters[1]["min"]) / 2 else 1
+
+    @classmethod
+    def assign(cls, res: dict[str, Any], snr: float | None) -> tuple[int | None, bool]:
+        """`(node, outlier)` for one copy via `res`'s byte: the split's node for its cluster,
+        else the resolved node, with `outlier` set for a copy outside the main cluster."""
+        index = cls.cluster_of(res, snr)
+        if index is None:
+            return res["resolved"], False
+        if res["split_nodes"]:
+            return res["split_nodes"][index]["nodenum"], False
+        return res["resolved"], index != res["main_cluster"]
+
     def resolve(self, byte: int, snrs: list[float] | None = None) -> dict[str, Any]:
         """`{relay_byte, resolved, resolved_id, method, candidates, possible_collision,
-        snr_clusters, our_byte}` for one relay byte; `snrs` enables the SNR cluster check."""
+        snr_clusters, main_cluster, split, split_nodes, our_byte}` for one relay byte; `snrs`
+        (the copies' SNRs in the window) enables the cluster check and the split."""
         base = self._cache.get(byte)
         if base is None:
             cands = self._candidates(byte)
@@ -465,6 +531,20 @@ class _Resolver:
         clusters = snr_clusters(snrs) if snrs else None
         out["snr_clusters"] = clusters
         out["possible_collision"] = clusters is not None or base["_evidenced"] >= 2
+        out["main_cluster"] = None
+        out["split"] = None
+        out["split_nodes"] = None
+        if clusters is not None:
+            # The larger cluster is the main one; on a tie, the stronger.
+            out["main_cluster"] = 0 if clusters[0]["count"] > clusters[1]["count"] else 1
+            parts = self._split(base["candidates"], clusters)
+            if parts is not None:
+                main = parts[out["main_cluster"]]["nodenum"]
+                out["split"] = "+".join(sorted({p["evidence"] for p in parts}))
+                out["split_nodes"] = parts
+                if out["resolved"] != main:
+                    out["resolved"], out["resolved_id"] = main, node_id(main)
+                    out["method"] = "snr_split"
         return out
 
     def short(self, byte: int) -> dict[str, Any]:
@@ -625,7 +705,8 @@ class MeshMap:
 
     def node_info(self) -> dict[int, dict[str, Any]]:
         """Every nodenum the database knows, from `nodedb` (v3) ahead of `node`, plus
-        traceroute hops: `{role, hw_model, long_name, short_name, hops_away, heard_rf}`."""
+        traceroute hops: `{role, hw_model, long_name, short_name, hops_away, heard_rf, snr,
+        nodedb_last_heard_ms}`. Our own node is included: its nodedb row carries our names."""
         if self._info is not None:
             return self._info
         empty = {
@@ -635,6 +716,8 @@ class MeshMap:
             "short_name": None,
             "hops_away": None,
             "heard_rf": None,
+            "snr": None,
+            "nodedb_last_heard_ms": None,
         }
         info: dict[int, dict[str, Any]] = {}
         for r in self._rows(
@@ -646,12 +729,14 @@ class MeshMap:
             entry.update(role=r[1], hw_model=r[2])
         if self.has_nodedb:
             for r in self._rows(
-                "SELECT nodenum, long_name, short_name, hw_model, role, hops_away, heard_rf"
-                " FROM nodedb"
+                "SELECT nodenum, long_name, short_name, hw_model, role, hops_away, heard_rf, snr,"
+                " last_heard FROM nodedb"
             ):
                 entry = info.setdefault(r["nodenum"], dict(empty))
-                for key in ("long_name", "short_name", "hops_away"):
+                for key in ("long_name", "short_name", "hops_away", "snr"):
                     entry[key] = r[key]
+                # 0 is "NodeDB never stamped this node", not 1970.
+                entry["nodedb_last_heard_ms"] = r["last_heard"] * 1000 if r["last_heard"] else None
                 entry["heard_rf"] = bool(r["heard_rf"])
                 for key in ("role", "hw_model"):
                     if r[key] is not None:
@@ -668,6 +753,7 @@ class MeshMap:
             "hw_model_name": hw_model_name(i.get("hw_model")),
             "long_name": i.get("long_name"),
             "short_name": i.get("short_name"),
+            "nodedb_last_heard_ms": i.get("nodedb_last_heard_ms"),
         }
 
     def _our_node(self, rx_time_ms: int) -> int | None:
@@ -718,7 +804,7 @@ class MeshMap:
         w = self.window(since, until)
         nodes: dict[int, dict[str, Any]] = {}
         for r in self._rows(
-            "SELECT sender, COUNT(*) AS frames, MIN(rx_time_ms) AS first_ms,"
+            "SELECT sender, COUNT(*) AS originated, MIN(rx_time_ms) AS first_ms,"
             " MAX(rx_time_ms) AS last_ms, SUM(decoded = 2) AS failures"
             f" FROM rx_frame WHERE {_in_window()} GROUP BY sender",
             w.params(),
@@ -731,7 +817,7 @@ class MeshMap:
                 **self._describe(r["sender"]),
                 "first_heard_ms": r["first_ms"],
                 "last_heard_ms": r["last_ms"],
-                "frames": r["frames"],
+                "frames_originated": r["originated"],
                 "direct": {"count": 0, "snr": None, "rssi": None},
                 "decode_failures": r["failures"],
                 "hop_starts": [],
@@ -760,7 +846,7 @@ class MeshMap:
                 rssi[r["sender"]].append(r["rssi"])
         for num, n in nodes.items():
             n["direct"] = {"count": count[num], "snr": stats(snr[num]), "rssi": stats(rssi[num])}
-        ranked = sorted(nodes.values(), key=lambda n: (-n["frames"], n["nodenum"]))
+        ranked = sorted(nodes.values(), key=lambda n: (-n["frames_originated"], n["nodenum"]))
         return {
             **self._header(w),
             "total": len(ranked),
@@ -790,6 +876,7 @@ class MeshMap:
                     "last_seen_ms": at_ms,
                 }
             link["samples"] += 1
+            link.setdefault("_copies", []).append((snr_db, at_ms))
             if snr_db is not None:
                 link["_snr"].append(snr_db)
             link["first_seen_ms"] = min(link["first_seen_ms"], at_ms)
@@ -841,16 +928,39 @@ class MeshMap:
                 prev = node
 
         out = []
+        keys = (
+            "method",
+            "candidates",
+            "possible_collision",
+            "snr_clusters",
+            "split",
+            "split_nodes",
+            "our_byte",
+        )
         for link in links.values():
             snrs = link.pop("_snr")
-            if link["evidence"] == "relay":
-                res = resolver.resolve(link["relay_byte"], snrs)
-                link["src"], link["src_id"] = res["resolved"], res["resolved_id"]
-                link["src_self"] = False
-                for k in ("method", "candidates", "possible_collision", "snr_clusters", "our_byte"):
-                    link[k] = res[k]
-            link["snr"] = stats(snrs)
-            out.append(link)
+            copies = link.pop("_copies")
+            if link["evidence"] != "relay":
+                link["snr"] = stats(snrs)
+                out.append(link)
+                continue
+            res = resolver.resolve(link["relay_byte"], snrs)
+            # A split byte is two links, one per node, each with its own copies.
+            parts: dict[int | None, list[tuple[float | None, int]]] = defaultdict(list)
+            for copy in copies:
+                parts[_Resolver.assign(res, copy[0])[0]].append(copy)
+            for src, mine in sorted(parts.items(), key=lambda kv: -len(kv[1])):
+                part = dict(link, **{k: res[k] for k in keys})
+                part.update(
+                    src=src,
+                    src_id=node_id(src),
+                    src_self=False,
+                    samples=len(mine),
+                    first_seen_ms=min(t for _, t in mine),
+                    last_seen_ms=max(t for _, t in mine),
+                    snr=stats([v for v, _ in mine if v is not None]),
+                )
+                out.append(part)
         out.sort(key=lambda link: (-link["samples"], link["evidence"]))
         return {
             **self._header(w),
@@ -984,7 +1094,13 @@ class MeshMap:
             heard = e["first_copies"] + e["redundant_copies"]
             delays = e.pop("_delays")
             snrs = e.pop("_snr")
-            e.update(resolver.resolve(e["relay_byte"], snrs))
+            res = resolver.resolve(e["relay_byte"], snrs)
+            e.update(res)
+            e["outlier_copies"] = (
+                res["snr_clusters"][1 - res["main_cluster"]]["count"]
+                if res["snr_clusters"] and not res["split_nodes"]
+                else 0
+            )
             e["redundant_fraction"] = round(e["redundant_copies"] / heard, 3) if heard else None
             e["median_delay_ms"] = statistics.median(delays) if delays else None
             e["snr"] = stats(snrs)
@@ -1096,7 +1212,7 @@ class MeshMap:
                     "kind": kind,
                     "self": num in self.our_nodes,
                     **self._describe(num),
-                    "frames": 0,
+                    "frames_originated": 0,
                     "pre_2_3": False,
                 }
             elif _KIND_RANK[kind] < _KIND_RANK[n["kind"]]:
@@ -1115,7 +1231,7 @@ class MeshMap:
                     "kind": "self",
                     "self": True,
                     **self._describe(-1),
-                    "frames": 0,
+                    "frames_originated": 0,
                     "pre_2_3": False,
                 }
             return SELF_ID
@@ -1132,45 +1248,68 @@ class MeshMap:
                     "direct_frames": 0,
                     "relayed_frames": 0,
                     "self_echoes": 0,
+                    "outlier_frames": 0,
                     "_snr": [],
                     "_out": [],
+                    "_bytes": {},
                 }
             return link
 
-        for r in self._rows(
-            "SELECT sender, rx_time_ms, hop_start, hop_limit, relay_byte, snr FROM rx_frame"
-            f" WHERE transport IN {LORA_TRANSPORTS} AND via_mqtt = 0 AND {_in_window()}"
-            " ORDER BY rx_time_ms",
-            w.params(),
-        ):
+        rows = list(
+            self._rows(
+                "SELECT sender, rx_time_ms, hop_start, hop_limit, relay_byte, snr FROM rx_frame"
+                f" WHERE transport IN {LORA_TRANSPORTS} AND via_mqtt = 0 AND {_in_window()}"
+                " ORDER BY rx_time_ms",
+                w.params(),
+            )
+        )
+        # Each relay byte is resolved once over all its copies, so SNR clusters can split it.
+        byte_snrs: dict[int, list[float]] = defaultdict(list)
+        for r in rows:
+            hs, hl = r["hop_start"], r["hop_limit"]
+            relayed = hs is not None and hl is not None and hs > hl and r["relay_byte"]
+            if relayed and r["snr"] is not None:
+                byte_snrs[r["relay_byte"]].append(r["snr"])
+        resolved = {b: resolver.resolve(b, v) for b, v in byte_snrs.items()}
+
+        def via(byte: int, snr: float | None, target: str) -> tuple[dict[str, Any], str, bool]:
+            res = resolved.get(byte) or resolver.resolve(byte)
+            node, outlier = _Resolver.assign(res, snr)
+            nb = self._neighbour(byte, res, node, nodes, real)
+            link = neighbour_link(nb, target)
+            if res["possible_collision"] or res["split"]:
+                link["_bytes"][byte] = res
+            link["relayed_frames"] += 1
+            return link, nb, outlier
+
+        for r in rows:
             sender, hs, hl = r["sender"], r["hop_start"], r["hop_limit"]
             target = us(r["rx_time_ms"])
+            outlier = False
             if sender in self.our_nodes:
                 if hs is not None and hl is not None and hs > hl and r["relay_byte"]:
-                    nb = self._neighbour(resolver, r["relay_byte"], nodes, real)
-                    link = neighbour_link(nb, target)
+                    link, _, outlier = via(r["relay_byte"], r["snr"], target)
                     link["self_echoes"] += 1
-                    link["relayed_frames"] += 1
                     link["frames"] += 1
-                    if r["snr"] is not None:
+                    if outlier:
+                        link["outlier_frames"] += 1
+                    elif r["snr"] is not None:
                         link["_snr"].append(r["snr"])
                 continue
             if hs is None or hl is None:
                 key = real(sender, "origin")
-                nodes[key]["frames"] += 1
+                nodes[key]["frames_originated"] += 1
                 nodes[key]["pre_2_3"] = True
                 continue
             if hs == hl:
                 key = real(sender, "neighbour")
-                nodes[key]["frames"] += 1
+                nodes[key]["frames_originated"] += 1
                 link = neighbour_link(key, target)
                 link["direct_frames"] += 1
             elif r["relay_byte"]:
                 key = real(sender, "origin")
-                nodes[key]["frames"] += 1
-                nb = self._neighbour(resolver, r["relay_byte"], nodes, real)
-                link = neighbour_link(nb, target)
-                link["relayed_frames"] += 1
+                nodes[key]["frames_originated"] += 1
+                link, nb, outlier = via(r["relay_byte"], r["snr"], target)
                 if nb != key:
                     pkey = (key, nb, "path")
                     path = links.get(pkey)
@@ -1186,10 +1325,12 @@ class MeshMap:
                     path["_hops"].add(hs - hl)
             else:
                 key = real(sender, "origin")
-                nodes[key]["frames"] += 1
+                nodes[key]["frames_originated"] += 1
                 continue
             link["frames"] += 1
-            if r["snr"] is not None:
+            if outlier:
+                link["outlier_frames"] += 1
+            elif r["snr"] is not None:
                 link["_snr"].append(r["snr"])
 
         # How each neighbour heard us: a traceroute hop at the neighbour right after our node.
@@ -1208,6 +1349,14 @@ class MeshMap:
             if link["kind"] == "neighbour":
                 link["snr"] = stats(link.pop("_snr"))
                 link["outbound_snr"] = stats(link.pop("_out"))
+                flagged = link.pop("_bytes")
+                link["possible_collision"] = any(r["possible_collision"] for r in flagged.values())
+                if flagged:
+                    byte, res = min(flagged.items())
+                    link["relay_byte"] = byte
+                    link["candidates"] = [c["node_id"] for c in res["candidates"]]
+                    link["snr_clusters"] = res["snr_clusters"]
+                    link["split"] = res["split"]
             else:
                 link["hops_used"] = sorted(link.pop("_hops"))
             out_links.append(link)
@@ -1224,14 +1373,14 @@ class MeshMap:
 
     def _neighbour(
         self,
-        resolver: _Resolver,
         byte: int,
+        res: dict[str, Any],
+        node: int | None,
         nodes: dict[str, dict[str, Any]],
         real: Callable[[int, str], str],
     ) -> str:
-        res = resolver.resolve(byte)
-        if res["resolved"] is not None:
-            return real(res["resolved"], "neighbour")
+        if node is not None:
+            return real(node, "neighbour")
         key = f"relay:0x{byte:02x}"
         if key not in nodes:
             nodes[key] = {
@@ -1241,7 +1390,7 @@ class MeshMap:
                 "kind": "ambiguous_neighbour",
                 "self": False,
                 **self._describe(-1),
-                "frames": 0,
+                "frames_originated": 0,
                 "pre_2_3": False,
                 "relay_byte": byte,
                 "method": res["method"],

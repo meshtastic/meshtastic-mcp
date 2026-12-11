@@ -107,10 +107,14 @@ def _build(
         )
     if version >= 3:
         conn.executescript((SCHEMA_DIR / "schema_v3.sql").read_text())
-        for num, long_name, short_name, hw, role, hops_away, heard_rf in nodedb:
+        # (num, long, short, hw, role, hops_away, heard_rf[, snr[, last_heard]])
+        for row in nodedb:
+            num, long_name, short_name, hw, role, hops_away, heard_rf = row[:7]
+            snr = row[7] if len(row) > 7 else None
+            last_heard = row[8] if len(row) > 8 else T0 // 1000
             conn.execute(
-                "INSERT INTO nodedb VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?)",
-                (num, T0, T0 // 1000, long_name, short_name, hw, role, hops_away, heard_rf),
+                "INSERT INTO nodedb VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, ?)",
+                (num, T0, last_heard, long_name, short_name, hw, role, hops_away, snr, heard_rf),
             )
     conn.execute(f"PRAGMA user_version={version}")
     for dt, snd, dst, pid, hs, hl, relay, snr, rssi, size, dec, port in frames:
@@ -209,7 +213,7 @@ def test_nodes_drop_self_and_report_direct_failures_and_old_firmware(v2_db) -> N
         r = db.nodes()
     assert [n["nodenum"] for n in r["nodes"]] == [A, OLD, T]
     a = r["nodes"][0]
-    assert a["frames"] == 8
+    assert a["frames_originated"] == 8
     assert a["direct"]["count"] == 2
     assert a["direct"]["snr"]["mean"] == 5.5
     assert a["direct"]["rssi"]["mean"] == -81
@@ -399,7 +403,7 @@ def test_since_accepts_relative_iso_and_epoch_ms(v2_db, since) -> None:
     assert r["window_start_ms"] == T0 + 19000
     assert r["window_start_iso"] == _iso(T0 + 19000)
     assert r["window_end_ms"] is None
-    assert [(n["nodenum"], n["frames"]) for n in r["nodes"]] == [(A, 1), (T, 1)]
+    assert [(n["nodenum"], n["frames_originated"]) for n in r["nodes"]] == [(A, 1), (T, 1)]
 
 
 def test_window_notes_say_how_relative_and_zoneless_times_were_read(v2_db) -> None:
@@ -416,7 +420,7 @@ def test_until_closes_the_window_inclusively(v2_db) -> None:
     with meshmap.open_db(v2_db) as db:
         r = db.nodes(since=T0 + 5000, until=T0 + 9000)
     assert (r["window_start_ms"], r["window_end_ms"]) == (T0 + 5000, T0 + 9000)
-    assert [(n["nodenum"], n["frames"]) for n in r["nodes"]] == [(A, 3)]
+    assert [(n["nodenum"], n["frames_originated"]) for n in r["nodes"]] == [(A, 3)]
 
 
 @pytest.mark.parametrize(
@@ -500,11 +504,11 @@ def test_relay_byte_resolution_methods_in_priority_order(bytes_db) -> None:
     assert relay[0xD4]["our_byte"] is False
 
 
-def test_one_byte_with_two_snr_clusters_and_two_direct_senders_is_a_collision(bytes_db) -> None:
+def test_two_snr_clusters_matching_two_direct_senders_split_the_byte(bytes_db) -> None:
+    # N1 is heard direct at 7 dB and N2 at -19 dB: each lies within 3 dB of one cluster's mean.
     with meshmap.open_db(bytes_db) as db:
         f0 = _by(db.relays()["relays"], "relay_byte")[0xF0]
-        link = next(k for k in db.links()["links"] if k.get("relay_byte") == 0xF0)
-    assert (f0["resolved"], f0["method"]) == (None, "ambiguous")
+        f0_links = [k for k in db.links()["links"] if k.get("relay_byte") == 0xF0]
     assert {c["nodenum"] for c in f0["candidates"]} == {N1, N2}
     assert all(c["direct_evidence"] == 1 for c in f0["candidates"])
     assert f0["possible_collision"] is True
@@ -512,8 +516,35 @@ def test_one_byte_with_two_snr_clusters_and_two_direct_senders_is_a_collision(by
         {"count": 1, "mean": -20.0, "min": -20.0, "max": -20.0},
         {"count": 23, "mean": 6.0, "min": 6.0, "max": 6.0},
     ]
-    assert (link["src"], link["possible_collision"]) == (None, True)
+    assert (f0["resolved"], f0["method"], f0["split"]) == (N1, "snr_split", "direct_snr")
+    assert [(s["nodenum"], s["copies"]) for s in f0["split_nodes"]] == [(N2, 1), (N1, 23)]
+    assert f0["outlier_copies"] == 0
+    assert sorted((k["src"], k["samples"]) for k in f0_links) == [(N1, 23), (N2, 1)]
+
+
+def test_a_collision_no_candidate_explains_keeps_its_flags_on_the_topology_link(tmp_path) -> None:
+    # N2 is now heard direct at 0 dB, far from the -20 dB cluster: nothing claims that copy, so
+    # the byte stays ambiguous and the neighbour link's SNR covers the main cluster only.
+    frames = [(*f[:7], 0.0, *f[8:]) if f[1] == N2 else f for f in BYTE_FRAMES]
+    path = _build(
+        tmp_path / "unsplit.db",
+        2,
+        frames=frames,
+        nodes=BYTE_NODES,
+        hops=BYTE_HOPS,
+        reports=BYTE_REPORTS,
+    )
+    with meshmap.open_db(path) as db:
+        f0 = _by(db.relays()["relays"], "relay_byte")[0xF0]
+        topo = db.topology()
+    assert (f0["resolved"], f0["method"], f0["split"]) == (None, "ambiguous", None)
+    assert (f0["possible_collision"], f0["outlier_copies"]) == (True, 1)
+    link = next(k for k in topo["links"] if k["source"] == "relay:0xf0")
+    assert (link["possible_collision"], link["relay_byte"], link["split"]) == (True, 0xF0, None)
+    assert link["candidates"] == ["!0e807cf0", "!e66788f0"]
     assert link["snr_clusters"] == f0["snr_clusters"]
+    assert (link["frames"], link["outlier_frames"]) == (24, 1)
+    assert (link["snr"]["n"], link["snr"]["mean"]) == (23, 6.0)
 
 
 def test_snr_clusters_split_only_at_a_gap_of_ten_db() -> None:
@@ -566,6 +597,84 @@ def test_v3_names_and_role_come_from_nodedb_ahead_of_nodeinfo(v3_db) -> None:
     assert (a["long_name"], a["short_name"], a["role_name"]) == ("Alpha base", "ALF", "ROUTER")
     assert topo["!11110001"]["short_name"] == "ALF"
     assert topo["!444400c3"]["kind"] == "neighbour"
+
+
+# The Pi's relay byte 0xf0 on 2026-12-10: 48 copies around +6 dB and one at -20.25 dB, and no
+# frame of their own from either 0xf0 node in the window, so only NodeDB's SNRs (+6.5 for d8ac,
+# -20.5 for 88f0, both 0 hops away over RF) can tell them apart.
+PI_SNRS = [5.5, 6.0, 6.25, 7.25] * 12
+
+
+@pytest.fixture
+def pi_db(tmp_path) -> Path:
+    frames = [
+        (100 + i, ORIG, 0xFFFFFFFF, 10 + i, 3, 2, 0xF0, snr, -85, 40, 1, 1)
+        for i, snr in enumerate(PI_SNRS)
+    ] + [
+        (200, ORIG, 0xFFFFFFFF, 99, 3, 2, 0xF0, -20.25, -126, 40, 1, 1),
+        # Relayed by some other node sharing our low byte, 0xda.
+        (300, ORIG, 0xFFFFFFFF, 98, 3, 2, 0xDA, 1.0, -100, 40, 1, 1),
+    ]
+    nodedb = [
+        (N1, "d8ac node", "d8ac", 9, ROLE_CLIENT, 0, 1, 6.5),
+        (N2, "88f0 node", "88f0", 9, ROLE_CLIENT, 0, 1, -20.5),
+        (US, "Our Pi", "OUR", 9, ROLE_CLIENT, 0, 1, None, 0),
+    ]
+    return _build(
+        tmp_path / "pi.db", 3, frames=frames, nodes=[], hops=[], reports=[], nodedb=nodedb
+    )
+
+
+def test_pi_relay_byte_0xf0_splits_48_to_1_by_nodedb_snr(pi_db) -> None:
+    with meshmap.open_db(pi_db) as db:
+        f0 = _by(db.relays()["relays"], "relay_byte")[0xF0]
+        topo = db.topology()
+    assert f0["copies"] == 49
+    assert (f0["resolved"], f0["method"], f0["split"]) == (N1, "snr_split", "nodedb_snr")
+    assert [(s["nodenum"], s["copies"], s["evidence_snr"]) for s in f0["split_nodes"]] == [
+        (N2, 1, -20.5),
+        (N1, 48, 6.5),
+    ]
+    nb = {k["source"]: k for k in topo["links"] if k["kind"] == "neighbour"}
+    assert {"!0e807cf0", "!e66788f0"} <= set(nb)
+    main, other = nb["!0e807cf0"], nb["!e66788f0"]
+    assert (main["frames"], main["outlier_frames"], main["snr"]["mean"]) == (48, 0, 6.25)
+    assert (other["frames"], other["snr"]["mean"]) == (1, -20.25)
+    assert main["split"] == other["split"] == "nodedb_snr"
+    assert _by(topo["nodes"], "id")["!e66788f0"]["kind"] == "neighbour"
+
+
+def test_our_own_nodedb_row_names_us_and_is_never_a_candidate(pi_db) -> None:
+    with meshmap.open_db(pi_db) as db:
+        topo = db.topology()
+        relays = db.relays()["relays"]
+        nodes = db.nodes()["nodes"]
+    me = _by(topo["nodes"], "id")["!cd9e2dda"]
+    assert (me["kind"], me["long_name"], me["short_name"]) == ("self", "Our Pi", "OUR")
+    # Our row says 0 hops away over RF, which would make us the nodedb_direct answer for 0xda.
+    da = _by(relays, "relay_byte")[0xDA]
+    assert (da["resolved"], da["method"], da["our_byte"]) == (None, "no_candidate", True)
+    assert all(c["nodenum"] != US for r in relays for c in r["candidates"])
+    assert US not in {n["nodenum"] for n in nodes}
+    assert sum(1 for n in topo["nodes"] if n["self"]) == 1
+
+
+def test_nodedb_last_heard_zero_reads_as_unknown_not_1970(tmp_path) -> None:
+    path = _build(
+        tmp_path / "unstamped.db",
+        3,
+        nodedb=[
+            (A, "Office-ish", "OFC", 9, ROLE_CLIENT, 0, 1, -17.5, 0),
+            (R1, None, None, 9, ROLE_ROUTER, 1, 1, None, T0 // 1000 + 5),
+        ],
+    )
+    with meshmap.open_db(path) as db:
+        nodes = _by(db.nodes()["nodes"], "nodenum")
+        topo = _by(db.topology()["nodes"], "id")
+    assert nodes[A]["nodedb_last_heard_ms"] is None
+    assert nodes[A]["short_name"] == "OFC"
+    assert topo["!11110001"]["nodedb_last_heard_ms"] is None
+    assert topo["!222200a1"]["nodedb_last_heard_ms"] == (T0 // 1000 + 5) * 1000
 
 
 def test_schema_v3_opens_and_v4_is_refused(v3_db) -> None:

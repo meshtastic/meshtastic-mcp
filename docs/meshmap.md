@@ -47,7 +47,7 @@ authorizer that allows only SELECT; a live database in WAL mode reads while mesh
 | Tool | CLI | Result |
 | --- | --- | --- |
 | `meshmap_summary` | `meshmap summary` | Schema version, sessions (our node, firmware, region, modem settings), time span, row count per table, frames by decode state, distinct senders, our own echoes. |
-| `meshmap_nodes` | `meshmap nodes` | One entry per sender other than us: first and last heard, frames, direct receptions with SNR and RSSI, decode failures, role and hardware model, `hop_start` values (null: a pre-2.3 sender). |
+| `meshmap_nodes` | `meshmap nodes` | One entry per sender other than us: first and last heard, frames originated, direct receptions with SNR and RSSI, decode failures, role and hardware model, `hop_start` values (null: a pre-2.3 sender). |
 | `meshmap_links` | `meshmap links` | Directed links with evidence `direct` (sender heard with no hops taken), `relay` (last relay of a relayed frame, named by its relay byte) or `traceroute` (consecutive route hops), each with sample count and SNR. |
 | `meshmap_relays` | `meshmap relays` | One entry per relay byte: candidate nodes and roles, copies split into first, redundant and self echoes, median delay behind the first copy, SNR, hop limit left, airtime of all and of redundant copies. |
 | `meshmap_traceroutes` | `meshmap traceroutes` | Each traceroute copy with its forward and return routes from their origin, unknown hops marked, per-hop SNR. |
@@ -77,7 +77,8 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
 - **Direct reception**: `hop_start` = `hop_limit`, heard over LoRa, not via MQTT.
 - **Relay byte**: the low byte of the last relay's node number. Byte 0 means unknown and is
   counted as `unknown_relay_copies`. Candidates are the known nodes with that low byte (the
-  `node` and `nodedb` tables and traceroute hops, never our own node), ranked by evidence
+  `node` and `nodedb` tables and traceroute hops, never our own node, even though nodedb has a
+  row for it), ranked by evidence
   drawn from the whole database. `method` says how `resolved` was chosen, first match wins:
   1. `traceroute`: exactly one candidate was the last hop of a traceroute copy we heard via
      this byte (relays add themselves before rebroadcasting).
@@ -85,16 +86,29 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   3. `nodedb_direct` (v3): exactly one candidate has a nodedb row with `hops_away` 0 and
      `heard_rf` 1.
   4. `sole_candidate`: exactly one candidate.
-  5. `ambiguous` (several, none settled) or `no_candidate`: `resolved` is null.
+  5. `snr_split`: see below.
+  6. `ambiguous` (several, none settled) or `no_candidate`: `resolved` is null.
 
   `possible_collision` is true when the byte's SNRs split into two clusters at a gap of at
   least 10 dB (`snr_clusters` gives count, mean, min and max of each), or when two candidates
-  each have traceroute or direct evidence: probably two nodes share the byte. `our_byte` is
-  true when the byte equals our own node's low byte; our radio does not hear itself, so that
-  is another node.
+  each have traceroute or direct evidence: probably two nodes share the byte. When each of the
+  two clusters has a different candidate whose own SNR is within 3 dB of the cluster's mean
+  (its nodedb `snr`, else the mean of its direct frames), the byte is split: `split` names the
+  evidence used (`nodedb_snr`, `direct_snr`, or both joined by `+`), `split_nodes` gives each
+  node's cluster and copies, `resolved` is the larger cluster's node, links and topology
+  attribute each copy to its cluster's node, and `method` becomes `snr_split` if no earlier
+  rule had named that node. Unsplit, `outlier_copies` (relays) and `outlier_frames` (topology
+  links) count the copies outside the larger cluster, and the link's `snr` leaves them out.
+  `our_byte` is true when the byte equals our own node's low byte; our radio does not hear
+  itself, so that is another node.
 - **Self**: frames, routes and hops of our own node (from the session table) carry
   `self`, `src_self` / `dst_self`, `sender_self` / `destination_self`, `origin_self` or
-  `self_echo`, and our node is kind `self` in the topology. On schema v1 the flags are false.
+  `self_echo`, and our node is kind `self` in the topology, named from its nodedb row (v3).
+  On schema v1 the flags are false.
+- **Frame counts**: a node's `frames_originated` counts frames it sent; a topology neighbour
+  link's `frames` counts every frame heard from that neighbour, its own direct frames plus the
+  copies it relayed. `nodedb_last_heard_ms` is NodeDB's own last-heard time; null when there is
+  no nodedb row or NodeDB never stamped the node (0 in the table).
 - **Topology**: a neighbour is a node heard with no hops used or a resolved relay byte; an
   unresolved byte is an `ambiguous_neighbour` with id `relay:0xNN`. An origin is a node heard
   only through relays. A neighbour link's `outbound_snr` is the SNR a traceroute hop recorded
@@ -122,7 +136,7 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
 | `remote_report` | TRACEROUTE, NEIGHBORINFO, TELEMETRY and ROUTING payloads, once per copy, with `request_id`. |
 | `route_hop` | Traceroute routes: `direction` (0 towards, 1 back), `idx`, `nodenum` (null unknown), `snr_q4` (SNR x 4, null unknown). |
 | `session` (v2) | One per daemon start or radio change: `our_nodenum`, firmware, region, modem preset (null custom), frequency, bandwidth, spreading factor, coding rate (x in 4/x), preamble. |
-| `nodedb` (v3) | meshtasticd's NodeDB, upserted every few minutes: `updated_at` (epoch ms), `last_heard`, `long_name`, `short_name`, `hw_model`, `role`, `hops_away`, `next_hop` (low byte), `snr`, `via_mqtt`, `heard_rf`. Names, role and hardware are taken from here ahead of `node`. |
+| `nodedb` (v3) | meshtasticd's NodeDB, upserted every few minutes: `updated_at` (epoch ms), `last_heard`, `long_name`, `short_name`, `hw_model`, `role`, `hops_away`, `next_hop` (low byte), `snr`, `via_mqtt`, `heard_rf`. Names, role and hardware are taken from here ahead of `node`. Includes our own node. `last_heard` 0 means never stamped. |
 | `link`, `position` | Not written yet. |
 
 `*_ms` columns and `nodedb.updated_at` are epoch milliseconds; other times are epoch

@@ -402,7 +402,36 @@ class MeshmapCandidate(TypedDict):
 
 
 _RESOLUTION_METHOD = Literal[
-    "traceroute", "direct_sender", "nodedb_direct", "sole_candidate", "ambiguous", "no_candidate"
+    "traceroute",
+    "direct_sender",
+    "nodedb_direct",
+    "sole_candidate",
+    "snr_split",
+    "ambiguous",
+    "no_candidate",
+]
+
+
+class MeshmapSplitNode(TypedDict):
+    cluster: Annotated[int, Field(description="index into snr_clusters")]
+    nodenum: int
+    node_id: str
+    evidence: Literal["nodedb_snr", "direct_snr"]
+    evidence_snr: Annotated[float, Field(description="dB: how we hear this node ourselves")]
+    copies: Annotated[int, Field(description="copies in its cluster")]
+    snr: Annotated[dict[str, float], Field(description="its cluster's mean, min and max, dB")]
+
+
+_SPLIT = Annotated[
+    str | None,
+    Field(
+        description="how two SNR clusters were given to two nodes (nodedb_snr, direct_snr, or"
+        " both joined by +); null when not split"
+    ),
+]
+_LAST_HEARD_NODEDB = Annotated[
+    int | None,
+    Field(description="epoch ms from the nodedb table; null without one or never stamped"),
 ]
 
 
@@ -485,9 +514,10 @@ class MeshmapNode(TypedDict):
     hw_model_name: str | None
     long_name: Annotated[str | None, Field(description="from the nodedb table (v3)")]
     short_name: str | None
+    nodedb_last_heard_ms: _LAST_HEARD_NODEDB
     first_heard_ms: int
     last_heard_ms: int
-    frames: int
+    frames_originated: Annotated[int, Field(description="frames it sent, every copy heard")]
     direct: Annotated[MeshmapDirect, Field(description="frames heard with no hops taken")]
     decode_failures: int
     hop_starts: Annotated[list[int | None], Field(description="null: a pre-2.3 sender")]
@@ -513,6 +543,8 @@ class MeshmapLink(TypedDict):
     candidates: NotRequired[list[MeshmapCandidate]]
     possible_collision: NotRequired[bool]
     snr_clusters: NotRequired[list[MeshmapSnrCluster] | None]
+    split: NotRequired[_SPLIT]
+    split_nodes: NotRequired[list[MeshmapSplitNode] | None]
     our_byte: NotRequired[bool]
     samples: int
     snr: Annotated[MeshmapStats | None, Field(description="dB, measured by dst")]
@@ -537,6 +569,12 @@ class MeshmapRelay(TypedDict):
         Field(description="two SNR clusters, or two candidates with direct/traceroute evidence"),
     ]
     snr_clusters: list[MeshmapSnrCluster] | None
+    main_cluster: Annotated[int | None, Field(description="index of the larger SNR cluster")]
+    split: _SPLIT
+    split_nodes: list[MeshmapSplitNode] | None
+    outlier_copies: Annotated[
+        int, Field(description="copies outside the main cluster when the byte could not be split")
+    ]
     our_byte: bool
     copies: int
     first_copies: Annotated[int, Field(description="the first copy of a packet we heard")]
@@ -610,7 +648,8 @@ class MeshmapGraphNode(TypedDict):
     hw_model_name: str | None
     long_name: str | None
     short_name: str | None
-    frames: Annotated[int, Field(description="frames it originated in the window")]
+    nodedb_last_heard_ms: _LAST_HEARD_NODEDB
+    frames_originated: Annotated[int, Field(description="frames it sent in the window")]
     pre_2_3: bool
     relay_byte: NotRequired[int]
     method: NotRequired[_RESOLUTION_METHOD]
@@ -621,11 +660,29 @@ class MeshmapGraphLink(TypedDict):
     source: str
     target: str
     kind: Literal["neighbour", "path"]
-    frames: NotRequired[int]
+    frames: NotRequired[
+        Annotated[
+            int,
+            Field(description="frames heard from this neighbour: its own direct ones plus relays"),
+        ]
+    ]
     direct_frames: NotRequired[int]
     relayed_frames: NotRequired[int]
     self_echoes: NotRequired[int]
-    snr: NotRequired[Annotated[MeshmapStats | None, Field(description="inbound, at our radio")]]
+    outlier_frames: NotRequired[
+        Annotated[int, Field(description="relayed frames outside the main SNR cluster")]
+    ]
+    possible_collision: NotRequired[bool]
+    relay_byte: NotRequired[int]
+    candidates: NotRequired[list[str]]
+    snr_clusters: NotRequired[list[MeshmapSnrCluster] | None]
+    split: NotRequired[_SPLIT]
+    snr: NotRequired[
+        Annotated[
+            MeshmapStats | None,
+            Field(description="inbound at our radio; main SNR cluster only when not split"),
+        ]
+    ]
     outbound_snr: NotRequired[
         Annotated[MeshmapStats | None, Field(description="how the neighbour heard us")]
     ]
