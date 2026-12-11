@@ -1030,7 +1030,14 @@ class MeshmapLinkQualityEntry(TypedDict):
         Field(
             description="[at max(distance_m - distance_uncertainty_m, 1 m), at distance_m +"
             " distance_uncertainty_m] in place of fspl_db when the uncertainty is at least half"
-            " the distance"
+            " the distance but under it"
+        ),
+    ]
+    fspl_note: Annotated[
+        Literal["distance within its uncertainty"] | None,
+        Field(
+            description="set, with fspl_db and fspl_db_range null, when distance_uncertainty_m"
+            " >= distance_m: no path loss can be given"
         ),
     ]
     rssi_median: Annotated[float | None, Field(description="dBm, median RSSI of its frames")]

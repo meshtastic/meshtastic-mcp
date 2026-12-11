@@ -293,9 +293,11 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   `position_source` names each end's source.
 - **Path loss**: `fspl_db` = 20 log10(4π d f / c), the free-space loss over `distance_m` at the
   session's `frequency_mhz`, given only when `distance_uncertainty_m` is under half of
-  `distance_m`. Otherwise `fspl_db` is null and `fspl_db_range` is [loss at max(d − u, 1 m),
-  loss at d + u] (CLI "31.6-109.1 dB"); both are null without a distance or when both
-  positions are one exact point. It assumes no transmit power or antenna gain: transmit power
+  `distance_m`. From half the distance up to (not including) the distance, `fspl_db` is null
+  and `fspl_db_range` is [loss at max(d − u, 1 m), loss at d + u] (CLI "86.5-96.0 dB"). Once
+  the uncertainty reaches the distance there is no path loss: both are null and `fspl_note`
+  reads "distance within its uncertainty" (CLI "fspl -"). All three are null without a
+  distance or when both positions are one exact point. It assumes no transmit power or antenna gain: transmit power
   + gains − `rssi_median` is the real path loss, and the difference from `fspl_db` is the
   excess over free space.
 - **Undecoded**: `undecoded_packets` counts a sender's packets of which no copy decoded

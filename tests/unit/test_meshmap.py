@@ -1975,8 +1975,7 @@ def test_link_quality_gives_each_neighbours_distance_and_free_space_loss(tmp_pat
     (0.02 degree north, full precision), A 3335.7 m by its NodeDB position at 13 bits
     (uncertainty 4122.2 m), and R2, with no position, has none. Our end is our NodeDB row.
     fspl_db is the free-space loss at the session's 906.875 MHz; rssi_median sits beside it.
-    A's uncertainty exceeds half its distance, so it gets a range instead: the loss at 1 m (the
-    floor under 3335.7 - 4122.2) and at 7457.9 m."""
+    A's uncertainty exceeds its distance, so it gets no path loss at all, only fspl_note."""
     db = _pos_db(tmp_path / "pos.db")
     with meshmap.open_db(db) as m:
         lq = _by(m.link_quality()["links"], "id")
@@ -1985,11 +1984,12 @@ def test_link_quality_gives_each_neighbours_distance_and_free_space_loss(tmp_pat
     assert (r1["distance_m"], r1["distance_uncertainty_m"]) == (2223.9, 0.0)
     assert r1["position_source"] == {"ours": "nodedb", "theirs": "position"}
     assert (r1["frequency_mhz"], r1["fspl_db"], r1["fspl_db_range"]) == (906.875, 98.5, None)
+    assert r1["fspl_note"] is None
     assert r1["rssi_median"] == r1["rssi"]["median"]
     assert r1["distance_note"] is None
     a = lq["!11110001"]
     assert (a["distance_m"], a["distance_uncertainty_m"], a["fspl_db"]) == (3335.7, 4122.2, None)
-    assert a["fspl_db_range"] == [31.6, 109.1]
+    assert (a["fspl_db_range"], a["fspl_note"]) == (None, "distance within its uncertainty")
     assert a["distance_note"] == "same or adjacent precision cell"
     assert a["position_source"] == {"ours": "nodedb", "theirs": "nodedb"}
     r2 = lq["!333300b2"]
@@ -2058,7 +2058,7 @@ def test_cli_prints_positions_and_distances(tmp_path, capsys) -> None:
     assert "at 0.50000,0.53000 ±4122.2 m (nodedb, 0 min old)" in out["nodes"]
     assert "at 0.52000,0.50000 (position, 0 min old)" in out["topology"]
     assert "dist 2.22 km  fspl 98.5 dB" in out["link-quality"]
-    assert "dist within ~4 km  fspl 31.6-109.1 dB" in out["link-quality"]
+    assert "dist within ~4 km  fspl -" in out["link-quality"]
     assert "!11110001 => !222200a1  count 3  hops [1, 2]  within ~4 km" in out["topology"]
 
 
@@ -2085,25 +2085,41 @@ def test_cli_rounds_a_distance_to_its_uncertainty(distance, uncertainty, text) -
 
 
 @pytest.mark.parametrize(
-    ("distance", "uncertainty", "loss"),
+    ("loss", "text"),
     [
-        (1112.0, 555.9, {"fspl_db": 92.5, "fspl_db_range": None}),
-        (1112.0, 556.0, {"fspl_db": None, "fspl_db_range": [86.5, 96.0]}),
-        (1112.0, 1111.9, {"fspl_db": None, "fspl_db_range": [31.6, 98.5]}),
-        (100.0, 250.0, {"fspl_db": None, "fspl_db_range": [31.6, 82.5]}),
-        (0.0, 10.0, {"fspl_db": None, "fspl_db_range": [31.6, 51.6]}),
-        (0.0, 0.0, {"fspl_db": None, "fspl_db_range": None}),
-        (None, None, {"fspl_db": None, "fspl_db_range": None}),
+        ({"fspl_db": 92.5, "fspl_db_range": None}, "92.5 dB"),
+        ({"fspl_db": None, "fspl_db_range": [86.5, 96.0]}, "86.5-96.0 dB"),
+        ({"fspl_db": None, "fspl_db_range": None}, "-"),
     ],
 )
-def test_path_loss_is_a_range_once_the_uncertainty_reaches_half_the_distance(
+def test_cli_prints_a_path_loss_figure_range_or_nothing(loss, text) -> None:
+    from meshtastic_mcp import __main__ as cli
+
+    assert cli._fmt_fspl(loss) == text
+
+
+@pytest.mark.parametrize(
+    ("distance", "uncertainty", "loss"),
+    [
+        (1112.0, 555.9, (92.5, None, None)),
+        (1112.0, 556.0, (None, [86.5, 96.0], None)),
+        (1112.0, 1111.9, (None, [31.6, 98.5], None)),
+        (1112.0, 1112.0, (None, None, "distance within its uncertainty")),
+        (100.0, 250.0, (None, None, "distance within its uncertainty")),
+        (0.0, 10.0, (None, None, "distance within its uncertainty")),
+        (0.0, 0.0, (None, None, None)),
+        (None, None, (None, None, None)),
+    ],
+)
+def test_path_loss_is_a_range_then_nothing_as_the_uncertainty_grows(
     distance, uncertainty, loss
 ) -> None:
-    """Guards the fspl gate from both sides: 555.9 m of uncertainty over 1112.0 m still gives
-    one figure, 556.0 m (half) gives the loss at 556 and 1668 m, and so does an uncertainty
-    just under the distance; the near end never drops under 1 m; no distance, or two positions
-    on one exact point, gives neither."""
-    assert meshmap.MeshMap._path_loss(distance, uncertainty, 906.875) == loss
+    """Guards the fspl gates from both sides: 555.9 m of uncertainty over 1112.0 m still gives
+    one figure; 556.0 m (half) gives the loss at 556 and 1668 m, as does 1111.9 m with the near
+    end held at 1 m; from 1112.0 m (the distance) on there is no path loss, only fspl_note. No
+    distance, or two positions on one exact point, gives nothing."""
+    got = meshmap.MeshMap._path_loss(distance, uncertainty, 906.875)
+    assert (got["fspl_db"], got["fspl_db_range"], got["fspl_note"]) == loss
 
 
 @pytest.mark.parametrize(

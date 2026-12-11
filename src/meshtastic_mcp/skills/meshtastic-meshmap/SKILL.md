@@ -127,8 +127,10 @@ is set, and treat an edge with a handful of samples as unconfirmed.
   `distance_note: "same or adjacent precision cell"` once the uncertainty reaches the distance:
   report "within ~N km", never the bare distance) and
   `fspl_db` beside `rssi_median` (only when the uncertainty is under half the distance;
-  otherwise `fspl_db_range`, the loss at the nearest and furthest the node can be). FSPL assumes no transmit power: the gap to RSSI is transmit
-  power plus antenna gains minus excess loss.
+  then `fspl_db_range`, the loss at the nearest and furthest the node can be, until the
+  uncertainty reaches the distance: then no path loss, `fspl_note` "distance within its
+  uncertainty"). FSPL assumes no transmit power: the gap to RSSI is transmit power plus
+  antenna gains minus excess loss.
 - `meshmap_mobility()` gives each neighbour a verdict from its hourly median SNR (RSSI when
   saturated): `drift_db` (the spread, or the trend times the hours it covers if larger) up to
   3 dB `stationary`, over 10 dB `mobile`, between `drifting`, as is a consistent trend (5+

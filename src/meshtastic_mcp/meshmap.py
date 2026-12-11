@@ -94,6 +94,7 @@ FIXED_ROLES = frozenset({"ROUTER", "ROUTER_LATE", "CLIENT_BASE"})
 # uncertainties plus POSITION_SLACK_M, the wander of a still GPS receiver's fixes.
 POSITION_SLACK_M = 30.0
 SAME_CELL_NOTE = "same or adjacent precision cell"  # distance_uncertainty_m >= distance_m
+FSPL_WITHIN_NOTE = "distance within its uncertainty"  # then no fspl at all
 LOC_MANUAL = 1  # meshtastic_Position_LocSource LOC_MANUAL: set by hand
 # A fix time this far after we received it (or after the NodeDB snapshot) is a sender clock
 # running ahead: ages count from the receive (snapshot) time instead.
@@ -1252,17 +1253,18 @@ class MeshMap:
 
     @staticmethod
     def _path_loss(d: float | None, u: float | None, freq: float | None) -> dict[str, Any]:
-        """`fspl_db` over `d` when its uncertainty `u` is under half of it; otherwise
-        `fspl_db_range`, the loss at d - u (at least 1 m) and at d + u."""
+        """`fspl_db` over `d` when its uncertainty `u` is under half of it; `fspl_db_range`, the
+        loss at d - u (at least 1 m) and at d + u, when u is from half of d up to d; neither once
+        u reaches d, when the distance only bounds how far apart the two are (`fspl_note`)."""
+        none = {"fspl_db": None, "fspl_db_range": None, "fspl_note": None}
         if d is None or u is None or not freq or not (d or u):
-            return {"fspl_db": None, "fspl_db_range": None}
+            return none
+        if u >= d:
+            return {**none, "fspl_note": FSPL_WITHIN_NOTE}
         if u < d / 2:
-            return {"fspl_db": round(fspl_db(d, freq), 1), "fspl_db_range": None}
-        near, far = max(d - u, 1.0), d + u
-        return {
-            "fspl_db": None,
-            "fspl_db_range": [round(fspl_db(near, freq), 1), round(fspl_db(far, freq), 1)],
-        }
+            return {**none, "fspl_db": round(fspl_db(d, freq), 1)}
+        near, far = round(fspl_db(max(d - u, 1.0), freq), 1), round(fspl_db(d + u, freq), 1)
+        return {**none, "fspl_db_range": [near, far]}
 
     def _describe(self, num: int) -> dict[str, Any]:
         i = self.node_info().get(num, {})
