@@ -68,6 +68,14 @@ and ISO. Lists are capped by `limit`; check `truncated`.
 - **A neighbour is a node we heard transmit**, its own frames or copies it relayed.
   `meshmap_nodes` marks `neighbour` and counts what it `transmitted`; a relay whose own
   packets come through another node is still a neighbour (`origin_hops` 1, not 0).
+- **Via-MQTT copies are RF last hops, not origin paths.** A LoRa frame with `via_mqtt` set
+  was put on air by a gateway from MQTT. Its relay byte and SNR are real, so relays, links,
+  link quality, noise floor and mobility count it (`via_mqtt_copies`, "includes N via-MQTT
+  copies" in `notes`); its hops count from the gateway, so origin hops, `hops_used`, direct
+  reception, `direct_delivery` and `frames_originated` leave it out. A via-MQTT copy with no
+  hops used makes the gateway a neighbour, not the origin. `mqtt_only` marks a node heard
+  only via MQTT. Two via-MQTT copies via one byte never prove a collision: MQTT can deliver
+  a packet twice.
 - **NodeDB SNR and hops_away are the last packet's.** They flip with routing: a neighbour
   whose NodeInfo came through another node reads 1 hop away at that relay's SNR.
 - **Our own node.** Never read our node as a remote one: rows carry `self`, `*_self`,

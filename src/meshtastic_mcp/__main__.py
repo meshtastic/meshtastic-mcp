@@ -697,9 +697,12 @@ def _meshmap_text(cmd: str, r: dict) -> None:
     elif cmd == "nodes":
         for n in r["nodes"]:
             old = " pre-2.3" if n["pre_2_3"] else ""
+            kind = "neighbour" if n["neighbour"] else "mqtt-only" if n["mqtt_only"] else "origin"
+            if n["via_mqtt_frames"]:
+                old += f"  via mqtt {n['via_mqtt_frames']}"
             print(
                 f"  {n['node_id']}  {n['role_name'] or '?':<12} "
-                f"{'neighbour' if n['neighbour'] else 'origin':<9}  "
+                f"{kind:<9}  "
                 f"originated {n['frames_originated']:>6} hops {n['origin_hops']}  "
                 f"direct {n['direct']['count']:>5} {_fmt_snr(n['direct']['snr'])}  "
                 f"relayed {n['relayed_copies']:>5}  fail {n['decode_failures']}{old}"
@@ -725,6 +728,8 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 flag += f" ({e['outlier_copies']} outlier copies)"
             if e["collision_proven"]:
                 flag += f"  PROVEN: repeated in {e['repeat_in_packet']['packets']} packets"
+            if e["via_mqtt_copies"]:
+                flag += f"  via mqtt {e['via_mqtt_copies']} ({e['via_mqtt_airtime_ms']} ms)"
             print(
                 f"  0x{e['relay_byte']:02x} {who} ({e['method']})  copies {e['copies']}  "
                 f"first {e['first_copies']} (sole {e['sole_copies']})  "

@@ -89,6 +89,14 @@ All notable changes are documented here. Format loosely follows
   attribution is left as read.
   `meshmap_relays` adds `corrupt_copies` per relay byte. Databases without `rx_corrupt` or
   `rx_frame.payload` still read.
+- **MeshMap via-MQTT copies** - LoRa frames a gateway put on air from MQTT (`via_mqtt` set)
+  now count as last-hop RF evidence: relay attribution, links, topology neighbours, link
+  quality, noise floor, mobility, relays (airtime, first, sole and redundant copies) and
+  CRC-failed frame matching, each with `via_mqtt_copies` and a note. Origin hops, `hops_used`,
+  direct reception, `direct_delivery`, `frames_originated` and origin paths still leave them
+  out; a via-MQTT copy with no hops used makes its gateway a neighbour. `meshmap_nodes` adds
+  `via_mqtt_frames` and `mqtt_only`, `meshmap_relays` `via_mqtt_airtime_ms`; via-MQTT copies
+  never prove a relay-byte collision.
 
 ### Fixed
 - **`capture_display` on 480x320 TFTs** - a BaseUI mono frame may be up to 65535 bytes, the

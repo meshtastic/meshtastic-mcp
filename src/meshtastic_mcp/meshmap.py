@@ -503,7 +503,7 @@ class _Resolver:
             "  AND h.direction = (CASE WHEN r.request_id != 0 THEN 1 ELSE 0 END)"
             f" WHERE f.portnum = {TRACEROUTE_APP} AND f.hop_start > f.hop_limit"
             f" AND f.relay_byte IS NOT NULL AND f.relay_byte != 0"
-            f" AND f.transport IN {LORA_TRANSPORTS} AND f.via_mqtt = 0"
+            f" AND f.transport IN {LORA_TRANSPORTS}"  # _RF_LAST_HOP
             " ORDER BY f.rx_time_ms, f.sender, f.packet_id, h.idx"
         ):
             # A relay appends itself to the route it extends (route on a request, route_back on
@@ -1335,8 +1335,9 @@ class MeshMap:
         w = self.window(since, until)
         nodes: dict[int, dict[str, Any]] = {}
         for r in self._rows(
-            "SELECT sender, COUNT(*) AS originated, MIN(rx_time_ms) AS first_ms,"
-            " MAX(rx_time_ms) AS last_ms, SUM(decoded = 2) AS failures"
+            "SELECT sender, SUM(via_mqtt = 0) AS originated, SUM(via_mqtt = 1) AS mqtt,"
+            " MIN(rx_time_ms) AS first_ms, MAX(rx_time_ms) AS last_ms,"
+            " SUM(decoded = 2) AS failures"
             f" FROM rx_frame WHERE {_in_window()} GROUP BY sender",
             w.params(),
         ):
@@ -1349,6 +1350,8 @@ class MeshMap:
                 "first_heard_ms": r["first_ms"],
                 "last_heard_ms": r["last_ms"],
                 "frames_originated": r["originated"],
+                "via_mqtt_frames": r["mqtt"],
+                "mqtt_only": False,
                 "direct": {"count": 0, "snr": None, "rssi": None},
                 "decode_failures": r["failures"],
                 "packets": 0,
@@ -1358,7 +1361,7 @@ class MeshMap:
                 "pre_2_3": False,
             }
         for r in self._rows(
-            f"SELECT sender, hop_start FROM rx_frame WHERE {_in_window()}"
+            f"SELECT sender, hop_start FROM rx_frame WHERE via_mqtt = 0 AND {_in_window()}"
             " GROUP BY sender, hop_start ORDER BY sender, hop_start",
             w.params(),
         ):
@@ -1387,7 +1390,7 @@ class MeshMap:
                 snr[r["sender"]].append(r["snr"])
             if r["rssi"] is not None:
                 rssi[r["sender"]].append(r["rssi"])
-        tx, span, _ = self._transmitted(w, _Resolver(self))
+        tx, span, _, mqtt = self._transmitted(w, _Resolver(self))
         for num in tx.keys() - nodes.keys():
             # A relay we heard but whose own packets never reached us: still a neighbour.
             nodes[num] = {
@@ -1397,6 +1400,8 @@ class MeshMap:
                 "first_heard_ms": span[num][0],
                 "last_heard_ms": span[num][1],
                 "frames_originated": 0,
+                "via_mqtt_frames": 0,
+                "mqtt_only": False,
                 "direct": {"count": 0, "snr": None, "rssi": None},
                 "decode_failures": 0,
                 "packets": 0,
@@ -1415,9 +1420,20 @@ class MeshMap:
             n["neighbour"] = bool(heard)
             n["transmitted"] = dict(sorted(heard.items()))
             n["relayed_copies"] = sum(heard.values()) - heard["direct"]
+            n["via_mqtt_copies"] = mqtt.get(num, 0)
+            # Every frame of its own came via MQTT and it transmitted nothing to us itself.
+            n["mqtt_only"] = not n["frames_originated"] and n["via_mqtt_frames"] > 0 and not heard
             n["origin_hops"] = hops.get(num, [])
         ranked = sorted(nodes.values(), key=lambda n: (-n["frames_originated"], n["nodenum"]))
         notes = self._notes(w)
+        only = sum(n["mqtt_only"] for n in nodes.values())
+        if only:
+            notes.append(
+                f"{only} node{'s' if only != 1 else ''} seen only via MQTT (mqtt_only): a"
+                " gateway downlinked every frame we heard from it, so it is not known to be on"
+                " our RF mesh"
+            )
+        notes += _mqtt_note(sum(mqtt.values()))
         dark = sum(1 for n in ranked if n["all_undecoded"])
         if dark:
             notes.append(
@@ -1435,15 +1451,17 @@ class MeshMap:
 
     def _transmitted(
         self, w: Window, resolver: _Resolver
-    ) -> tuple[dict[int, Counter[str]], dict[int, list[int]], dict[int, list[float]]]:
+    ) -> tuple[
+        dict[int, Counter[str]], dict[int, list[int]], dict[int, list[float]], dict[int, int]
+    ]:
         """Per node, the LoRa frames in `w` it transmitted to us, by how we know: `direct` (its
-        own, no hops used) or the relay-byte method that named it as a copy's relay (outliers
-        left out); the epoch ms of the first and last; and their SNRs, its own."""
+        own, no hops used, not via MQTT) or the relay-byte method that named it as a copy's
+        relay or a via-MQTT copy's gateway (outliers left out); the epoch ms of the first and
+        last; their SNRs, its own; and how many carried via_mqtt."""
         rows = list(
             self._rows(
-                "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr"
-                f" FROM rx_frame WHERE transport IN {LORA_TRANSPORTS} AND via_mqtt = 0"
-                f" AND {_in_window()}",
+                "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr,"
+                f" via_mqtt FROM rx_frame WHERE {_RF_LAST_HOP} AND {_in_window()}",
                 w.params(),
             )
         )
@@ -1451,9 +1469,10 @@ class MeshMap:
         counts: dict[int, Counter[str]] = defaultdict(Counter)
         span: dict[int, list[int]] = {}
         snrs: dict[int, list[float]] = defaultdict(list)
+        mqtt: dict[int, int] = defaultdict(int)
         for r in rows:
             hs, hl, t = r["hop_start"], r["hop_limit"], r["rx_time_ms"]
-            if hs is not None and hs == hl:
+            if hs is not None and hs == hl and not r["via_mqtt"]:
                 node, how = r["sender"], "direct"
             elif _relayed(r):
                 res = resolved.get(r["relay_byte"]) or resolver.resolve(r["relay_byte"])
@@ -1468,11 +1487,12 @@ class MeshMap:
             if node in self.our_nodes:
                 continue
             counts[node][how] += 1
+            mqtt[node] += r["via_mqtt"]
             first, last = span.get(node, (t, t))
             span[node] = [min(first, t), max(last, t)]
             if r["snr"] is not None:
                 snrs[node].append(r["snr"])
-        return counts, span, snrs
+        return counts, span, snrs, mqtt
 
     def _origin_hops(self, w: Window) -> dict[int, list[int]]:
         """Per sender, the hop counts its own packets took to reach us over LoRa in `w`."""
@@ -1480,7 +1500,7 @@ class MeshMap:
         for r in self._rows(
             "SELECT sender, hop_start - hop_limit AS hops FROM rx_frame"
             f" WHERE hop_start IS NOT NULL AND hop_limit IS NOT NULL"
-            f" AND transport IN {LORA_TRANSPORTS} AND via_mqtt = 0 AND {_in_window()}"
+            f" AND {_ORIGIN_RF} AND {_in_window()}"
             " GROUP BY sender, hops ORDER BY sender, hops",
             w.params(),
         ):
@@ -1502,18 +1522,21 @@ class MeshMap:
             snr_db: float | None,
             at_ms: int,
             copy: tuple[int, int, int] | None = None,
+            mqtt: bool = False,
         ) -> None:
             link = links.get(key)
             if link is None:
                 link = links[key] = {
                     **base,
                     "samples": 0,
+                    "via_mqtt_copies": 0,
                     "_snr": [],
                     "first_seen_ms": at_ms,
                     "last_seen_ms": at_ms,
                 }
             link["samples"] += 1
-            link.setdefault("_copies", []).append((snr_db, at_ms, copy))
+            link["via_mqtt_copies"] += mqtt
+            link.setdefault("_copies", []).append((snr_db, at_ms, copy, mqtt))
             if snr_db is not None:
                 link["_snr"].append(snr_db)
             link["first_seen_ms"] = min(link["first_seen_ms"], at_ms)
@@ -1534,7 +1557,7 @@ class MeshMap:
             )
 
         for r in self._rows(
-            "SELECT relay_byte, snr, rx_time_ms, sender, packet_id FROM rx_frame"
+            "SELECT relay_byte, snr, rx_time_ms, sender, packet_id, via_mqtt FROM rx_frame"
             f" WHERE {_RELAYED} AND relay_byte != 0 AND {_in_window()}",
             w.params(),
         ):
@@ -1546,7 +1569,12 @@ class MeshMap:
                 else {**self._link("relay", None, dst), "relay_byte": r["relay_byte"]}
             )
             add(
-                key, base, r["snr"], r["rx_time_ms"], (r["rx_time_ms"], r["sender"], r["packet_id"])
+                key,
+                base,
+                r["snr"],
+                r["rx_time_ms"],
+                (r["rx_time_ms"], r["sender"], r["packet_id"]),
+                bool(r["via_mqtt"]),
             )
 
         seen: set[tuple[Any, ...]] = set()
@@ -1590,13 +1618,15 @@ class MeshMap:
             res = resolver.resolve(link["relay_byte"], snrs, repeats.get(link["relay_byte"]))
             # A split byte is two links, one per node, each with its own copies.
             # A traceroute copy names its own transmitter, so a part may be such copies alone.
-            parts: dict[int | None, list[tuple[float | None, int, str | None]]] = defaultdict(list)
-            for snr_db, at_ms, ref in copies:
+            parts: dict[int | None, list[tuple[float | None, int, str | None, bool]]] = defaultdict(
+                list
+            )
+            for snr_db, at_ms, ref, mqtt in copies:
                 src, _, how = resolver.attribute(res, snr_db, ref)
-                parts[src].append((snr_db, at_ms, how))
+                parts[src].append((snr_db, at_ms, how, mqtt))
             for src, mine in sorted(parts.items(), key=lambda kv: -len(kv[1])):
                 part = dict(link, **{k: res[k] for k in keys})
-                hows = {how for _, _, how in mine}
+                hows = {how for _, _, how, _ in mine}
                 if None not in hows:
                     # Only copies its own route or SNR named: say how, not how the byte resolved.
                     part["method"] = (
@@ -1607,9 +1637,10 @@ class MeshMap:
                     src_id=node_id(src),
                     src_self=False,
                     samples=len(mine),
-                    first_seen_ms=min(t for _, t, _ in mine),
-                    last_seen_ms=max(t for _, t, _ in mine),
-                    snr=stats([v for v, _, _ in mine if v is not None]),
+                    via_mqtt_copies=sum(m for *_, m in mine),
+                    first_seen_ms=min(t for _, t, _, _ in mine),
+                    last_seen_ms=max(t for _, t, _, _ in mine),
+                    snr=stats([v for v, _, _, _ in mine if v is not None]),
                 )
                 out.append(part)
         out.sort(key=lambda link: (-link["samples"], link["evidence"]))
@@ -1618,7 +1649,9 @@ class MeshMap:
             "total": len(out),
             "truncated": len(out) > limit,
             "links": out[:limit],
-            "notes": self._notes(w) + resolver.notes(),
+            "notes": self._notes(w)
+            + resolver.notes()
+            + _mqtt_note(sum(link["via_mqtt_copies"] for link in out)),
         }
 
     def _link(self, evidence: str, src: int | None, dst: int | None) -> dict[str, Any]:
@@ -1707,12 +1740,14 @@ class MeshMap:
 
         A node relays a packet once, so two copies of one packet via one byte prove that two
         nodes share it. A next-hop relay retransmits its own copy unchanged, so a repeat counts
-        only when the copies' hop limits differ or none of them names a next hop."""
+        only when the copies' hop limits differ or none of them names a next hop. Via-MQTT
+        copies prove nothing: MQTT can deliver one packet to a gateway twice, and each delivery
+        is relayed afresh."""
         groups: dict[tuple[int, int, int], list[sqlite3.Row]] = defaultdict(list)
         for r in self._rows(
             "WITH relayed AS (SELECT relay_byte, sender, packet_id, rx_time_ms, hop_limit,"
-            f" next_hop_byte, snr FROM rx_frame WHERE {_RELAYED} AND relay_byte != 0"
-            f" AND {_in_window()})"
+            f" next_hop_byte, snr FROM rx_frame WHERE {_RELAYED} AND via_mqtt = 0"
+            f" AND relay_byte != 0 AND {_in_window()})"
             " SELECT * FROM relayed WHERE (relay_byte, sender, packet_id) IN"
             " (SELECT relay_byte, sender, packet_id FROM relayed"
             "  GROUP BY relay_byte, sender, packet_id HAVING COUNT(*) > 1)"
@@ -1764,12 +1799,14 @@ class MeshMap:
                     "redundant_copies": 0,
                     "redundant_after_strong": 0,
                     "self_echoes": 0,
+                    "via_mqtt_copies": 0,
                     "_delays": [],
                     "_snr": [],
                     "_hops": defaultdict(int),
                     "_timed": False,
                     "airtime_ms": None,
                     "redundant_airtime_ms": None,
+                    "via_mqtt_airtime_ms": None,
                 }
             return e
 
@@ -1779,7 +1816,7 @@ class MeshMap:
 
         rows = self._rows(
             "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr, size,"
-            f" airtime_ms FROM rx_frame WHERE transport IN {LORA_TRANSPORTS} AND via_mqtt = 0"
+            f" airtime_ms, via_mqtt FROM rx_frame WHERE {_RF_LAST_HOP}"
             f" AND {_in_window()} ORDER BY sender, packet_id, rx_time_ms",
             w.params(),
         )
@@ -1791,18 +1828,22 @@ class MeshMap:
                 was_strong = strong
                 strong = strong or (r["snr"] is not None and r["snr"] >= STRONG_SNR_DB)
                 hs, hl = r["hop_start"], r["hop_limit"]
-                if hs is None or hl is None or hs <= hl:
+                gateway = bool(r["via_mqtt"]) and hs is not None and hs == hl
+                if hs is None or hl is None or (hs <= hl and not gateway):
                     continue  # direct, or a pre-2.3 sender whose relay is unknown
                 if not r["relay_byte"]:
                     unknown += 1
                     continue
                 e = entry(r["relay_byte"])
                 e["copies"] += 1
+                e["via_mqtt_copies"] += r["via_mqtt"]
                 airtime = self.copy_airtime_ms(r["rx_time_ms"], r["size"], r["airtime_ms"])
                 airtime_known = airtime_known or airtime is not None
                 no_airtime += airtime is None
                 e["_timed"] = e["_timed"] or airtime is not None
                 spend(e, "airtime_ms", airtime)
+                if r["via_mqtt"]:
+                    spend(e, "via_mqtt_airtime_ms", airtime)
                 if r["snr"] is not None:
                     e["_snr"].append(r["snr"])
                 e["_hops"][str(hl)] += 1
@@ -1836,7 +1877,7 @@ class MeshMap:
             e["snr"] = stats(snrs)
             e["hop_limit_left"] = dict(sorted(e.pop("_hops").items()))
             timed = e.pop("_timed")
-            for k in ("airtime_ms", "redundant_airtime_ms"):
+            for k in ("airtime_ms", "redundant_airtime_ms", "via_mqtt_airtime_ms"):
                 if e[k] is not None:
                     e[k] = round(e[k], 1)
                 elif timed:
@@ -1869,7 +1910,7 @@ class MeshMap:
             "total": len(out),
             "truncated": len(out) > limit,
             "relays": out[:limit],
-            "notes": notes + resolver.notes(),
+            "notes": notes + resolver.notes() + _mqtt_note(sum(e["via_mqtt_copies"] for e in out)),
         }
 
     def traceroutes(
@@ -1981,7 +2022,7 @@ class MeshMap:
         row = next(
             self._rows(
                 "SELECT destination, snr FROM rx_frame WHERE rx_time_ms = ? AND sender = ?"
-                " AND packet_id = ? AND via_mqtt = 0 LIMIT 1",
+                f" AND packet_id = ? AND {_RF_LAST_HOP} LIMIT 1",
                 (rx_time_ms, sender, packet_id),
             ),
             None,
@@ -2115,6 +2156,7 @@ class MeshMap:
                     "relayed_frames": 0,
                     "self_echoes": 0,
                     "outlier_frames": 0,
+                    "via_mqtt_copies": 0,
                     "_snr": [],
                     "_out": [],
                     "_bytes": {},
@@ -2123,8 +2165,8 @@ class MeshMap:
 
         rows = list(
             self._rows(
-                "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr"
-                f" FROM rx_frame WHERE transport IN {LORA_TRANSPORTS} AND via_mqtt = 0"
+                "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr,"
+                f" via_mqtt FROM rx_frame WHERE {_RF_LAST_HOP}"
                 f" AND {_in_window()} ORDER BY rx_time_ms",
                 w.params(),
             )
@@ -2148,10 +2190,13 @@ class MeshMap:
             sender, hs, hl = r["sender"], r["hop_start"], r["hop_limit"]
             target = us(r["rx_time_ms"])
             outlier = False
-            if sender in self.our_nodes:
-                if hs is not None and hl is not None and hs > hl and r["relay_byte"]:
+            if sender in self.our_nodes or r["via_mqtt"]:
+                # Our own packet coming back, or one a gateway downlinked from MQTT: the copy
+                # tells us who transmitted it to us, nothing about its origin.
+                if _relayed(r):
                     link, _, outlier = via(r, target)
-                    link["self_echoes"] += 1
+                    link["self_echoes"] += sender in self.our_nodes
+                    link["via_mqtt_copies"] += r["via_mqtt"]
                     link["frames"] += 1
                     if outlier:
                         link["outlier_frames"] += 1
@@ -2238,7 +2283,9 @@ class MeshMap:
             "node_counts": counts,
             "nodes": out_nodes,
             "links": out_links,
-            "notes": self._notes(w) + resolver.notes(),
+            "notes": self._notes(w)
+            + resolver.notes()
+            + _mqtt_note(sum(k.get("via_mqtt_copies", 0) for k in out_links)),
         }
 
     def _neighbour(
@@ -2276,8 +2323,8 @@ class MeshMap:
         w = self.window(since, until)
         rows = list(
             self._rows(
-                "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr, rssi"
-                f" FROM rx_frame WHERE transport IN {LORA_TRANSPORTS} AND via_mqtt = 0"
+                "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr, rssi,"
+                f" via_mqtt FROM rx_frame WHERE {_RF_LAST_HOP}"
                 f" AND {_in_window()} ORDER BY rx_time_ms",
                 w.params(),
             )
@@ -2323,6 +2370,7 @@ class MeshMap:
                     "relayed_frames": 0,
                     "self_echoes": 0,
                     "outlier_frames": 0,
+                    "via_mqtt_copies": 0,
                     "possible_collision": False,
                     "collision_proven": False,
                     "_snr": [],
@@ -2332,13 +2380,13 @@ class MeshMap:
 
         for r in rows:
             sender, hs, hl, byte = r["sender"], r["hop_start"], r["hop_limit"], r["relay_byte"]
-            ours = sender in self.our_nodes
+            ours, mqtt = sender in self.our_nodes, bool(r["via_mqtt"])
             if hs is None or hl is None:
                 continue  # a pre-2.3 sender: no hop or relay fields
-            if not ours:
+            if not ours and not mqtt:  # a via-MQTT copy says nothing of how its origin reaches us
                 sent[sender].add(r["packet_id"])
             outlier = False
-            if hs == hl and not ours:
+            if hs == hl and not ours and not mqtt:
                 e = entry(sender, sender & 0xFF)
                 e["direct_frames"] += 1
                 if byte == sender & 0xFF:
@@ -2351,6 +2399,7 @@ class MeshMap:
                 e = entry(node, byte)
                 e["relayed_frames"] += 1
                 e["self_echoes"] += ours
+                e["via_mqtt_copies"] += mqtt
                 e["possible_collision"] = e["possible_collision"] or res["possible_collision"]
                 e["collision_proven"] = e["collision_proven"] or res["collision_proven"]
             else:
@@ -2441,7 +2490,7 @@ class MeshMap:
             "total": len(out),
             "truncated": len(out) > limit,
             "links": out[:limit],
-            "notes": notes + resolver.notes(),
+            "notes": notes + resolver.notes() + _mqtt_note(sum(e["via_mqtt_copies"] for e in out)),
         }
 
     def noise_floor(
@@ -2458,18 +2507,19 @@ class MeshMap:
         span_ms = bucket_s * 1000
         noise: list[float] = []
         buckets: dict[int, list[float]] = defaultdict(list)
-        strong = 0
+        strong = mqtt = 0
         for r in self._rows(
-            "SELECT rx_time_ms, snr, rssi FROM rx_frame WHERE snr IS NOT NULL AND rssi IS NOT NULL"
-            f" AND transport IN {LORA_TRANSPORTS} AND via_mqtt = 0 AND {_in_window()}",
+            "SELECT rx_time_ms, snr, rssi, via_mqtt FROM rx_frame WHERE snr IS NOT NULL"
+            f" AND rssi IS NOT NULL AND {_RF_LAST_HOP} AND {_in_window()}",
             w.params(),
         ):
             if r["snr"] >= snr_below:
                 strong += 1
                 continue
+            mqtt += r["via_mqtt"]
             noise.append(r["rssi"] - r["snr"])
             buckets[r["rx_time_ms"] // span_ms * span_ms].append(noise[-1])
-        notes = self._notes(w)
+        notes = self._notes(w) + _mqtt_note(mqtt)
         if not noise:
             notes.append(
                 f"no copy below {snr_below:g} dB SNR in the window; on stronger copies SNR"
@@ -2480,6 +2530,7 @@ class MeshMap:
             "snr_below": snr_below,
             "bucket_s": bucket_s,
             "copies": len(noise),
+            "via_mqtt_copies": mqtt,
             "strong_copies": strong,
             "noise_dbm": stats(noise),
             "buckets": [
@@ -2522,8 +2573,8 @@ class MeshMap:
         span_ms = bucket_s * 1000
         rows = list(
             self._rows(
-                "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr, rssi"
-                f" FROM rx_frame WHERE transport IN {LORA_TRANSPORTS} AND via_mqtt = 0"
+                "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr, rssi,"
+                f" via_mqtt FROM rx_frame WHERE {_RF_LAST_HOP}"
                 f" AND {_in_window()} ORDER BY rx_time_ms",
                 w.params(),
             )
@@ -2539,7 +2590,7 @@ class MeshMap:
                 continue  # a pre-2.3 sender: no hop or relay fields
             node: int | None = None
             via = "direct"
-            if hs == hl:
+            if hs == hl and not r["via_mqtt"]:
                 node = sender
             elif _relayed(r):
                 res = resolved.get(r["relay_byte"]) or resolver.resolve(r["relay_byte"])
@@ -2550,8 +2601,8 @@ class MeshMap:
                 via = node_id(found) or f"relay:0x{r['relay_byte']:02x}"
             if node is not None and node not in self.our_nodes:
                 frames[node].append(r)
-            if hs < hl:
-                continue
+            if hs < hl or r["via_mqtt"]:
+                continue  # a via-MQTT copy's hops start at the gateway, not at its origin
             relays[sender][via] += 1
             first, fewest = hops[sender].get(r["packet_id"], (r["rx_time_ms"], hs - hl))
             hops[sender][r["packet_id"]] = (first, min(fewest, hs - hl))
@@ -2593,7 +2644,7 @@ class MeshMap:
             "total": len(out),
             "truncated": len(out) > limit,
             "nodes": out[:limit],
-            "notes": self._notes(w),
+            "notes": self._notes(w) + _mqtt_note(sum(e["via_mqtt_copies"] for e in out)),
         }
 
     @staticmethod
@@ -2810,6 +2861,7 @@ class MeshMap:
             "metric": metric,
             "saturated": saturated,
             "frames": len(frames),
+            "via_mqtt_copies": sum(r["via_mqtt"] for r in frames),
             "first_ms": first_ms,
             "last_ms": last_ms,
             "covered_h": round((last_ms - first_ms) / 3_600_000, 2),
@@ -2854,9 +2906,9 @@ class MeshMap:
             " WHERE sender = ? AND packet_id = ? ORDER BY rx_time_ms",
             (snd, pid),
         ):
-            lora = r["transport"] in LORA_TRANSPORTS and not r["via_mqtt"]
+            lora = r["transport"] in LORA_TRANSPORTS
             hs, hl = r["hop_start"], r["hop_limit"]
-            relayed = lora and hs is not None and hl is not None and hs > hl
+            relayed = lora and _relayed(r)
             if lora and first is None:
                 first = r["rx_time_ms"]
             copies.append(
@@ -2872,9 +2924,9 @@ class MeshMap:
                     "hop_start": hs,
                     "hop_limit": hl,
                     "hops_used": None if hs is None or hl is None else hs - hl,
-                    "direct": lora and hs is not None and hs == hl,
+                    "direct": lora and hs is not None and hs == hl and not r["via_mqtt"],
                     "relay": resolver.short(r["relay_byte"], (r["rx_time_ms"], snd, pid), r["snr"])
-                    if relayed and r["relay_byte"]
+                    if relayed
                     else None,
                     "snr": r["snr"],
                     "rssi": r["rssi"],
@@ -2888,7 +2940,8 @@ class MeshMap:
             )
         if not copies:
             raise MeshMapError(f"no copy of packet 0x{pid:08x} from {node_id(snd)} in {self.path}")
-        lora_copies = [c for c in copies if not c["via_mqtt"] and c["transport"] in LORA_TRANSPORTS]
+        lora_copies = [c for c in copies if c["transport"] in LORA_TRANSPORTS]
+        mqtt = sum(c["via_mqtt"] for c in lora_copies)
         relays = sorted({c["relay"]["relay_byte"] for c in copies if c["relay"]})
         return {
             "db": str(self.path),
@@ -2900,11 +2953,12 @@ class MeshMap:
             "packet_id_hex": f"0x{pid:08x}",
             "copy_count": len(copies),
             "lora_copies": len(lora_copies),
+            "via_mqtt_copies": mqtt,
             "extra_copies": len(lora_copies) if is_self else max(len(lora_copies) - 1, 0),
             "relay_bytes": relays,
             "first_rx_ms": first,
             "copies": copies,
-            "notes": self._notes(),
+            "notes": self._notes() + _mqtt_note(mqtt),
         }
 
     def redundancy(
@@ -2915,16 +2969,16 @@ class MeshMap:
         w = self.window(since, until)
         packets: dict[tuple[int, int], dict[str, Any]] = {}
         mqtt = self._one(
-            f"SELECT COUNT(*) FROM rx_frame WHERE NOT (transport IN {LORA_TRANSPORTS}"
-            f" AND via_mqtt = 0) AND {_in_window()}",
+            f"SELECT COUNT(*) FROM rx_frame WHERE NOT ({_RF_LAST_HOP}) AND {_in_window()}",
             w.params(),
         )[0]
+        via_mqtt = 0
         for r in self._rows(
-            "SELECT sender, packet_id, rx_time_ms, relay_byte, hop_start, hop_limit FROM rx_frame"
-            f" WHERE transport IN {LORA_TRANSPORTS} AND via_mqtt = 0 AND {_in_window()}"
-            " ORDER BY rx_time_ms",
+            "SELECT sender, packet_id, rx_time_ms, relay_byte, hop_start, hop_limit, via_mqtt"
+            f" FROM rx_frame WHERE {_RF_LAST_HOP} AND {_in_window()} ORDER BY rx_time_ms",
             w.params(),
         ):
+            via_mqtt += r["via_mqtt"]
             key = (r["sender"], r["packet_id"])
             p = packets.get(key)
             if p is None:
@@ -2936,14 +2990,16 @@ class MeshMap:
                     "packet_id_hex": f"0x{r['packet_id']:08x}",
                     "copies": 0,
                     "direct_copies": 0,
+                    "via_mqtt_copies": 0,
                     "_relays": set(),
                     "first_rx_ms": r["rx_time_ms"],
                     "last_rx_ms": r["rx_time_ms"],
                 }
             p["copies"] += 1
+            p["via_mqtt_copies"] += r["via_mqtt"]
             p["last_rx_ms"] = r["rx_time_ms"]
             hs, hl = r["hop_start"], r["hop_limit"]
-            if hs is not None and hs == hl:
+            if hs is not None and hs == hl and not r["via_mqtt"]:
                 p["direct_copies"] += 1
             elif hs is not None and hl is not None and r["relay_byte"]:
                 p["_relays"].add(r["relay_byte"])
@@ -2970,6 +3026,7 @@ class MeshMap:
             "extra_copies": extra,
             "extra_fraction": round(extra / frames, 3) if frames else None,
             "self_echo_frames": self_frames,
+            "via_mqtt_copies": via_mqtt,
             "mqtt_frames_excluded": mqtt,
             "copies_histogram": dict(sorted(histogram.items(), key=lambda kv: int(kv[0]))),
             "summary_line": (
@@ -2979,7 +3036,7 @@ class MeshMap:
             "total": len(rows),
             "truncated": len(rows) > limit,
             "packet_list": rows[:limit],
-            "notes": self._notes(w),
+            "notes": self._notes(w) + _mqtt_note(via_mqtt),
         }
 
     # ---- CRC-failed frames
@@ -3005,7 +3062,7 @@ class MeshMap:
                 r[0]
                 for r in self._rows(
                     "SELECT DISTINCT relay_byte FROM rx_frame WHERE sender = ? AND packet_id = ?"
-                    f" AND relay_byte IS NOT NULL AND transport IN {LORA_TRANSPORTS}",
+                    f" AND relay_byte IS NOT NULL AND {_RF_LAST_HOP}",
                     key,
                 )
             )
@@ -3039,7 +3096,7 @@ class MeshMap:
             for r in self._rows(
                 "SELECT sender, destination, packet_id, channel_hash, hop_start, want_ack,"
                 " via_mqtt, payload FROM rx_frame WHERE payload IS NOT NULL"
-                f" AND length(payload) = ? AND transport IN {LORA_TRANSPORTS}"
+                f" AND length(payload) = ? AND {_RF_LAST_HOP}"
                 " AND rx_time_ms BETWEEN ? AND ?",
                 (len(raw) - HEADER_BYTES, at_ms - window_ms, at_ms + window_ms),
             ):
@@ -3290,7 +3347,7 @@ class MeshMap:
 
         for r in self._rows(
             "SELECT rx_time_ms, sender, packet_id, relay_byte, size, airtime_ms, snr FROM rx_frame"
-            f" WHERE transport IN {LORA_TRANSPORTS} AND rx_time_ms BETWEEN ? AND ?",
+            f" WHERE {_RF_LAST_HOP} AND rx_time_ms BETWEEN ? AND ?",
             (t_lo, t_hi),
         ):
             consider(
@@ -3414,7 +3471,7 @@ class MeshMap:
             )
         for r in self._rows(
             f"SELECT rx_time_ms / {span_ms} * {span_ms} AS b, COUNT(*) FROM rx_frame"
-            f" WHERE transport IN {LORA_TRANSPORTS} AND {_in_window()} GROUP BY b",
+            f" WHERE {_RF_LAST_HOP} AND {_in_window()} GROUP BY b",
             w.params(),
         ):
             buckets[r[0]]["good"] += r[1]
@@ -3475,15 +3532,21 @@ SELF_ID = "self"
 # Graph node kinds, strongest first: a node seen as more than one keeps the stronger kind.
 _KIND_RANK = {"self": 0, "neighbour": 1, "ambiguous_neighbour": 2, "origin": 3}
 
+# Which rx_frame rows an analysis reads. Every LoRa copy our radio heard is last-hop RF
+# evidence: its relay byte, SNR and RSSI were measured on the hop to us (_RF_LAST_HOP). A copy
+# carrying via_mqtt was put on air by a gateway that downlinked it from MQTT, so its hop counts
+# start at the gateway, not the origin: anything about the origin (the hops its packets took,
+# whether we heard it directly, the frames it originated) reads _ORIGIN_RF, which leaves those out.
+_RF_LAST_HOP = f"transport IN {LORA_TRANSPORTS}"
+_ORIGIN_RF = f"{_RF_LAST_HOP} AND via_mqtt = 0"
 # A frame our radio heard straight from its sender: no hops taken, over LoRa, not via MQTT.
-_DIRECT = (
-    "hop_start IS NOT NULL AND hop_start = hop_limit"
-    f" AND transport IN {LORA_TRANSPORTS} AND via_mqtt = 0"
-)
-# A frame our radio heard from a relay, which the relay byte names.
+_DIRECT = f"hop_start IS NOT NULL AND hop_start = hop_limit AND {_ORIGIN_RF}"
+# A frame our radio heard from a node its relay byte names: a relay, or the gateway that put a
+# via_mqtt copy on air (no hops taken since the gateway).
 _RELAYED = (
-    f"hop_start IS NOT NULL AND hop_start > hop_limit AND relay_byte IS NOT NULL"
-    f" AND transport IN {LORA_TRANSPORTS} AND via_mqtt = 0"
+    "hop_start IS NOT NULL AND relay_byte IS NOT NULL"
+    " AND (hop_start > hop_limit OR (via_mqtt = 1 AND hop_start = hop_limit))"
+    f" AND {_RF_LAST_HOP}"
 )
 
 
@@ -3497,8 +3560,24 @@ def _quality_rank(e: dict[str, Any]) -> tuple[int, float, str]:
 
 
 def _relayed(r: sqlite3.Row) -> bool:
+    """A LoRa copy whose transmitter its relay byte names (`_RELAYED`); the row must carry
+    via_mqtt."""
     hs, hl = r["hop_start"], r["hop_limit"]
-    return hs is not None and hl is not None and hs > hl and bool(r["relay_byte"])
+    if hs is None or hl is None or not r["relay_byte"]:
+        return False
+    return hs > hl or (bool(r["via_mqtt"]) and hs == hl)
+
+
+def _mqtt_note(copies: int) -> list[str]:
+    """The label for a result that counts via-MQTT copies."""
+    if not copies:
+        return []
+    return [
+        f"includes {copies} via-MQTT cop{'y' if copies == 1 else 'ies'}: LoRa frames a gateway"
+        " downlinked from MQTT and put on air; their relay byte, SNR and RSSI are measured on the"
+        " last hop, but their hop counts start at the gateway, so origin-side fields leave them"
+        " out"
+    ]
 
 
 def _resolve_bytes(

@@ -79,6 +79,9 @@ def meshmap_nodes(
     relayed copy attributed to it; `transmitted` counts those by how we know (direct, or the
     relay-byte method), so a relay whose own packets never reach us is listed too, with
     frames_originated 0. `origin_hops` is the hops its own packets took, apart from that.
+    Via-MQTT copies (a gateway put the packet on air from MQTT) count as relayed copies of
+    their relay, never as the origin's: `via_mqtt_frames` counts them per origin, and
+    `mqtt_only` marks a node heard only that way.
     `position` is its latest
     position: its newest position packet in the window, else NodeDB's stored one (`source`),
     as degrees with `precision_bits`, `uncertainty_m` (how far the truncated position can lie
@@ -88,9 +91,10 @@ def meshmap_nodes(
 
     Returns `{window_start_ms, window_end_ms, total, truncated, nodes: [{nodenum, node_id,
     role_name, hw_model_name, long_name, short_name, nodedb_last_heard_ms, first_heard_ms,
-    last_heard_ms, frames_originated,
+    last_heard_ms, frames_originated, via_mqtt_frames, mqtt_only,
     direct: {count, snr, rssi}, decode_failures, packets, undecoded_packets, all_undecoded,
-    hop_starts, pre_2_3, neighbour, transmitted, relayed_copies, origin_hops, position:
+    hop_starts, pre_2_3, neighbour, transmitted, relayed_copies, via_mqtt_copies, origin_hops,
+    position:
     {source, latitude, longitude, altitude, precision_bits, uncertainty_m,
     location_source_name, clock_ahead, age_s}}], notes}`.
 
@@ -130,7 +134,7 @@ def meshmap_links(
     Returns `{total, truncated, links: [{evidence, src_id, src_self, dst_id, dst_self,
     relay_byte, method, candidates, possible_collision, collision_proven, repeat_in_packet,
     snr_clusters, split, split_nodes, our_byte, samples,
-    snr: {n, mean, median, min, max}, first_seen_ms, last_seen_ms}], notes}`.
+    snr: {n, mean, median, min, max}, first_seen_ms, last_seen_ms, via_mqtt_copies}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
@@ -161,7 +165,9 @@ def meshmap_relays(
     for certain, though not which. A copy is first if it was the first we heard of that
     packet (sole if the only one), redundant otherwise, and `redundant_after_strong` counts
     redundant copies after one at 0 dB or better; copies of our own packets count as self
-    echoes. Airtime is rx_frame.airtime_ms, else computed from the session row.
+    echoes. Airtime is rx_frame.airtime_ms, else computed from the session row. Via-MQTT
+    copies count like any other (`via_mqtt_copies`, `via_mqtt_airtime_ms`), the gateway's own
+    no-hop copy included, but never prove a collision: MQTT can deliver a packet twice.
 
     `corrupt_copies` counts CRC-failed copies via the byte that a good copy matched (see
     meshmap_corrupt); `corrupt_copies_unlisted` those via bytes with no good relayed copy.
@@ -171,7 +177,7 @@ def meshmap_relays(
     repeat_in_packet, snr_clusters, main_cluster, split, split_nodes, outlier_copies, our_byte,
     copies, first_copies, sole_copies, redundant_copies, redundant_after_strong, self_echoes,
     corrupt_copies, redundant_fraction, median_delay_ms, snr, hop_limit_left, airtime_ms,
-    redundant_airtime_ms}], notes}`.
+    redundant_airtime_ms, via_mqtt_copies, via_mqtt_airtime_ms}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
@@ -256,9 +262,10 @@ def meshmap_topology(
     Returns `{window_start_ms, window_end_ms, node_counts, nodes: [{id, nodenum, kind, self,
     role_name, hw_model_name, long_name, short_name, nodedb_last_heard_ms, frames_originated,
     pre_2_3, origin_hops, position}], links: [{source, target, kind, frames, direct_frames,
-    relayed_frames, self_echoes, outlier_frames, possible_collision, collision_proven,
-    relay_byte, candidates, repeat_in_packet, snr_clusters, split, snr, outbound_snr, count,
-    hops_used, distance_m, distance_uncertainty_m, distance_note, position_source}], notes}`.
+    relayed_frames, self_echoes, outlier_frames, via_mqtt_copies, possible_collision,
+    collision_proven, relay_byte, candidates, repeat_in_packet, snr_clusters, split, snr,
+    outbound_snr, count, hops_used, distance_m, distance_uncertainty_m, distance_note,
+    position_source}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
@@ -288,7 +295,9 @@ def meshmap_link_quality(
     the spreading factor's nominal floor, else the nominal one (`floor_source`).
     `direct_delivery`: of the packets it originated (`origin_packets`), how many we heard
     directly from it (`direct_packets`); the ratio is a lower bound: missing relay copies are
-    cancelled rebroadcasts, not losses. `outbound_snr` is how it heard us in traceroutes;
+    cancelled rebroadcasts, not losses. Via-MQTT copies count in the inbound statistics
+    (`via_mqtt_copies`), never in `direct_delivery`. `outbound_snr` is how it heard us in
+    traceroutes;
     `asymmetry_db` is median inbound SNR minus median outbound SNR (positive: we hear it
     better than it hears us). `distance_m` is great-circle from our NodeDB position to its
     latest (`position_source` says where each end came from), `distance_uncertainty_m` the two
@@ -304,7 +313,8 @@ def meshmap_link_quality(
     Returns `{spread_factor, nominal_floor_db, observed_floor_db, floor_db, floor_source,
     saturation_db, total, truncated, links: [{id, node_id, kind, short_name, relay_byte,
     outbound_only, frames, direct_frames, relayed_frames, self_echoes, outlier_frames,
-    possible_collision, collision_proven, snr, snr_stddev, rssi, saturated, rank_by, margin_db,
+    via_mqtt_copies, possible_collision, collision_proven, snr, snr_stddev, rssi, saturated,
+    rank_by, margin_db,
     below_nominal_floor, direct_delivery: {origin_packets, direct_packets, ratio}, outbound_snr,
     asymmetry_db, origin_hops, position, distance_m, distance_uncertainty_m, distance_note,
     position_source:
@@ -336,8 +346,8 @@ def meshmap_noise_floor(
     hours by default). A floor that holds steady across buckets and relays is the local noise;
     a step points at a new interferer.
 
-    Returns `{snr_below, bucket_s, copies, strong_copies, noise_dbm: {n, mean, median, min,
-    max}, buckets: [{start_ms, start_iso, noise_dbm}], notes}`.
+    Returns `{snr_below, bucket_s, copies, strong_copies, via_mqtt_copies, noise_dbm: {n, mean,
+    median, min, max}, buckets: [{start_ms, start_iso, noise_dbm}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
@@ -389,7 +399,8 @@ def meshmap_mobility(
 
     Returns `{bucket_s, thresholds, total, truncated, nodes: [{id, short_name, role_name,
     role_hint, verdict, signal_confidence, caveat, evidence, metric, saturated, frames,
-    first_ms, last_ms, covered_h, silent_h, buckets: [{start_iso, n, median, counted}],
+    via_mqtt_copies, first_ms, last_ms, covered_h, silent_h, buckets: [{start_iso, n, median,
+    counted}],
     spread_db, trend_db_per_h, trend_change_db, trend_r2, drift_db,
     hops_used: {packets, values, variance, fewest_per_bucket}, relays: [{via, copies}],
     heard_us_after, signal_verdict, basis, position: {fixes, latest, moved_m, allowed_m,
@@ -415,8 +426,9 @@ def meshmap_packet(sender: str | int, packet_id: str | int, db: str | None = Non
     traceroute_copy: the copy's own route names its sender); `self_echo` marks copies of our
     own packet, which are all extra.
 
-    Returns `{sender_id, self, packet_id_hex, copy_count, lora_copies, extra_copies,
-    relay_bytes, copies: [{rx_time_iso, delay_ms, first, hops_used, direct, relay: {relay_byte,
+    Returns `{sender_id, self, packet_id_hex, copy_count, lora_copies, via_mqtt_copies,
+    extra_copies, relay_bytes, copies: [{rx_time_iso, delay_ms, first, hops_used, direct,
+    relay: {relay_byte,
     resolved_id, method, our_byte}, snr, rssi, via_mqtt, decoded, self_echo}], notes}`.
 
     Args:
@@ -438,13 +450,15 @@ def meshmap_redundancy(
     """Count how many LoRa copies of each packet our radio heard: how much was repeats.
 
     `summary_line` reads "N of M LoRa frames from other nodes were extra copies"; echoes of
-    our own packets and MQTT frames are counted apart. `packet_list` is busiest first;
+    our own packets and frames not heard over LoRa are counted apart; via-MQTT copies count,
+    never as direct. `packet_list` is busiest first;
     inspect one with meshmap_packet.
 
     Returns `{frames, packets, extra_copies, extra_fraction, self_echo_frames,
-    mqtt_frames_excluded, copies_histogram, summary_line, total, truncated, packet_list:
-    [{sender_id, self, packet_id_hex, copies, direct_copies, extra_copies, relay_bytes,
-    span_ms}], notes}`.
+    mqtt_frames_excluded, via_mqtt_copies, copies_histogram, summary_line, total, truncated,
+    packet_list:
+    [{sender_id, self, packet_id_hex, copies, direct_copies, via_mqtt_copies, extra_copies,
+    relay_bytes, span_ms}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601

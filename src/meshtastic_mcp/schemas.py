@@ -605,6 +605,15 @@ class MeshmapPosition(TypedDict):
     ]
 
 
+_VIA_MQTT_COPIES = Annotated[
+    int,
+    Field(
+        description="of these, LoRa copies carrying via_mqtt: downlinked from MQTT by a gateway"
+        " and put on air; last-hop RF facts, not facts about the origin"
+    ),
+]
+
+
 _DISTANCE = Annotated[
     float | None,
     Field(description="m, great-circle between the two positions; null without both"),
@@ -639,7 +648,19 @@ class MeshmapNode(TypedDict):
     nodedb_last_heard_ms: _LAST_HEARD_NODEDB
     first_heard_ms: int
     last_heard_ms: int
-    frames_originated: Annotated[int, Field(description="frames it sent, every copy heard")]
+    frames_originated: Annotated[
+        int, Field(description="frames it sent, every copy heard, via-MQTT copies left out")
+    ]
+    via_mqtt_frames: Annotated[
+        int, Field(description="copies of its packets that came via MQTT (a gateway downlink)")
+    ]
+    mqtt_only: Annotated[
+        bool,
+        Field(
+            description="every frame of its own came via MQTT and it transmitted nothing to us:"
+            " not known to be on our RF mesh"
+        ),
+    ]
     direct: Annotated[MeshmapDirect, Field(description="frames heard with no hops taken")]
     decode_failures: int
     packets: Annotated[int, Field(description="distinct packets it sent")]
@@ -663,7 +684,11 @@ class MeshmapNode(TypedDict):
             " method that named it (traceroute_copy, snr_anchor, ...); outliers left out"
         ),
     ]
-    relayed_copies: Annotated[int, Field(description="copies it relayed to us")]
+    relayed_copies: Annotated[
+        int,
+        Field(description="copies it relayed to us, or put on air as a via-MQTT gateway"),
+    ]
+    via_mqtt_copies: _VIA_MQTT_COPIES
     origin_hops: Annotated[
         list[int],
         Field(description="hops its own packets took to reach us (0: heard direct); empty if none"),
@@ -698,6 +723,7 @@ class MeshmapLink(TypedDict):
     split_nodes: NotRequired[list[MeshmapSplitNode] | None]
     our_byte: NotRequired[bool]
     samples: int
+    via_mqtt_copies: _VIA_MQTT_COPIES
     snr: Annotated[MeshmapStats | None, Field(description="dB, measured by dst")]
     first_seen_ms: int
     last_seen_ms: int
@@ -742,6 +768,7 @@ class MeshmapRelay(TypedDict):
         int, Field(description="redundant copies after one at 0 dB SNR or better")
     ]
     self_echoes: Annotated[int, Field(description="copies of our own packets")]
+    via_mqtt_copies: _VIA_MQTT_COPIES
     corrupt_copies: Annotated[
         int,
         Field(description="CRC-failed relayed copies via this byte that a good copy matched"),
@@ -757,6 +784,9 @@ class MeshmapRelay(TypedDict):
         Field(description="rx_frame.airtime_ms, else computed from the session; null unknown"),
     ]
     redundant_airtime_ms: float | None
+    via_mqtt_airtime_ms: Annotated[
+        float | None, Field(description="the part of airtime_ms spent on via-MQTT copies")
+    ]
 
 
 class MeshmapRelays(_MeshmapWindow):
@@ -902,6 +932,7 @@ class MeshmapGraphLink(TypedDict):
     direct_frames: NotRequired[int]
     relayed_frames: NotRequired[int]
     self_echoes: NotRequired[int]
+    via_mqtt_copies: NotRequired[_VIA_MQTT_COPIES]
     outlier_frames: NotRequired[
         Annotated[int, Field(description="relayed frames outside the main SNR cluster")]
     ]
@@ -974,6 +1005,7 @@ class MeshmapLinkQualityEntry(TypedDict):
     direct_frames: int
     relayed_frames: int
     self_echoes: int
+    via_mqtt_copies: _VIA_MQTT_COPIES
     outlier_frames: Annotated[int, Field(description="outside the main SNR cluster; left out")]
     possible_collision: bool
     collision_proven: bool
@@ -1070,6 +1102,7 @@ class MeshmapNoiseFloor(_MeshmapHeader):
     snr_below: float
     bucket_s: int
     copies: Annotated[int, Field(description="weak copies used")]
+    via_mqtt_copies: _VIA_MQTT_COPIES
     strong_copies: Annotated[int, Field(description="copies at or above snr_below, left out")]
     noise_dbm: Annotated[MeshmapStats | None, Field(description="rssi - snr; null without copies")]
     buckets: list[MeshmapNoiseBucket]
@@ -1183,6 +1216,7 @@ class MeshmapMobilityNode(TypedDict):
     ]
     saturated: Annotated[bool, Field(description="median SNR above saturation_db")]
     frames: Annotated[int, Field(description="frames it transmitted: its own direct + relays")]
+    via_mqtt_copies: _VIA_MQTT_COPIES
     first_ms: int
     last_ms: int
     covered_h: Annotated[float, Field(description="hours from its first to its last frame")]
@@ -1480,6 +1514,7 @@ class MeshmapPacket(TypedDict):
     packet_id_hex: str
     copy_count: int
     lora_copies: int
+    via_mqtt_copies: _VIA_MQTT_COPIES
     extra_copies: int
     relay_bytes: list[int]
     first_rx_ms: int | None
@@ -1494,7 +1529,8 @@ class MeshmapPacketCopies(TypedDict):
     packet_id: int
     packet_id_hex: str
     copies: int
-    direct_copies: int
+    direct_copies: Annotated[int, Field(description="heard from its origin, via-MQTT left out")]
+    via_mqtt_copies: _VIA_MQTT_COPIES
     extra_copies: int
     relay_bytes: list[int]
     first_rx_ms: int
@@ -1510,7 +1546,8 @@ class MeshmapRedundancy(_MeshmapWindow):
     extra_copies: int
     extra_fraction: float | None
     self_echo_frames: int
-    mqtt_frames_excluded: int
+    via_mqtt_copies: _VIA_MQTT_COPIES
+    mqtt_frames_excluded: Annotated[int, Field(description="frames not heard over LoRa")]
     copies_histogram: Annotated[dict[str, int], Field(description="copies -> packets")]
     summary_line: str
     packet_list: list[MeshmapPacketCopies]

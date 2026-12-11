@@ -135,13 +135,30 @@ def _build(
             "INSERT INTO position VALUES (?, ?, ?, ?, ?, ?, 12, ?, ?, ?)",
             (num, pid, T0 + dt, pos_time, lat, lon, bits, source, speed),
         )
-    for dt, snd, dst, pid, hs, hl, relay, snr, rssi, size, dec, port in frames:
+    # (dt_ms, sender, destination, packet_id, hop_start, hop_limit, relay_byte, snr, rssi, size,
+    #  decoded, portnum[, via_mqtt])
+    for dt, snd, dst, pid, hs, hl, relay, snr, rssi, size, dec, port, *mqtt in frames:
         next_hop = None if hs is None else 0
         conn.execute(
             "INSERT INTO rx_frame(rx_time_ms, sender, destination, packet_id, hop_start,"
-            " hop_limit, relay_byte, next_hop_byte, transport, snr, rssi, size, portnum, decoded)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
-            (T0 + dt, snd, dst, pid, hs, hl, relay, next_hop, snr, rssi, size, port, dec),
+            " hop_limit, relay_byte, next_hop_byte, transport, snr, rssi, size, portnum, decoded,"
+            " via_mqtt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)",
+            (
+                T0 + dt,
+                snd,
+                dst,
+                pid,
+                hs,
+                hl,
+                relay,
+                next_hop,
+                snr,
+                rssi,
+                size,
+                port,
+                dec,
+                *(mqtt or [0]),
+            ),
         )
     for num, role, hw in nodes:
         conn.execute(
@@ -2676,6 +2693,217 @@ def test_cli_prints_mobility_verdicts_with_evidence_and_caveat(tmp_path, capsys)
     assert "!5a5a0003           MOBILE     by signal (low confidence)  snr spread 11.25 dB" in out
     assert "    caveat: a change of a few dB over hours fits slow movement" in out
     assert "!5a5a0004           UNKNOWN    by signal  snr spread -" in out
+
+
+# ---------- via-MQTT copies ------------------------------------------------------
+#
+# Packets a gateway downlinked from MQTT and put on air, relayed to us over RF; every copy
+# carries via_mqtt. M1's MP1 (hop_start 5) mirrors a field packet: via 0x54 (MQ_BD, hl 4),
+# 0x7e (MQ_BASE, hl 3), 0xf0 (hl 2), 0x98 and 0x08 (hl 1), then 0x54 again 17 s later. M1's
+# MP2 was put on air by MQ_GW itself (hl 5, relay byte 0xc7) and relayed by MQ_BD. M2's MP3
+# came via MQ_BASE. A's packet 0x700 is ordinary RF relayed by MQ_BD, and A's 0x701 came
+# direct. MQ_GW's own 0x710 reached us only via MQTT, put on air by MQ_GW itself. MQ_BASE
+# heard our own traceroute request at -15 dB and sent nothing over RF but via-MQTT copies.
+
+M1, M2 = 0x0A0B0C11, 0x0A0B0C12
+MQ_BD, MQ_BASE, MQ_F0 = 0x6600BD54, 0x6600007E, 0x6600AAF0
+MQ_98, MQ_08, MQ_GW = 0x66000098, 0x66000008, 0x660000C7
+MP1, MP2, MP3 = 0x8BE33E42, 0x8BE33E44, 0x60F0ADF8
+BCAST = 0xFFFFFFFF
+MQTT_FRAMES = [
+    (0, M1, BCAST, MP1, 5, 4, 0x54, -12.75, -114, 90, 1, 1, 1),
+    (300, M1, BCAST, MP1, 5, 3, 0x7E, -19.5, -121, 90, 1, 1, 1),
+    (600, M1, BCAST, MP1, 5, 2, 0xF0, 6.0, -37, 90, 1, 1, 1),
+    (900, M1, BCAST, MP1, 5, 1, 0x98, -7.75, -110, 90, 1, 1, 1),
+    (1000, M1, BCAST, MP1, 5, 1, 0x08, 6.0, -31, 90, 1, 1, 1),
+    (17000, M1, BCAST, MP1, 5, 4, 0x54, -12.5, -114, 90, 1, 1, 1),
+    (60000, M1, BCAST, MP2, 5, 5, 0xC7, -9.0, -108, 90, 1, 1, 1),
+    (60400, M1, BCAST, MP2, 5, 4, 0x54, -12.0, -113, 90, 1, 1, 1),
+    (120000, M2, BCAST, MP3, 3, 2, 0x7E, -19.0, -120, 90, 1, 1, 1),
+    (180000, A, BCAST, 0x700, 3, 2, 0x54, -12.0, -112, 90, 1, 1, 0),
+    (190000, A, BCAST, 0x701, 3, 3, 0x01, -3.0, -95, 90, 1, 1, 0),
+    (220000, MQ_GW, BCAST, 0x710, 3, 3, 0xC7, -9.5, -108, 90, 1, 1, 1),
+]
+MQTT_NODES = [
+    (US, ROLE_CLIENT, 43),
+    (A, ROLE_CLIENT, 43),
+    (T, ROLE_CLIENT, 43),
+    *((n, ROLE_CLIENT, 9) for n in (M1, M2, MQ_BD, MQ_BASE, MQ_F0, MQ_98, MQ_08, MQ_GW)),
+]
+MQTT_HOPS = [(200000, US, 0x900, 0, 0, MQ_BASE, -60)]
+MQTT_REPORTS = [(200000, US, T, 0x900, 0)]
+
+
+def _mqtt_db(path: Path, frames: list[tuple] = MQTT_FRAMES) -> Path:
+    return _build(path, frames=frames, nodes=MQTT_NODES, hops=MQTT_HOPS, reports=MQTT_REPORTS)
+
+
+@pytest.fixture
+def mqtt_db(tmp_path) -> Path:
+    return _mqtt_db(tmp_path / "mqtt.db")
+
+
+def test_a_via_mqtt_copy_is_last_hop_evidence_for_its_relay(mqtt_db) -> None:
+    """Guards the RF side: MQ_BASE sent nothing of its own, but relayed MP1 and MP3 to us at -19.5
+    and -19 dB. Those via-MQTT copies are its transmissions as we measured them, so it is no
+    longer outbound-only; the counts say how many came via MQTT, and the notes say so too."""
+    with meshmap.open_db(mqtt_db) as m:
+        lq = _by(m.link_quality()["links"], "id")
+        links = m.links()
+        nodes = _by(m.nodes()["nodes"], "nodenum")
+        noise = m.noise_floor()
+    base = lq["!6600007e"]
+    assert (base["outbound_only"], base["frames"], base["relayed_frames"]) == (False, 2, 2)
+    assert (base["via_mqtt_copies"], base["snr"]["median"], base["outbound_snr"]["n"]) == (
+        2,
+        -19.25,
+        1,
+    )
+    assert lq["!6600bd54"]["via_mqtt_copies"] == 3
+    relay = {k["relay_byte"]: k for k in links["links"] if k["evidence"] == "relay"}
+    assert (relay[0x7E]["src"], relay[0x7E]["samples"], relay[0x7E]["via_mqtt_copies"]) == (
+        MQ_BASE,
+        2,
+        2,
+    )
+    assert (nodes[MQ_BASE]["neighbour"], nodes[MQ_BASE]["via_mqtt_copies"]) == (True, 2)
+    assert (noise["copies"], noise["via_mqtt_copies"]) == (9, 8)
+    mob = _by(m_mobility(mqtt_db), "nodenum")[MQ_BASE]
+    assert (mob["frames"], mob["via_mqtt_copies"]) == (2, 2)
+    assert any("includes 8 via-MQTT copies" in n for n in noise["notes"])
+    assert any("includes 10 via-MQTT copies" in n for n in links["notes"])
+
+
+def m_mobility(db: Path) -> list[dict]:
+    with meshmap.open_db(db) as m:
+        return m.mobility()["nodes"]
+
+
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [
+        ("meshmap_nodes", {}),
+        ("meshmap_links", {}),
+        ("meshmap_relays", {}),
+        ("meshmap_topology", {}),
+        ("meshmap_link_quality", {}),
+        ("meshmap_noise_floor", {}),
+        ("meshmap_mobility", {}),
+        ("meshmap_redundancy", {}),
+        ("meshmap_packet", {"sender": "!0a0b0c11", "packet_id": "0x8be33e44"}),
+    ],
+)
+def test_tool_results_with_via_mqtt_copies_satisfy_their_schemas(
+    server, mqtt_db, name, args
+) -> None:
+    result = _call(server, name, {"db": str(mqtt_db), **args})
+    assert result.is_error is False, result.content
+    assert "via_mqtt_copies" in str(result.structured_content)
+
+
+def test_origin_side_fields_ignore_via_mqtt_copies(mqtt_db) -> None:
+    """Guards the origin side: a via-MQTT copy's hop counts start at the gateway, so M1's
+    copies (MP2's even with no hops used) make it no neighbour, give it no origin hops, hop
+    starts or originated frames, and count toward nobody's direct delivery. M1 is reported as
+    seen only via MQTT. A's own packets keep their hops and direct delivery."""
+    with meshmap.open_db(mqtt_db) as m:
+        nodes = _by(m.nodes()["nodes"], "nodenum")
+        lq = _by(m.link_quality()["links"], "id")
+        red = _by(m.redundancy()["packet_list"], "packet_id")
+        top = _by(m.topology()["nodes"], "id")
+        mob = _by(m.mobility()["nodes"], "nodenum")
+        notes = m.nodes()["notes"]
+    m1 = nodes[M1]
+    assert (m1["frames_originated"], m1["via_mqtt_frames"], m1["mqtt_only"]) == (0, 8, True)
+    assert (m1["origin_hops"], m1["hop_starts"], m1["neighbour"], m1["direct"]["count"]) == (
+        [],
+        [],
+        False,
+        0,
+    )
+    assert any("1 node seen only via MQTT" in n for n in notes) is False
+    assert any("2 nodes seen only via MQTT" in n for n in notes)
+    assert (nodes[A]["origin_hops"], nodes[A]["mqtt_only"]) == ([0, 1], False)
+    assert "!0a0b0c11" not in lq and "!0a0b0c11" not in top
+    assert lq["!11110001"]["direct_delivery"] == {
+        "origin_packets": 2,
+        "direct_packets": 1,
+        "ratio": 0.5,
+    }
+    assert (red[MP2]["direct_copies"], red[MP2]["via_mqtt_copies"]) == (0, 2)
+    assert M1 not in mob
+    # MQ_GW's own 0x710 came via MQTT: no hops or relays for it as an origin.
+    assert (mob[MQ_GW]["hops_used"]["packets"], mob[MQ_GW]["relays"]) == (0, [])
+    assert lq["!660000c7"]["direct_delivery"] is None
+
+
+def test_a_via_mqtt_copy_with_no_hops_makes_its_gateway_a_neighbour(mqtt_db) -> None:
+    """Guards the gateway: MP2's copy with hop_start == hop_limit was put on air by the node its
+    relay byte (0xc7) names, MQ_GW, which is therefore a neighbour, by its relay byte; M1, the
+    origin, is not. MQ_GW originated nothing, so it has no direct delivery."""
+    with meshmap.open_db(mqtt_db) as m:
+        nodes = _by(m.nodes()["nodes"], "nodenum")
+        lq = _by(m.link_quality()["links"], "id")
+        top = m.topology()
+        packet = m.packet(M1, MP2)
+    gw = nodes[MQ_GW]
+    assert (gw["neighbour"], gw["frames_originated"], gw["relayed_copies"]) == (True, 0, 2)
+    assert (gw["via_mqtt_copies"], gw["via_mqtt_frames"], gw["mqtt_only"]) == (2, 1, False)
+    e = lq["!660000c7"]
+    assert (e["direct_frames"], e["relayed_frames"], e["direct_delivery"]) == (0, 2, None)
+    graph = _by(top["nodes"], "id")
+    assert graph["!660000c7"]["kind"] == "neighbour"
+    neighbour = {(k["source"], k["kind"]): k for k in top["links"]}
+    assert neighbour[("!660000c7", "neighbour")]["via_mqtt_copies"] == 2
+    paths = [(k["source"], k["target"]) for k in top["links"] if k["kind"] == "path"]
+    assert paths == [("!11110001", "!6600bd54")]  # A's RF packet only, none from M1
+    first = packet["copies"][0]
+    assert (first["direct"], first["relay"]["resolved"], packet["via_mqtt_copies"]) == (
+        False,
+        MQ_GW,
+        2,
+    )
+
+
+def test_a_relay_byte_heard_twice_via_mqtt_proves_no_collision(mqtt_db) -> None:
+    """Guards the repeat proof: 0x54 relayed MP1 twice, 17 s apart, with the same hop limit.
+    Over RF alone that proves two nodes share the byte; via MQTT, one gateway delivery after
+    another is relayed afresh, so it proves nothing. The copies still count as 0x54's."""
+    with meshmap.open_db(mqtt_db) as m:
+        relays = _by(m.relays()["relays"], "relay_byte")
+    assert (relays[0xC7]["resolved"], relays[0xC7]["copies"], relays[0xC7]["via_mqtt_copies"]) == (
+        MQ_GW,
+        2,
+        2,
+    )
+    bd = relays[0x54]
+    assert (bd["collision_proven"], bd["resolved"], bd["copies"], bd["via_mqtt_copies"]) == (
+        False,
+        MQ_BD,
+        4,
+        3,
+    )
+    assert (bd["airtime_ms"], bd["via_mqtt_airtime_ms"]) == (
+        round(4 * LONGFAST_106_MS, 1),
+        round(3 * LONGFAST_106_MS, 1),
+    )
+
+
+def test_cli_marks_mqtt_only_nodes_and_via_mqtt_relay_copies(mqtt_db, capsys) -> None:
+    """Guards the CLI labels: M1 is printed as mqtt-only with its via-MQTT frame count, and
+    relay byte 0x54 with how many of its copies, and how much airtime, came via MQTT."""
+    from meshtastic_mcp import __main__ as cli
+
+    out = {}
+    for cmd in ("nodes", "relays"):
+        with pytest.raises(SystemExit):
+            cli.main(["meshmap", cmd, "--db", str(mqtt_db)])
+        out[cmd] = capsys.readouterr().out
+    assert "!0a0b0c11  CLIENT       mqtt-only  originated      0" in out["nodes"]
+    assert "fail 0  via mqtt 8" in out["nodes"]
+    assert "!6600007e  CLIENT       neighbour  originated      0" in out["nodes"]
+    assert "0x54 !6600bd54 (sole_candidate)  copies 4" in out["relays"]
+    assert "  via mqtt 3 (3151.9 ms)" in out["relays"]
 
 
 # ---------- packet and redundancy -----------------------------------------------

@@ -80,6 +80,19 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
 ## Definitions
 
 - **Direct reception**: `hop_start` = `hop_limit`, heard over LoRa, not via MQTT.
+- **Via-MQTT copy**: a LoRa frame with `via_mqtt` set: a gateway took the packet from MQTT
+  and put it on air, and our radio heard it (or a relay's copy of it). Its relay byte and
+  SNR are a real RF last hop, so relay attribution, neighbours, links, link quality, noise
+  floor, mobility, relays (airtime, first, sole and redundant counts) and CRC-failed frame
+  matching all count it; results that do say how many in `via_mqtt_copies`, and `notes`
+  reads "includes N via-MQTT copies". Its hop fields describe the trip from the gateway,
+  not from the origin, so origin-side results leave it out: origin hops and `hops_used`,
+  direct reception and `direct_delivery`, `frames_originated` and paths from an origin to its
+  first relay. One exception: a via-MQTT copy with `hop_start` = `hop_limit` was transmitted
+  by the gateway itself, so it makes the node its relay byte names a neighbour (as a relayed
+  copy), never the origin. `meshmap_nodes` counts a node's via-MQTT frames in
+  `via_mqtt_frames`; `mqtt_only` is true for a node that is no neighbour and whose every frame
+  in the window came via MQTT.
 - **Relay byte**: the low byte of the last relay's node number. Byte 0 means unknown and is
   counted as `unknown_relay_copies`. Candidates are the known nodes with that low byte (the
   `node` and `nodedb` tables and traceroute hops, never our own node, even though nodedb has a
@@ -174,7 +187,8 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   with an unknown hop on either route. With `per_copy`, a reply copy addressed to us gets the
   same last hop in its `back`.
 - **Extra copies**: per (sender, packet id), every LoRa copy after the first; every copy of
-  our own packet is an echo and counts apart. MQTT frames are left out.
+  our own packet is an echo and counts apart. Via-MQTT copies count, but never as direct;
+  `mqtt_frames_excluded` counts frames not heard over LoRa.
 - **First / redundant copy**: per (sender, packet id), the earliest LoRa copy we heard is the
   first; every later one is redundant. Copies of our own packets are `self_echoes` instead.
   `sole_copies` counts first copies that were the packet's only one; `redundant_after_strong`
@@ -183,7 +197,8 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   one packet proves two nodes share the byte. `collision_proven` is then true and
   `repeat_in_packet` gives `packets` and up to three examples (`snr` and `hop_limit` per copy,
   `dt_ms` from first to last). A next-hop relay retransmits its own copy unchanged, so copies
-  with one hop limit count only when none names a next hop. The proof outranks an SNR split
+  with one hop limit count only when none names a next hop. Via-MQTT copies never count:
+  MQTT can deliver one packet twice, and a relay rebroadcasts each delivery. The proof outranks an SNR split
   as evidence that a collision exists, but does not say which nodes.
 - **Airtime**: `rx_frame.airtime_ms` when meshtasticd wrote it, else Semtech's LoRa formula
   with the session's spreading factor, bandwidth, coding rate and preamble, payload = `size` +
