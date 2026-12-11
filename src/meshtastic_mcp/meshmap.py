@@ -420,6 +420,18 @@ class _Resolver:
             if node is not None and node & 0xFF == byte and node not in self.our:
                 self.traceroute[node] += 1
         self._cache: dict[int, dict[str, Any]] = {}
+        self.eliminated: set[int] = set()  # bytes split by elimination
+
+    def notes(self) -> list[str]:
+        """What a result built on this resolver must say about its splits."""
+        if not self.eliminated:
+            return []
+        names = ", ".join(f"0x{b:02x}" for b in sorted(self.eliminated))
+        return [
+            f"relay byte {names} split by elimination: a proven collision, two candidates and"
+            " only one whose own SNR matches a cluster, so the other cluster went to the other"
+            " candidate; a third transmitter not in NodeDB cannot be ruled out"
+        ]
 
     def _candidates(self, byte: int) -> list[dict[str, Any]]:
         cands = []
@@ -487,6 +499,41 @@ class _Resolver:
             )
         if parts[0]["nodenum"] == parts[1]["nodenum"]:
             return None
+        return parts
+
+    def _eliminate(
+        self, cands: list[dict[str, Any]], clusters: list[dict[str, Any]]
+    ) -> list[dict[str, Any]] | None:
+        """For a proven collision with exactly two candidates: when only one candidate's own SNR
+        lies within SPLIT_TOLERANCE_DB of a cluster's mean, and of one cluster only, give that
+        cluster to it and the other cluster to the other candidate. None otherwise."""
+        if len(cands) != 2:
+            return None
+        hits = [
+            (abs(value - cluster["mean"]), index, c["nodenum"], source, value)
+            for index, cluster in enumerate(clusters)
+            for c in cands
+            for source, value in self._evidence_snrs(c["nodenum"])
+            if abs(value - cluster["mean"]) <= SPLIT_TOLERANCE_DB
+        ]
+        if len({h[2] for h in hits}) != 1 or len({h[1] for h in hits}) != 1:
+            return None
+        _, index, num, source, value = min(hits)
+        other = next(c["nodenum"] for c in cands if c["nodenum"] != num)
+        parts = []
+        for i, cluster in enumerate(clusters):
+            mine = i == index
+            parts.append(
+                {
+                    "cluster": i,
+                    "nodenum": num if mine else other,
+                    "node_id": node_id(num if mine else other),
+                    "evidence": source if mine else "elimination",
+                    "evidence_snr": round(value, 2) if mine else None,
+                    "copies": cluster["count"],
+                    "snr": {k: cluster[k] for k in ("mean", "min", "max")},
+                }
+            )
         return parts
 
     @staticmethod
@@ -566,13 +613,19 @@ class _Resolver:
             # The larger cluster is the main one; on a tie, the stronger.
             out["main_cluster"] = 0 if clusters[0]["count"] > clusters[1]["count"] else 1
             parts = self._split(base["candidates"], clusters)
+            eliminated = False
+            if parts is None and repeats is not None:
+                parts = self._eliminate(base["candidates"], clusters)
+                eliminated = parts is not None
             if parts is not None:
                 main = parts[out["main_cluster"]]["nodenum"]
                 out["split"] = "+".join(sorted({p["evidence"] for p in parts}))
                 out["split_nodes"] = parts
+                if eliminated:
+                    self.eliminated.add(byte)
                 if out["resolved"] != main:
                     out["resolved"], out["resolved_id"] = main, node_id(main)
-                    out["method"] = "snr_split"
+                    out["method"] = "snr_split_by_elimination" if eliminated else "snr_split"
         return out
 
     def short(self, byte: int) -> dict[str, Any]:
@@ -1177,7 +1230,7 @@ class MeshMap:
             "total": len(out),
             "truncated": len(out) > limit,
             "links": out[:limit],
-            "notes": self._notes(w),
+            "notes": self._notes(w) + resolver.notes(),
         }
 
     def _link(self, evidence: str, src: int | None, dst: int | None) -> dict[str, Any]:
@@ -1428,7 +1481,7 @@ class MeshMap:
             "total": len(out),
             "truncated": len(out) > limit,
             "relays": out[:limit],
-            "notes": notes,
+            "notes": notes + resolver.notes(),
         }
 
     def traceroutes(
@@ -1655,7 +1708,7 @@ class MeshMap:
             "node_counts": counts,
             "nodes": out_nodes,
             "links": out_links,
-            "notes": self._notes(w),
+            "notes": self._notes(w) + resolver.notes(),
         }
 
     def _neighbour(
@@ -1823,7 +1876,7 @@ class MeshMap:
             "total": len(out),
             "truncated": len(out) > limit,
             "links": out[:limit],
-            "notes": notes,
+            "notes": notes + resolver.notes(),
         }
 
     def noise_floor(

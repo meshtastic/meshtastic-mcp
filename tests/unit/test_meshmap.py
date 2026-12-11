@@ -663,6 +663,107 @@ def test_a_multi_hop_nodes_nodedb_snr_is_not_evidence_for_an_snr_split(tmp_path)
     assert f0["outlier_copies"] == 1
 
 
+# The Pi's relay byte 0xf0 in the field run on 86446bc, scaled down: d8ac (N1) is 0 hops away and
+# heard direct at +6.25 dB; 88f0 (N2) is now 1 hop away in NodeDB, so its NodeDB SNR (-19.5,
+# the last relay's) is not evidence. A traceroute ends at each, so both have evidence and the
+# byte is ambiguous. Copies via 0xf0 cluster at +6.4 (10) and -19.38 (4), and packet 30 came via
+# 0xf0 twice (+6.5 with hop limit 2, -19.75 with 1): a proven collision.
+F0_DEST = 0x01020304
+
+
+def _field_f0_db(
+    path: Path, *, proof: bool = True, third: bool = False, n1_direct_snr: float = 6.25
+) -> Path:
+    frames = [
+        (i, N1, 0xFFFFFFFF, 1 + i, 3, 3, 0xF0, n1_direct_snr, -80, 40, 1, 1) for i in range(3)
+    ]
+    frames += [
+        (100 + i, ORIG, 0xFFFFFFFF, 10 + i, 3, 2, 0xF0, snr, -85, 40, 1, 1)
+        for i, snr in enumerate([6.0, 6.25, 6.5, 6.75] * 2)
+    ]
+    frames += [
+        (200, ORIG, 0xFFFFFFFF, 30, 3, 2, 0xF0, 6.5, -84, 40, 1, 1),
+        (210, ORIG, 0xFFFFFFFF, 30 if proof else 31, 3, 1, 0xF0, -19.75, -125, 40, 1, 1),
+        (220, ORIG, 0xFFFFFFFF, 32, 3, 1, 0xF0, -19.25, -125, 40, 1, 1),
+        (230, ORIG, 0xFFFFFFFF, 33, 3, 1, 0xF0, -19.0, -125, 40, 1, 1),
+        (300, ORIG, F0_DEST, 900, 3, 2, 0xF0, 6.5, -84, 40, 1, 70),
+        (310, ORIG, F0_DEST, 901, 3, 1, 0xF0, -19.5, -125, 40, 1, 70),
+    ]
+    nodedb = [
+        (N1, "d8ac node", "d8ac", 9, ROLE_CLIENT, 0, 1, 6.25),
+        (N2, "88f0 node", "88f0", 9, ROLE_CLIENT, 1, 1, -19.5),
+    ]
+    if third:
+        nodedb.append((0x777777F0, "far f0", "77f0", 9, ROLE_CLIENT, 2, 1))
+    return _build(
+        path,
+        frames=frames,
+        nodes=[],
+        hops=[(300, ORIG, 900, 0, 0, N1, 25), (310, ORIG, 901, 0, 0, N2, -78)],
+        reports=[(300, ORIG, F0_DEST, 900, 0), (310, ORIG, F0_DEST, 901, 0)],
+        nodedb=nodedb,
+    )
+
+
+def test_a_proven_collision_with_one_matched_candidate_splits_by_elimination(tmp_path) -> None:
+    """Guards the elimination split: with a repeat proving two transmitters, two candidates and
+    only d8ac's own SNR matching a cluster, the -19.38 dB cluster goes to 88f0. 88f0's 1-hop
+    NodeDB SNR is still not evidence, so its cluster's evidence is `elimination`; a note says a
+    third transmitter cannot be ruled out, and topology has no relay:0xf0 node."""
+    with meshmap.open_db(_field_f0_db(tmp_path / "f0.db")) as db:
+        r = db.relays()
+        topo = db.topology()
+        links = db.links()
+    f0 = _by(r["relays"], "relay_byte")[0xF0]
+    assert f0["collision_proven"] is True
+    assert [c["count"] for c in f0["snr_clusters"]] == [4, 10]
+    assert {c["nodenum"] for c in f0["candidates"]} == {N1, N2}
+    assert (f0["resolved"], f0["method"], f0["split"]) == (
+        N1,
+        "snr_split_by_elimination",
+        "direct_snr+elimination",
+    )
+    assert [
+        (s["nodenum"], s["copies"], s["evidence"], s["evidence_snr"]) for s in f0["split_nodes"]
+    ] == [(N2, 4, "elimination", None), (N1, 10, "direct_snr", 6.25)]
+    assert f0["outlier_copies"] == 0
+    for result in (r, topo, links):
+        assert any("0xf0 split by elimination" in n for n in result["notes"])
+    ids = {n["id"] for n in topo["nodes"]}
+    assert "relay:0xf0" not in ids and {"!0e807cf0", "!e66788f0"} <= ids
+    nb = {k["source"]: k for k in topo["links"] if k["kind"] == "neighbour"}
+    assert (nb["!e66788f0"]["frames"], nb["!e66788f0"]["snr"]["mean"]) == (4, -19.38)
+
+
+@pytest.mark.parametrize(
+    ("proof", "third", "n1_direct_snr"),
+    [(False, False, 6.25), (True, True, 6.25), (True, False, -19.0)],
+)
+def test_elimination_needs_a_proof_two_candidates_and_one_matched_cluster(
+    tmp_path, proof, third, n1_direct_snr
+) -> None:
+    """Guards the elimination split's conditions: without a repeat in one packet, with a third
+    candidate ending in 0xf0, or when d8ac's own SNRs match both clusters (NodeDB +6.25, direct
+    frames -19), the byte stays ambiguous and unsplit."""
+    db_path = _field_f0_db(
+        tmp_path / "f0.db", proof=proof, third=third, n1_direct_snr=n1_direct_snr
+    )
+    with meshmap.open_db(db_path) as db:
+        r = db.relays()
+        topo = db.topology()
+    f0 = _by(r["relays"], "relay_byte")[0xF0]
+    assert f0["collision_proven"] is proof
+    assert len(f0["candidates"]) == (3 if third else 2)
+    assert (f0["resolved"], f0["method"], f0["split"], f0["split_nodes"]) == (
+        None,
+        "ambiguous",
+        None,
+        None,
+    )
+    assert "relay:0xf0" in {n["id"] for n in topo["nodes"]}
+    assert not any("split by elimination" in n for n in r["notes"])
+
+
 def test_our_own_nodedb_row_names_us_and_is_never_a_candidate(pi_db) -> None:
     with meshmap.open_db(pi_db) as db:
         topo = db.topology()
@@ -1864,6 +1965,19 @@ def test_tool_results_on_corrupt_frames_satisfy_their_schemas(
     assert result.is_error is False, result.content
     if name == "meshmap_corrupt":
         assert result.structured_content["tiers"]["matched"] == 4
+
+
+@pytest.mark.parametrize(
+    "name", ["meshmap_relays", "meshmap_links", "meshmap_topology", "meshmap_link_quality"]
+)
+def test_tool_results_with_an_elimination_split_satisfy_their_schemas(
+    server, tmp_path, name
+) -> None:
+    """Guards the output schemas of a split by elimination: evidence `elimination` with a null
+    evidence_snr, and method snr_split_by_elimination."""
+    result = _call(server, name, {"db": str(_field_f0_db(tmp_path / "f0.db"))})
+    assert result.is_error is False, result.content
+    assert "split by elimination" in str(result.structured_content["notes"])
 
 
 def test_snapshot_tool_result_satisfies_its_schema(server, mm_db, tmp_path) -> None:

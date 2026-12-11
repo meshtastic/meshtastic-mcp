@@ -90,7 +90,7 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   3. `nodedb_direct`: exactly one candidate has a nodedb row with `hops_away` 0 and
      `heard_rf` 1.
   4. `sole_candidate`: exactly one candidate.
-  5. `snr_split`: see below.
+  5. `snr_split` or `snr_split_by_elimination`: see below.
   6. `ambiguous` (several, none settled) or `no_candidate`: `resolved` is null.
 
   `possible_collision` is true when the byte's SNRs split into two clusters at a gap of at
@@ -103,7 +103,11 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   evidence used (`nodedb_snr`, `direct_snr`, or both joined by `+`), `split_nodes` gives each
   node's cluster and copies, `resolved` is the larger cluster's node, links and topology
   attribute each copy to its cluster's node, and `method` becomes `snr_split` if no earlier
-  rule had named that node. Unsplit, `outlier_copies` (relays) and `outlier_frames` (topology
+  rule had named that node. When the collision is proven (see Repeat in packet), the byte has
+  exactly two candidates and only one of them has its own SNR within 3 dB of a cluster (of one
+  cluster only), the other cluster goes to the other candidate: its evidence is `elimination`
+  (`evidence_snr` null) and `method` becomes `snr_split_by_elimination`. A third transmitter
+  missing from NodeDB cannot be ruled out, and `notes` says so. Unsplit, `outlier_copies` (relays) and `outlier_frames` (topology
   links) count the copies outside the larger cluster, and the link's `snr` leaves them out.
   `our_byte` is true when the byte equals our own node's low byte; our radio does not hear
   itself, so that is another node.

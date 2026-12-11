@@ -29,7 +29,10 @@ All notable changes are documented here. Format loosely follows
   bucket. `meshmap_relays`, `meshmap_links` and `meshmap_topology` report `collision_proven`
   with `repeat_in_packet` when one relay byte carried two copies of one packet; relays add
   `sole_copies` and `redundant_after_strong` and take airtime from `rx_frame.airtime_ms` when
-  set; `meshmap_nodes` flags `all_undecoded` senders (a channel or key we do not share).
+  set; `meshmap_nodes` flags `all_undecoded` senders (a channel or key we do not share). A
+  byte with a proven collision, two candidates and only one whose own SNR matches a cluster
+  is split by elimination (`snr_split_by_elimination`), with a note that a third node missing
+  from NodeDB cannot be ruled out.
 - **MeshMap CRC-failed frames** - `meshmap_corrupt` (`meshmap corrupt`) reads the frames
   meshtasticd logs to `rx_corrupt` when they fail the LoRa CRC. A frame is `matched` to its
   packet only when a good copy with an encrypted `payload` confirms it bit for bit, leaving out

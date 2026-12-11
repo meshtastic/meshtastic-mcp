@@ -103,7 +103,8 @@ def meshmap_links(
 
     `direct` links are senders heard with no hops taken. `relay` links name the last relay
     of a relayed frame by its one-byte relay byte; `src` is the node it resolves to and
-    `method` says how (traceroute, direct_sender, nodedb_direct, sole_candidate, snr_split),
+    `method` says how (traceroute, direct_sender, nodedb_direct, sole_candidate, snr_split,
+    snr_split_by_elimination),
     or null with method ambiguous / no_candidate. `possible_collision` flags a byte that looks
     like two nodes, and `collision_proven` with `repeat_in_packet` a byte that relayed one
     packet twice; a byte split by SNR (`split`, `split_nodes`) gives one link per node.
