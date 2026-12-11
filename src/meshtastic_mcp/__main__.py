@@ -639,7 +639,8 @@ def _fmt_pos(p: dict | None) -> str:
     if p["age_s"] is not None:
         age = f", {p['age_s'] / 60:.0f} min old" if p["age_s"] < 3600 else ""
         age = age or f", {p['age_s'] / 3600:.1f} h old"
-    return f"  at {at}{err} ({p['source']}{age})"
+    ahead = ", clock ahead" if p["clock_ahead"] else ""
+    return f"  at {at}{err} ({p['source']}{age}{ahead})"
 
 
 def _decimals(x: float) -> int:

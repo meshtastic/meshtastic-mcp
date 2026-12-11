@@ -267,7 +267,11 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   NodeDB's stored one (`source` `position` or `nodedb`); ours is always our NodeDB row.
   `nodes` and `topology` nodes carry it as `position`: degrees, `altitude`, `precision_bits`,
   `uncertainty_m`, `location_source_name`, `ground_speed`, `rx_time_ms`, `fix_time_ms` and
-  `age_s` (before the window's end, else the newest frame). Older v1 files whose `position`
+  `age_s` (before the window's end, else the newest frame; from `rx_time_ms`, and for NodeDB's
+  from `fix_time_ms`). `clock_ahead` is true when `fix_time_ms` is more than 10 minutes after
+  `rx_time_ms`, or for NodeDB's after the snapshot's `updated_at`: the sender's clock is wrong,
+  so NodeDB's age counts from `updated_at` instead (CLI: "clock ahead"). Fixes are ordered by
+  `rx_time_ms`, never by fix time. Older v1 files whose `position`
   table has no `packet_id`, or whose `nodedb` has no position columns, read as no positions.
 - **Precision**: the firmware truncates a position to `precision_bits` p
   (PositionPrecision.cpp `truncateCoordinate`): it keeps the top p bits of `latitude_i` and

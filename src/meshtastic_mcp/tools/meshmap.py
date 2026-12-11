@@ -82,7 +82,9 @@ def meshmap_nodes(
     `position` is its latest
     position: its newest position packet in the window, else NodeDB's stored one (`source`),
     as degrees with `precision_bits`, `uncertainty_m` (how far the truncated position can lie
-    from the true one) and `age_s`; null if none.
+    from the true one) and `age_s`; null if none. `clock_ahead`: its fix time is over 10 min
+    after we received it (NodeDB's: after the snapshot), so the sender's clock is wrong and the
+    age counts from the receive (snapshot) time.
 
     Returns `{window_start_ms, window_end_ms, total, truncated, nodes: [{nodenum, node_id,
     role_name, hw_model_name, long_name, short_name, nodedb_last_heard_ms, first_heard_ms,
@@ -90,7 +92,7 @@ def meshmap_nodes(
     direct: {count, snr, rssi}, decode_failures, packets, undecoded_packets, all_undecoded,
     hop_starts, pre_2_3, neighbour, transmitted, relayed_copies, origin_hops, position:
     {source, latitude, longitude, altitude, precision_bits, uncertainty_m,
-    location_source_name, age_s}}], notes}`.
+    location_source_name, clock_ahead, age_s}}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601

@@ -120,7 +120,9 @@ is set, and treat an edge with a handful of samples as unconfirmed.
   `asymmetry_db` (median inbound SNR minus median outbound SNR, how it heard us in our
   traceroutes; check `n`).
 - Positions: `meshmap_nodes()` and `meshmap_topology()` nodes carry `position` (latest, in
-  degrees, with `uncertainty_m` from `precision_bits` and `age_s`) for a map;
+  degrees, with `uncertainty_m` from `precision_bits` and `age_s`) for a map; `clock_ahead:
+  true` means the sender's fix time ran over 10 min past our receive time, so trust `age_s`
+  (from the receive or snapshot time), not `fix_time_ms`;
   `meshmap_link_quality()` gives `distance_m` ± `distance_uncertainty_m` from us (with
   `distance_note: "same or adjacent precision cell"` once the uncertainty reaches the distance:
   report "within ~N km", never the bare distance) and

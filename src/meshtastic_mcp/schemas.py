@@ -589,9 +589,19 @@ class MeshmapPosition(TypedDict):
     ground_speed: Annotated[int | None, Field(description="m/s; position packets only")]
     rx_time_ms: Annotated[int | None, Field(description="when we heard it; null from NodeDB")]
     fix_time_ms: Annotated[int | None, Field(description="the sender's own fix time")]
+    clock_ahead: Annotated[
+        bool,
+        Field(
+            description="fix_time_ms is more than 10 min after rx_time_ms (NodeDB: after the"
+            " snapshot's updated_at): the sender's clock is ahead"
+        ),
+    ]
     age_s: Annotated[
         float | None,
-        Field(description="seconds before the window's end (rx time, else fix time)"),
+        Field(
+            description="seconds before the window's end, from rx_time_ms; NodeDB's from"
+            " fix_time_ms, or from the snapshot's updated_at when clock_ahead"
+        ),
     ]
 
 

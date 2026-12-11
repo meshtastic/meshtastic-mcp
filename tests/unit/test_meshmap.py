@@ -128,11 +128,12 @@ def _build(
             (*pos, num),
         )
     # (dt_ms, nodenum, packet_id, latitude_i, longitude_i, precision_bits, location_source,
-    #  ground_speed)
-    for dt, num, pid, lat, lon, bits, source, speed in positions:
+    #  ground_speed[, pos_time s, default 2 s before receipt])
+    for dt, num, pid, lat, lon, bits, source, speed, *rest in positions:
+        pos_time = rest[0] if rest else (T0 + dt) // 1000 - 2
         conn.execute(
             "INSERT INTO position VALUES (?, ?, ?, ?, ?, ?, 12, ?, ?, ?)",
-            (num, pid, T0 + dt, (T0 + dt) // 1000 - 2, lat, lon, bits, source, speed),
+            (num, pid, T0 + dt, pos_time, lat, lon, bits, source, speed),
         )
     for dt, snd, dst, pid, hs, hl, relay, snr, rssi, size, dec, port in frames:
         next_hop = None if hs is None else 0
@@ -2121,6 +2122,56 @@ def test_a_distance_no_larger_than_its_uncertainty_is_noted(uncertainty, note) -
     assert meshmap.MeshMap._distance(here, here)["distance_note"] is None
 
 
+@pytest.mark.parametrize(("ahead_s", "clock_ahead"), [(600, False), (601, True), (100_800, True)])
+def test_a_fix_time_ahead_of_its_receipt_marks_the_senders_clock(
+    tmp_path, ahead_s, clock_ahead
+) -> None:
+    """Guards clock_ahead on position packets: a fix time more than 10 min after we received
+    it (here up to 28 h, as one field node sent) is a clock running ahead; exactly 10 min is
+    not. The age counts from the receipt either way."""
+    sent = (T0 + 900) // 1000 + ahead_s
+    db = _build(
+        tmp_path / "pos.db",
+        nodedb=POS_NODEDB,
+        nodedb_positions=POS_STORED,
+        positions=[(900, R1, 9002, L + 200_000, L, None, 2, None, sent)],
+    )
+    with meshmap.open_db(db) as m:
+        r1 = _by(m.nodes()["nodes"], "nodenum")[R1]["position"]
+    assert (r1["clock_ahead"], r1["fix_time_ms"], r1["age_s"]) == (clock_ahead, sent * 1000, 20.1)
+
+
+@pytest.mark.parametrize(
+    ("ahead_s", "clock_ahead", "age_s"), [(600, False, -579.0), (601, True, 21.0)]
+)
+def test_a_nodedb_fix_time_ahead_of_the_snapshot_ages_from_the_snapshot(
+    tmp_path, ahead_s, clock_ahead, age_s
+) -> None:
+    """Guards clock_ahead on NodeDB positions: A's stored position_time more than 10 min after
+    the snapshot's updated_at (T0) is a clock running ahead, and its age counts from the
+    snapshot, 21 s before the newest frame. Up to 10 min ahead it is taken as is."""
+    stored = {**POS_STORED, A: (L, L + 300_000, 30, T0 // 1000 + ahead_s, 1, 13)}
+    db = _build(tmp_path / "pos.db", nodedb=POS_NODEDB, nodedb_positions=stored)
+    with meshmap.open_db(db) as m:
+        a = _by(m.nodes()["nodes"], "nodenum")[A]["position"]
+    assert (a["source"], a["clock_ahead"], a["age_s"]) == ("nodedb", clock_ahead, age_s)
+
+
+def test_a_fix_with_a_clock_ahead_does_not_become_the_latest(tmp_path, capsys) -> None:
+    """Guards mobility's ordering: STAY's first fix claims a time 28 h on, its second a true
+    one. Fixes are ordered by when we received them, so the second is the latest, and the CLI
+    marks a fix whose clock is ahead."""
+    from meshtastic_mcp import __main__ as cli
+
+    positions = [_fix(0, STAY, 1, ahead_s=100_800), _fix(2, STAY, 2)]
+    latest = _mobility(tmp_path / "m.db", positions=positions)[STAY]["position"]["latest"]
+    assert (latest["rx_time_ms"], latest["clock_ahead"]) == (T0 + H0 + 2 * H_MS + 5000, False)
+    db = _mobility_db(tmp_path / "n.db", positions=[_fix(0, STAY, 1, ahead_s=100_800)])
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "nodes", "--db", str(db)])
+    assert " (position, 3.0 h old, clock ahead)" in capsys.readouterr().out
+
+
 def test_a_database_with_the_old_position_layout_reads_without_positions(tmp_path) -> None:
     """Guards pre-release v1 files: a position table keyed by rx_time and a nodedb with no
     position columns read as no positions, not an error."""
@@ -2462,9 +2513,14 @@ def test_a_node_gone_quiet_that_still_heard_us_says_so(tmp_path) -> None:
     assert nodes[STAY]["heard_us_after"] is None
 
 
-def _fix(hour: int, num: int, pid: int, north: int = 0, bits=None, source=2, speed=None):
-    """A position row in `hour` of the mobility capture, `north` 1e-7 degree north of L."""
-    return (H0 + hour * H_MS + 5000, num, pid, L + north, L, bits, source, speed)
+def _fix(
+    hour: int, num: int, pid: int, north: int = 0, bits=None, source=2, speed=None, ahead_s=None
+):
+    """A position row in `hour` of the mobility capture, `north` 1e-7 degree north of L; with
+    `ahead_s`, its fix time that many seconds after we received it."""
+    dt = H0 + hour * H_MS + 5000
+    row = (dt, num, pid, L + north, L, bits, source, speed)
+    return row if ahead_s is None else (*row, (T0 + dt) // 1000 + ahead_s)
 
 
 @pytest.mark.parametrize(

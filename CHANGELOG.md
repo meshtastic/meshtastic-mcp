@@ -61,7 +61,8 @@ All notable changes are documented here. Format loosely follows
   POSITION_APP packet, and NodeDB's stored position in `nodedb`) and drops the unused `link`
   table and `node.mobility` columns; `meshmap_nodes` and `meshmap_topology` nodes carry each
   node's latest `position` (degrees, `precision_bits`, `uncertainty_m` from the firmware's
-  truncation, source, age), `meshmap_link_quality` and topology links give `distance_m` ±
+  truncation, source, age, and `clock_ahead` when the sender's fix time is over 10 min past
+  our receive or snapshot time, whose age then counts from that time), `meshmap_link_quality` and topology links give `distance_m` ±
   `distance_uncertainty_m` (and `distance_note` "same or adjacent precision cell" once the
   uncertainty reaches the distance; the CLI prints "within ~N km" then, and otherwise rounds
   the distance to the uncertainty), link quality adds `fspl_db` beside `rssi_median` (a

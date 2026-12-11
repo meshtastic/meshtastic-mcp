@@ -89,6 +89,9 @@ FIXED_ROLES = frozenset({"ROUTER", "ROUTER_LATE", "CLIENT_BASE"})
 POSITION_SLACK_M = 30.0
 SAME_CELL_NOTE = "same or adjacent precision cell"  # distance_uncertainty_m >= distance_m
 LOC_MANUAL = 1  # meshtastic_Position_LocSource LOC_MANUAL: set by hand
+# A fix time this far after we received it (or after the NodeDB snapshot) is a sender clock
+# running ahead: ages count from the receive (snapshot) time instead.
+CLOCK_AHEAD_S = 600
 EARTH_RADIUS_M = 6_371_008.8  # mean Earth radius
 METRES_PER_DEGREE = math.pi * EARTH_RADIUS_M / 180
 SPEED_OF_LIGHT_M_S = 299_792_458.0
@@ -1163,7 +1166,7 @@ class MeshMap:
             if self.has_nodedb_positions:
                 for r in self._rows(
                     "SELECT nodenum, latitude_i, longitude_i, altitude, position_time,"
-                    " location_source, precision_bits FROM nodedb"
+                    " location_source, precision_bits, updated_at FROM nodedb"
                     " WHERE latitude_i IS NOT NULL AND longitude_i IS NOT NULL"
                     " AND NOT (latitude_i = 0 AND longitude_i = 0)"
                 ):
@@ -1175,14 +1178,20 @@ class MeshMap:
         return w.end if w.end is not None else self.newest_ms()
 
     def _fix(self, r: sqlite3.Row, ref_ms: int | None) -> dict[str, Any]:
-        """A `position` or `nodedb` row as degrees, with its precision, source and age."""
+        """A `position` or `nodedb` row as degrees, with its precision, source and age. A fix
+        time more than CLOCK_AHEAD_S after the receive time (NodeDB: the snapshot's) is a clock
+        running ahead: `clock_ahead`, and the age counts from that time instead."""
         lat = r["latitude_i"] * 1e-7
         columns = r.keys()  # a sqlite3.Row's `in` tests values, not columns
         from_position = "packet_id" in columns
         rx_ms = r["rx_time_ms"] if from_position else None
         fix_s = r["pos_time"] if from_position else r["position_time"]
         fix_ms = fix_s * 1000 if fix_s else None
-        seen = rx_ms if rx_ms is not None else fix_ms
+        known_ms = rx_ms if from_position else r["updated_at"]
+        ahead = (
+            fix_ms is not None and known_ms is not None and fix_ms > known_ms + CLOCK_AHEAD_S * 1000
+        )
+        seen = rx_ms if rx_ms is not None else known_ms if ahead else fix_ms
         return {
             "source": "position" if from_position else "nodedb",
             "latitude": round(lat, 7),
@@ -1195,6 +1204,7 @@ class MeshMap:
             "ground_speed": r["ground_speed"] if from_position else None,
             "rx_time_ms": rx_ms,
             "fix_time_ms": fix_ms,
+            "clock_ahead": ahead,
             "age_s": None if seen is None or ref_ms is None else round((ref_ms - seen) / 1000, 1),
         }
 
