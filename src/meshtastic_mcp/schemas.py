@@ -1335,8 +1335,13 @@ class MeshmapMobilityNode(TypedDict):
         Field(description="the verdict from SNR / RSSI and hops alone"),
     ]
     basis: Annotated[
-        Literal["position", "location_source", "signal"],
-        Field(description="what decided `verdict`"),
+        Literal["position", "speed", "location_source", "signal", "signal+speed"],
+        Field(
+            description="what decided `verdict`: position (fixes apart, or agreeing fixes finer"
+            " than coarse_precision_bits); speed (a sustained ground speed); location_source"
+            " (LOC_MANUAL); signal; signal+speed (the signal, with ground speeds weighed: set"
+            " aside as jitter or not sustained, or backing a mobile signal)"
+        ),
     ]
     confidence: Annotated[
         Literal["high", "medium", "low"] | None,

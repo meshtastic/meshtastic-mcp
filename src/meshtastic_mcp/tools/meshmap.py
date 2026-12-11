@@ -412,11 +412,14 @@ def meshmap_mobility(
     (`signal_flat`: at least `flat_min_buckets` (4) counted buckets, `trend_r2` under
     `flat_max_r2` (0.3), `drift_db` at most `flat_max_db` (2)); a ground speed never makes a
     node `mobile`, and one that is not sustained, or comes with a flat signal (GPS jitter), is
-    only noted in `evidence`; two or more fixes that agree is `stationary` to their precision;
-    a position set by hand (LOC_MANUAL) is `stationary` unless the signal says `mobile`.
-    `confidence` qualifies `verdict`: a ground speed's is at most `medium`. At
-    `coarse_precision_bits` (16) or coarser, `evidence` says the position cannot show
-    movement within its cell.
+    only noted in `evidence`; two or more fixes finer than `coarse_precision_bits` (16) that
+    agree is `stationary` to their precision; a position set by hand (LOC_MANUAL) is
+    `stationary` unless the signal says `mobile`. `confidence` qualifies `verdict`: a ground
+    speed's is at most `medium`. A signal alone never makes a node `mobile`: without a fix
+    that moved, a hop change or a sustained speed it is `drifting` at most `medium`. At
+    `coarse_precision_bits` or coarser, position is never the `basis` (`signal`, or
+    `signal+speed` when speeds were weighed) and the caveat says it cannot show movement
+    within its cell.
 
     Returns `{bucket_s, thresholds, total, truncated, nodes: [{id, short_name, role_name,
     role_hint, verdict, confidence, signal_confidence, caveat, evidence, metric, saturated,

@@ -172,7 +172,10 @@ it arrives. `meshmap_nodes` and `meshmap_topology` carry `mqtt_gateways` per nod
   30 m are `mobile`, fixes that agree `stationary` to their precision. A ground speed counts
   only as a median above 1 m/s over 3+ fixes and a signal that is not flat (`signal_flat`),
   then `drifting` at most `medium`; on a flat signal it is GPS jitter. At 16 precision bits
-  or fewer the position cannot show movement within its cell.
+  or fewer the position cannot show movement within its cell, so it is never the `basis`
+  (`signal`, or `signal+speed` when speeds were weighed). A signal alone never makes a node
+  `mobile`: without a fix that moved, a hop change or a sustained speed it is `drifting` at
+  most `medium`.
 - `meshmap_reach(tz_offset_min=...)` counts senders heard directly by local hour and
   distance band (default <10, 10-40, >=40 km): far bands filling at night are long-range
   propagation (e.g. a temperature inversion). Relayed copies do not count; `band_uncertain`

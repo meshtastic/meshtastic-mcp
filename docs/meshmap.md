@@ -345,16 +345,28 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   | --- | --- | --- |
   | two fixes further apart than their `uncertainty_m` plus `position_slack_m` (a still receiver's GPS wander) | `mobile` | `high` |
   | a sustained ground speed (median above `speed_sustained_m_s` over at least `speed_min_fixes` fixes reporting one) and `signal_flat` false | `drifting`; `mobile` stays `mobile` by signal | `medium`; `low` on a `low` or unknown signal |
-  | two or more fixes that agree | `stationary` to their precision | `high`; `medium` at `coarse_precision_bits` or coarser, or when the signal says `drifting` or `mobile` |
+  | two or more fixes finer than `coarse_precision_bits` that agree | `stationary` to their precision | `high`; `medium` when the signal says `drifting` or `mobile` |
   | latest position (fix, else NodeDB's) with `location_source` LOC_MANUAL | `stationary`, unless the signal says `mobile` | `medium`; `low` on a `low` signal |
-  | none of these (`basis` `signal`) | `signal_verdict` | `signal_confidence`; at most `medium` when `drifting` with `role_hint` `fixed` |
+  | none of these (`basis` `signal`; `signal+speed` when ground speeds were weighed and set aside) | `signal_verdict` | `signal_confidence` |
 
-  A ground speed never makes a node `mobile`. One that is not sustained is ignored, and
-  `evidence` says so. With `signal_flat` true, reported speeds are GPS jitter: `evidence`
-  says "GPS speed reports inconsistent with a flat signal (likely jitter)" with the maximum
-  and median. At `coarse_precision_bits` or coarser, `evidence` says the position cannot show
-  movement within its cell, so below that a ground speed is the only position input. A
-  speed `drifting` carries a caveat that a still GPS can report a speed. `position` gives the
+  `basis` is one of `position`, `speed`, `location_source`, `signal`, `signal+speed`.
+  `mobile` needs a fix that moved, a change in the fewest hops per bucket, or a sustained
+  ground speed behind it. A `mobile` signal with none of these is `drifting` at most, at most
+  `medium`, with the caveat "its signal alone says mobile; with no position, hop change or
+  sustained ground speed behind it, drifting at most". A `mobile` signal backed by a
+  sustained speed stays `mobile` (`signal+speed`) at most `medium`; one backed by a hop change
+  keeps `signal_confidence`. A `drifting` verdict on the signal with `role_hint` `fixed` is at
+  most `medium` and adds "fixed role: likely propagation (e.g. diurnal)", however large the
+  change.
+
+  A ground speed never makes a node `mobile` on its own. One that is not sustained is
+  ignored, and `evidence` says so. With `signal_flat` true, reported speeds are GPS jitter:
+  `evidence` says "GPS speed reports inconsistent with a flat signal (likely jitter)" with
+  the maximum and median. At `coarse_precision_bits` or coarser, position is never the basis:
+  fixes that agree add "its N fixes agree within ±X m (precision B bits)" to `evidence`, and
+  the caveat says the position cannot show movement within its cell, so below that a ground
+  speed is the only position input. A speed `drifting` carries a caveat that a still GPS can
+  report a speed. `position` gives the
   fix count, the latest position, `moved_m` against `allowed_m` for the pair furthest beyond,
   `max_ground_speed`, `median_ground_speed` and `speed_fixes` (fixes that report one). The
   CLI prints `confidence` after the basis.

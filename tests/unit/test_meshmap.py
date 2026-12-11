@@ -2528,7 +2528,7 @@ def test_a_database_with_the_old_position_layout_reads_without_positions(tmp_pat
 # - FEW: 4 frames in hour 0 and `few_second` in hour 1: under 3 frames is not an hour.
 # - SAT (CLIENT_BASE): SNR +6, +6.5, +10, +6 (saturated; 4 dB) but RSSI -40, -41, -40.5,
 #   -40: stationary on RSSI.
-# - HOPPER: -6 every hour, its own packets direct in hours 0-1 and only via STAY in hours 2-3
+# - HOPPER: -6 every hour (`hopper_snr`), its own packets direct in hours 0-1 and only via STAY in hours 2-3
 #   (`hopper_via` an hour), when it is heard relaying STAY's packets: the fewest hops changes,
 #   so drifting.
 # - SILENT: -17 in hours 0-1, then nothing; our traceroute in hour 3 shows it heard us at -13.
@@ -2547,6 +2547,7 @@ def _mobility_db(
     mover_last: float = -14.25,
     few_second: int = 2,
     hopper_via: int = 4,
+    hopper_snr: tuple[float, float, float, float] = (-6.0, -6.0, -6.0, -6.0),
     positions: list[tuple] = (),
     nodedb_positions: dict[int, tuple] | None = None,
     extra: dict[int, list[float]] | None = None,
@@ -2594,10 +2595,10 @@ def _mobility_db(
     for h, (m, r) in enumerate([(6.0, -40.0), (6.5, -41.0), (10.0, -40.5), (6.0, -40.0)]):
         hour(h, SAT, m, rssi=[r - 0.5, r, r, r + 0.5])
     for h in (0, 1):
-        hour(h, HOPPER, -6.0)
+        hour(h, HOPPER, hopper_snr[h])
     for h in (2, 3):
         # HOPPER relays STAY's packets (its own transmissions), and its own packets come via STAY.
-        hour(h, STAY, -6.0, relay=HOPPER & 0xFF, packet=stay_packets[h], hops=1)
+        hour(h, STAY, hopper_snr[h], relay=HOPPER & 0xFF, packet=stay_packets[h], hops=1)
         hour(h, HOPPER, {2: -4.75, 3: -5.25}[h], n=hopper_via, relay=STAY & 0xFF, hops=1)
     for h in (0, 1):
         hour(h, SILENT, -17.0)
@@ -2640,13 +2641,14 @@ def _mobility(path: Path, **kw) -> dict:
 
 def test_mobility_judges_each_neighbour_from_its_hourly_median_snr(tmp_path) -> None:
     """Guards the verdicts: a 0.75 dB spread is stationary, 3.25 dB drifting with the caveat
-    that it may be propagation (for a ROUTER, likely so), 11.25 dB mobile, and
-    one hour with three or more frames unknown. Moving nodes sort first."""
+    that it may be propagation (for a ROUTER, likely so), 11.25 dB mobile by signal but, with
+    no position or hop change behind it, drifting, and one hour with three or more frames
+    unknown. Moving nodes sort first."""
     with meshmap.open_db(_mobility_db(tmp_path / "m.db")) as db:
         r = db.mobility()
     nodes = _by(r["nodes"], "nodenum")
     assert [n["verdict"] for n in r["nodes"]] == [
-        "mobile",
+        "drifting",
         "drifting",
         "drifting",
         "stationary",
@@ -2681,7 +2683,12 @@ def test_mobility_judges_each_neighbour_from_its_hourly_median_snr(tmp_path) -> 
     assert (drift["role_hint"], drift["confidence"]) == ("fixed", "medium")
 
     mover = nodes[MOVER]
-    assert (mover["verdict"], mover["spread_db"], mover["caveat"]) == ("mobile", 11.25, None)
+    assert (mover["signal_verdict"], mover["verdict"], mover["spread_db"]) == (
+        "mobile",
+        "drifting",
+        11.25,
+    )
+    assert mover["caveat"] == meshmap.SIGNAL_ONLY_NOTE
     assert mover["evidence"][0] == (
         "bucket median SNR spans 11.25 dB (-14.25 to -3) over 3 buckets, trend -5.62 dB/h"
         " (11.25 dB across them)"
@@ -2719,8 +2726,9 @@ def test_mobility_judges_each_neighbour_from_its_hourly_median_snr(tmp_path) -> 
 def test_mobility_thresholds_sit_where_the_docs_say(tmp_path, kw, node, verdict) -> None:
     """Guards each threshold from both sides: a 3.0 dB spread is still stationary and 3.25 dB
     drifting; 10.0 dB is still drifting and 10.25 dB mobile; an hour of 3 frames counts and
-    one of 2 does not, for SNR and for the fewest hops alike."""
-    assert _mobility(tmp_path / "m.db", **kw)[node]["verdict"] == verdict
+    one of 2 does not, for SNR and for the fewest hops alike. These are the signal's verdicts
+    (`signal_verdict`), before a signal alone is held to drifting."""
+    assert _mobility(tmp_path / "m.db", **kw)[node]["signal_verdict"] == verdict
 
 
 BAND, FIELD_1198, FIELD_BD54, FLAT = 0x5A5A0008, 0x5A5A1198, 0x5A5ABD54, 0x5A5A0009
@@ -2888,14 +2896,15 @@ def _fix(
             "drifting",
             "high",
         ),
-        # At 16 bits each fix is within 515.3 m: 1060.6 m with the 30 m slack is still put...
+        # At 16 bits each fix is within 515.3 m: 1060.6 m with the 30 m slack is no movement,
+        # and fixes that coarse cannot be the basis: the signal decides...
         (
             {"positions": [_fix(0, STAY, 1, 0, 16), _fix(2, STAY, 2, 95_000, 16)]},
             STAY,
             "stationary",
-            "position",
+            "signal",
             "stationary",
-            "medium",
+            "high",
         ),
         # ...and 1067.5 m is movement.
         (
@@ -2906,7 +2915,16 @@ def _fix(
             "stationary",
             "high",
         ),
-        # Full-precision fixes that agree with a steady signal: a confident stationary...
+        # Full-precision fixes, or 17 bits, that agree with a steady signal: a confident
+        # stationary...
+        (
+            {"positions": [_fix(0, STAY, 1, 0, 17), _fix(2, STAY, 2, 0, 17)]},
+            STAY,
+            "stationary",
+            "position",
+            "stationary",
+            "high",
+        ),
         (
             {"positions": [_fix(0, STAY, 1), _fix(2, STAY, 2)]},
             STAY,
@@ -2915,7 +2933,8 @@ def _fix(
             "stationary",
             "high",
         ),
-        # ...but not when the signal disagrees: DRIFT's SNR drifts, at full precision or 16 bits.
+        # ...but not when the signal disagrees: DRIFT's SNR drifts. At 16 bits its fixes cannot
+        # be the basis, and the ROUTER's drifting signal decides.
         (
             {"positions": [_fix(0, DRIFT, 1), _fix(3, DRIFT, 2)]},
             DRIFT,
@@ -2927,17 +2946,18 @@ def _fix(
         (
             {"positions": [_fix(0, DRIFT, 1, 0, 16), _fix(3, DRIFT, 2, 0, 16)]},
             DRIFT,
-            "stationary",
-            "position",
+            "drifting",
+            "signal",
             "drifting",
             "medium",
         ),
-        # One fix with a ground speed: too few fixes to sustain it, so the signal decides.
+        # One fix with a ground speed: too few fixes to sustain it, so the signal decides, the
+        # speed weighed and set aside.
         (
             {"positions": [_fix(1, STAY, 1, speed=3)]},
             STAY,
             "stationary",
-            "signal",
+            "signal+speed",
             "stationary",
             "high",
         ),
@@ -2966,11 +2986,11 @@ def _fix(
             "unknown",
             None,
         ),
-        # ...but not a signal that says mobile.
+        # ...but not a signal that says mobile, which alone is drifting at most.
         (
             {"nodedb_positions": {MOVER: (L, L, 5, 1, 1, None)}},
             MOVER,
-            "mobile",
+            "drifting",
             "location_source",
             "mobile",
             "low",
@@ -2981,11 +3001,11 @@ def test_positions_overrule_the_signal_verdict(
     tmp_path, kw, node, verdict, basis, signal, confidence
 ) -> None:
     """Guards the position rules, strongest first, each from both sides: fixes further apart
-    than their uncertainties plus 30 m are mobile (high confidence); fixes that agree are
-    stationary at their precision, high confidence only at a finer precision than 16 bits and
-    when the signal agrees; a LOC_MANUAL position is stationary unless the signal says mobile
-    (medium confidence, low on a low-confidence signal); otherwise the signal decides. A ground
-    speed from one fix is ignored."""
+    than their uncertainties plus 30 m are mobile (high confidence), at any precision; fixes
+    that agree are stationary at their precision, but only finer than 16 bits, and high
+    confidence only when the signal agrees; a LOC_MANUAL position is stationary unless the
+    signal says mobile (medium confidence, low on a low-confidence signal); otherwise the
+    signal decides. A ground speed from one fix is weighed and ignored (basis signal+speed)."""
     e = _mobility(tmp_path / "m.db", **kw)[node]
     assert (e["verdict"], e["basis"], e["signal_verdict"], e["confidence"]) == (
         verdict,
@@ -3004,18 +3024,18 @@ STILL = [-10.0, -10.5, -10.5, -10.0]  # 0.5 dB, R² 0, 4 buckets: flat
     [
         # A sustained speed (median 2 m/s over 4 fixes) and a signal that is not flat: drifting,
         # never above medium...
-        (BAND, NONFLAT, [2, 2, 2, 2], "drifting", "position", "medium"),
+        (BAND, NONFLAT, [2, 2, 2, 2], "drifting", "speed", "medium"),
         # ...but a flat signal wins: the fixes agree, stationary.
         (BAND, STILL, [2, 2, 2, 2], "stationary", "position", "high"),
         # Fewer than 3 fixes reporting a speed: ignored. Three are enough.
         (BAND, NONFLAT, [2, 3], "stationary", "position", "high"),
-        (BAND, NONFLAT, [2, 3, 2], "drifting", "position", "medium"),
+        (BAND, NONFLAT, [2, 3, 2], "drifting", "speed", "medium"),
         # A median of 1 m/s is not sustained; 1.5 m/s is.
         (BAND, NONFLAT, [0, 1, 1, 2], "stationary", "position", "high"),
-        (BAND, NONFLAT, [1, 1, 2, 2], "drifting", "position", "medium"),
+        (BAND, NONFLAT, [1, 1, 2, 2], "drifting", "speed", "medium"),
         # Flat up to 2.0 dB of drift, not 2.25 dB.
         (BAND, [-10.0, -12.0, -12.0, -10.0], [2, 2, 2, 2], "stationary", "position", "high"),
-        (BAND, [-10.0, -12.25, -12.25, -10.0], [2, 2, 2, 2], "drifting", "position", "medium"),
+        (BAND, [-10.0, -12.25, -12.25, -10.0], [2, 2, 2, 2], "drifting", "speed", "medium"),
         # Flat below an R² of 0.3 (0.298), not at it (0.3).
         (
             BAND,
@@ -3030,16 +3050,16 @@ STILL = [-10.0, -10.5, -10.5, -10.0]  # 0.5 dB, R² 0, 4 buckets: flat
             [-10.0, -10.0, -10.0, -11.0, -10.25],
             [2, 2, 2, 2],
             "drifting",
-            "position",
+            "speed",
             "medium",
         ),
         # Flat from 4 counted buckets, not 3; the thin signal's low confidence carries over.
-        (BAND, [-10.0, -10.5, -10.0], [2, 2, 2], "drifting", "position", "low"),
+        (BAND, [-10.0, -10.5, -10.0], [2, 2, 2], "drifting", "speed", "low"),
         # A medium signal gives a medium speed verdict; an unknown one a low one.
-        (BAND, [-10.0, -12.75, -12.75, -10.0], [2, 2, 2, 2], "drifting", "position", "medium"),
-        (FEW, None, [2, 2, 2], "drifting", "position", "low"),
+        (BAND, [-10.0, -12.75, -12.75, -10.0], [2, 2, 2, 2], "drifting", "speed", "medium"),
+        (FEW, None, [2, 2, 2], "drifting", "speed", "low"),
         # A ground speed never makes a node mobile: MOVER is mobile by its signal.
-        (MOVER, None, [2, 2, 2], "mobile", "signal", "low"),
+        (MOVER, None, [2, 2, 2], "mobile", "signal+speed", "low"),
     ],
 )
 def test_a_ground_speed_counts_only_when_sustained_and_the_signal_is_not_flat(
@@ -3087,6 +3107,11 @@ def test_ground_speed_evidence_says_why_it_counted_or_not(tmp_path) -> None:
         " m/s over at least 3 fixes"
     )
     assert few["evidence"][0].startswith("its 2 fixes agree within their precision")
+    lone = _mobility(
+        tmp_path / "d.db", extra={BAND: NONFLAT}, positions=[_fix(0, BAND, 900, speed=2)]
+    )[BAND]
+    assert lone["evidence"][0].endswith(": ignored, not a median above 1 m/s over at least 3 fixes")
+    assert (lone["verdict"], lone["basis"]) == (lone["signal_verdict"], "signal+speed")
     still = _mobility(
         tmp_path / "c.db",
         extra={BAND: STILL},
@@ -3105,7 +3130,8 @@ def test_field_case_3708_gps_jitter_on_a_flat_signal_is_stationary(tmp_path) -> 
     """Pins field case 3708, a node its owner confirms is stationary that read drifting (high)
     on precision-13 position packets reporting up to 3 m/s. Its RSSI is flat (11 buckets, 2 dB,
     R² 0.015), so the speeds are GPS jitter: stationary, with the jitter note giving the
-    maximum and median speed, and the note that a 13-bit cell hides movement within it."""
+    maximum and median speed. A 13-bit cell cannot show movement, so position is not the
+    basis: it is the signal with the speeds weighed, and the precision note is the caveat."""
     e = _mobility(
         tmp_path / "m.db",
         extra_rssi={MOB_3708: RSSI_3708},
@@ -3116,18 +3142,17 @@ def test_field_case_3708_gps_jitter_on_a_flat_signal_is_stationary(tmp_path) -> 
     )[MOB_3708]
     keys = ("metric", "spread_db", "trend_db_per_h", "trend_r2", "drift_db", "signal_flat")
     assert tuple(e[k] for k in keys) == ("rssi", 2.0, 0.03, 0.015, 2.0, True)
-    assert (e["verdict"], e["basis"], e["confidence"]) == ("stationary", "position", "medium")
-    assert e["evidence"][1] == (
+    assert (e["verdict"], e["basis"], e["confidence"]) == ("stationary", "signal+speed", "high")
+    assert e["evidence"][0] == (
         "GPS speed reports inconsistent with a flat signal (likely jitter): up to 3 m/s, median"
         " 2 m/s over 5 fixes"
     )
-    assert e["evidence"][2].startswith(
-        "precision 13 bits: its position cannot show movement within its ±"
+    assert e["evidence"][-1] == "its 5 fixes agree within ±4122.2 m (precision 13 bits)"
+    assert not [line for line in e["evidence"] if line.startswith("precision")]
+    assert e["caveat"] == (
+        "precision 13 bits: its position cannot show movement within its ±4122.2 m cell; below"
+        " that, ground speed is the only position input, and the least reliable"
     )
-    assert e["evidence"][2].endswith(
-        " m cell; below that, ground speed is the only position input, and the least reliable"
-    )
-    assert e["caveat"] is None
 
 
 BASE_LIKE = 0x5A5A0B5E
@@ -3154,6 +3179,51 @@ def test_a_fixed_role_drifting_by_signal_is_likely_propagation(
     assert e["caveat"].endswith("; fixed role: likely propagation (e.g. diurnal)") is note
 
 
+# base's real shape as the field check read it: 7 hourly buckets, -19.5 rising to -8.5 dB
+# (11 dB), trend +1.62 dB/h.
+BASE_SHAPE = [-19.5, -17.0, -16.0, -15.0, -13.75, -12.0, -8.5]
+
+
+@pytest.mark.parametrize(
+    ("role", "note"),
+    [(ROLE_ROUTER, meshmap.FIXED_ROLE_NOTE), (ROLE_CLIENT, meshmap.SIGNAL_ONLY_NOTE)],
+)
+def test_a_signal_alone_never_makes_a_node_mobile(tmp_path, role, note) -> None:
+    """Pins the field check of base, a ROUTER that read mobile by signal (high) on an 11 dB
+    rise over 7 buckets at +1.62 dB/h with no position or hop change behind it: drifting at
+    medium confidence with the note that propagation is likely. The same signal from a CLIENT
+    is capped the same way, drifting at medium with the note that a signal alone is not
+    enough, while its signal verdict still reads mobile (high)."""
+    e = _mobility(tmp_path / "m.db", extra={BASE_LIKE: BASE_SHAPE}, roles={BASE_LIKE: role})[
+        BASE_LIKE
+    ]
+    assert (e["spread_db"], e["trend_db_per_h"], len(e["buckets"])) == (11.0, 1.62, 7)
+    assert (e["signal_verdict"], e["signal_confidence"]) == ("mobile", "high")
+    assert (e["verdict"], e["basis"], e["confidence"]) == ("drifting", "signal", "medium")
+    assert e["caveat"].endswith(note)
+    assert (meshmap.FIXED_ROLE_NOTE in e["caveat"]) is (role == ROLE_ROUTER)
+
+
+def test_a_hop_change_or_a_speed_backs_a_mobile_signal(tmp_path) -> None:
+    """Guards what may still say mobile without a fix that moved: an 11.25 dB fall whose
+    fewest hops also changed stays mobile at the signal's confidence (high); base's rise from
+    a CLIENT reporting a sustained ground speed is mobile, capped at medium."""
+    hop = _mobility(tmp_path / "a.db", hopper_snr=(-3.0, -6.0, -9.0, -14.25))[HOPPER]
+    assert hop["evidence"][-1] == "fewest hops per bucket: [0, 0, 1, 1]"
+    assert (hop["verdict"], hop["basis"], hop["confidence"]) == ("mobile", "signal", "high")
+    assert hop["caveat"] is None
+    speed = _mobility(
+        tmp_path / "b.db",
+        extra={BASE_LIKE: BASE_SHAPE},
+        positions=[_fix(h, BASE_LIKE, 900 + h, speed=3) for h in range(4)],
+    )[BASE_LIKE]
+    assert (speed["verdict"], speed["basis"], speed["confidence"]) == (
+        "mobile",
+        "signal+speed",
+        "medium",
+    )
+
+
 def test_position_evidence_names_the_distance_and_the_precision(tmp_path) -> None:
     """Guards what the position rules say: the distance moved against what precision allows,
     the precision a stationary verdict holds to, and the caveats when position and signal
@@ -3168,18 +3238,21 @@ def test_position_evidence_names_the_distance_and_the_precision(tmp_path) -> Non
     }
     assert moved["evidence"][0].startswith("moved 1067 m between fixes at")
     assert moved["position"]["latest"]["latitude"] == 0.5096
+    assert (moved["basis"], moved["caveat"]) == ("position", None)
     still = _mobility(
         tmp_path / "b.db", positions=[_fix(0, DRIFT, 1, 0, 16), _fix(3, DRIFT, 2, 0, 16)]
     )[DRIFT]
-    assert still["evidence"][0] == (
-        "its 2 fixes agree within their precision: stationary to ±515.3 m (precision 16 bits)"
-    )
-    assert still["caveat"] == (
-        "its signal alone says drifting; movement within ±515.3 m (precision 16 bits) cannot be"
-        " ruled out"
+    assert (still["verdict"], still["basis"]) == ("drifting", "signal")
+    assert still["evidence"][-1] == "its 2 fixes agree within ±515.3 m (precision 16 bits)"
+    assert still["caveat"].endswith(
+        "; precision 16 bits: its position cannot show movement within its ±515.3 m cell; below"
+        " that, ground speed is the only position input, and the least reliable; fixed role:"
+        " likely propagation (e.g. diurnal)"
     )
     manual = _mobility(tmp_path / "c.db", nodedb_positions={MOVER: (L, L, 5, 1, 1, None)})[MOVER]
-    assert manual["caveat"] == "its position is set by hand (LOC_MANUAL), a sign it is fixed"
+    assert manual["caveat"] == (
+        f"its position is set by hand (LOC_MANUAL), a sign it is fixed; {meshmap.SIGNAL_ONLY_NOTE}"
+    )
     assert manual["position"]["latest"]["source"] == "nodedb"
     assert _mobility(tmp_path / "d.db")[STAY]["position"] is None
 
@@ -3198,7 +3271,8 @@ def test_cli_prints_mobility_verdicts_with_evidence_and_caveat(tmp_path, capsys)
         "!5a5a0002           DRIFTING   by signal (medium confidence)  snr spread 3.25 dB  frames 16"
         "  covered 3.05 h  ROUTER" in out
     )
-    assert "!5a5a0003           MOBILE     by signal (low confidence)  snr spread 11.25 dB" in out
+    assert "!5a5a0003           DRIFTING   by signal (low confidence)  snr spread 11.25 dB" in out
+    assert f"    caveat: {meshmap.SIGNAL_ONLY_NOTE}" in out
     assert "    caveat: a change of a few dB over hours fits slow movement" in out
     assert "!5a5a0004           UNKNOWN    by signal  snr spread -" in out
     db = _mobility_db(
@@ -3209,9 +3283,7 @@ def test_cli_prints_mobility_verdicts_with_evidence_and_caveat(tmp_path, capsys)
     with pytest.raises(SystemExit):
         cli.main(["meshmap", "mobility", "--db", str(db)])
     out = capsys.readouterr().out
-    assert (
-        "!5a5a0008           DRIFTING   by position (medium confidence)  snr spread 2.5 dB" in out
-    )
+    assert "!5a5a0008           DRIFTING   by speed (medium confidence)  snr spread 2.5 dB" in out
 
 
 # ---------- via-MQTT copies ------------------------------------------------------

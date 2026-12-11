@@ -114,6 +114,12 @@ MOBILITY_TREND_R2 = 0.6
 SILENT_AFTER_S = 7200  # not heard for this long before the window's end: say so
 FIXED_ROLES = frozenset({"ROUTER", "ROUTER_LATE", "CLIENT_BASE"})
 FIXED_ROLE_NOTE = "fixed role: likely propagation (e.g. diurnal)"
+# A signal change above MOBILE_SPREAD_DB with no position, hop change or sustained speed behind
+# it: drifting at most, at most medium confidence.
+SIGNAL_ONLY_NOTE = (
+    "its signal alone says mobile; with no position, hop change or sustained ground speed"
+    " behind it, drifting at most"
+)
 # A flat signal: at least MOBILITY_FLAT_MIN_BUCKETS counted buckets, R² under MOBILITY_FLAT_R2
 # and drift_db at most MOBILITY_FLAT_DB. It outweighs reported ground speeds.
 MOBILITY_FLAT_MIN_BUCKETS = 4
@@ -2769,9 +2775,11 @@ class MeshMap:
     ) -> None:
         """Let a node's positions overrule its signal verdict, strongest first: two fixes further
         apart than their uncertainties plus POSITION_SLACK_M is mobile; a sustained ground speed
-        (SPEED_*) with a signal that is not flat is drifting; two or more fixes otherwise are
-        stationary at their precision; a position set by hand (LOC_MANUAL) is stationary unless
-        the signal says mobile. Sets `confidence`, which a ground speed or a fixed role caps."""
+        (SPEED_*) with a signal that is not flat is drifting; two or more fixes finer than
+        COARSE_PRECISION_BITS otherwise are stationary at their precision; a position set by
+        hand (LOC_MANUAL) is stationary unless the signal says mobile. Mobile needs a position,
+        a hop change or a sustained speed behind it: a signal alone gives drifting at most.
+        Sets `confidence`, which a signal alone, a ground speed or a fixed role caps at medium."""
         signal, conf = e["verdict"], e["signal_confidence"]
         e["signal_verdict"] = signal
         latest = fixes[-1] if fixes else stored
@@ -2792,6 +2800,7 @@ class MeshMap:
         )
         verdict, basis, caveats = signal, "signal", [e["caveat"]] if e["caveat"] else []
         confidence = conf
+        speed_backed = weighed = False
         if latest is not None:
             pos = e["position"]
             best: tuple[float, float, float, dict[str, Any], dict[str, Any]] | None = None
@@ -2809,13 +2818,6 @@ class MeshMap:
                 f" (precision {bits} bits)" if bits < 32 else " (full precision)"
             )
             coarse = bool(fixes) and bits <= COARSE_PRECISION_BITS
-            if coarse:
-                e["evidence"].insert(
-                    0,
-                    f"precision {bits} bits: its position cannot show movement within its"
-                    f" ±{spread:g} m cell; below that, ground speed is the only position input,"
-                    " and the least reliable",
-                )
             speed = pos["max_ground_speed"]
             sustained = (
                 len(speeds) >= SPEED_MIN_FIXES
@@ -2829,12 +2831,14 @@ class MeshMap:
             )
             if speed and e["signal_flat"]:
                 e["evidence"].insert(0, f"{SPEED_JITTER_NOTE}: {told}")
+                weighed = True
             elif speed and not sustained:
                 e["evidence"].insert(
                     0,
                     f"ground speed {told}: ignored, not a median above {SPEED_SUSTAINED_M_S:g}"
                     f" m/s over at least {SPEED_MIN_FIXES} fixes",
                 )
+                weighed = True
             if best is not None and best[0] > 0:
                 _, d, allowed, a, b = best
                 verdict, basis, caveats, confidence = "mobile", "position", [], "high"
@@ -2846,19 +2850,22 @@ class MeshMap:
                 )
             elif sustained and not e["signal_flat"]:
                 e["evidence"].insert(0, f"ground speed {told}")
-                if signal != "mobile":  # a ground speed alone never makes a node mobile
-                    basis, verdict = "position", "drifting"
+                speed_backed = True
+                if signal == "mobile":
+                    basis = "signal+speed"
+                else:  # a ground speed alone never makes a node mobile
+                    basis, verdict = "speed", "drifting"
                     confidence = "medium" if conf in ("high", "medium") else "low"
                     caveats = [
                         f"it reported a ground speed {told}, but its fixes agree to {at}; a still"
                         " GPS can report a speed"
                     ]
-            elif len(fixes) > 1:
+            elif len(fixes) > 1 and not coarse:
                 verdict, basis, caveats = "stationary", "position", []
                 e["evidence"].insert(
                     0, f"its {len(fixes)} fixes agree within their precision: stationary to {at}"
                 )
-                confidence = "medium" if coarse or signal in ("drifting", "mobile") else "high"
+                confidence = "medium" if signal in ("drifting", "mobile") else "high"
                 if signal in ("drifting", "mobile"):
                     caveats.append(
                         f"its signal alone says {signal}; movement within {at} cannot be ruled out"
@@ -2873,10 +2880,27 @@ class MeshMap:
                     verdict, caveats = "stationary", []
                     if signal == "drifting":
                         caveats.append("its signal alone says drifting")
-        if basis == "signal" and verdict == "drifting" and e["role_hint"] == "fixed":
-            caveats.append(FIXED_ROLE_NOTE)
-            confidence = "medium" if conf == "high" else conf
-        if basis != "signal" and e["role_hint"] == "fixed" and verdict != "stationary":
+            if coarse and basis != "position":
+                if len(fixes) > 1:
+                    e["evidence"].append(f"its {len(fixes)} fixes agree within {at}")
+                caveats.append(
+                    f"precision {bits} bits: its position cannot show movement within its"
+                    f" ±{spread:g} m cell; below that, ground speed is the only position input,"
+                    " and the least reliable"
+                )
+        if basis == "signal" and weighed:
+            basis = "signal+speed"
+        hops_changed = len(set(e["hops_used"]["fewest_per_bucket"])) > 1
+        if verdict == "mobile" and basis != "position" and not hops_changed:
+            confidence = "medium" if confidence == "high" else confidence
+            if not speed_backed:
+                verdict = "drifting"
+                caveats.append(SIGNAL_ONLY_NOTE)
+        if basis in ("signal", "signal+speed") and verdict == "drifting":
+            if e["role_hint"] == "fixed":
+                caveats.append(FIXED_ROLE_NOTE)
+                confidence = "medium" if confidence == "high" else confidence
+        elif basis != "signal" and e["role_hint"] == "fixed" and verdict != "stationary":
             caveats.append(f"its role ({e['role_name']}) suggests a fixed node")
         e.update(
             verdict=verdict,
