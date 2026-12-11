@@ -1880,6 +1880,7 @@ class MeshMap:
                     "snr_db": h["snr_db"],
                     "unknown": h["nodenum"] is None,
                     "self": h["nodenum"] in ours,
+                    "source": "route",
                 }
                 for h in path["hops"]
             ]
@@ -1894,8 +1895,16 @@ class MeshMap:
         for t in trips.values():
             t.pop("_copies")
             ranks = t.pop("_rank")
+            last_reply = t.pop("_last_reply")
             for way in ("forward", "back"):
                 t[way] = ranks[way][1] if way in ranks else None
+            # A forward route from a request copy ends at the last relay we overheard.
+            t["partial"] = "forward" in ranks and not ranks["forward"][0][0]
+            received = ranks["back"][2] if "back" in ranks else last_reply
+            if t["origin_self"] and received is not None:
+                us = self._received_hop(received)
+                if us is not None:
+                    t["back"] = [*(t["back"] or []), us]
             t["unknown_hops"] = sum(
                 h["unknown"] for way in ("forward", "back") for h in t[way] or []
             )
@@ -1911,11 +1920,45 @@ class MeshMap:
             "notes": self._notes(w),
         }
         if per_copy:
+            for key, tr in copies.items():
+                us = self._received_hop(key) if tr["is_reply"] and tr["destination_self"] else None
+                if us is not None:
+                    if tr["back"] is None:
+                        tr["back"] = {
+                            "origin": tr["sender"],
+                            "origin_id": tr["sender_id"],
+                            "origin_self": tr["sender_self"],
+                            "hops": [],
+                        }
+                    tr["back"]["hops"].append(us)
             each = [t for t in copies.values() if t["unknown_hops"] or not unknown_only]
             each.reverse()
             out["copies_total"] = len(each)
             out["copies"] = each[:limit]
         return out
+
+    def _received_hop(self, copy: tuple[int, int, int]) -> dict[str, Any] | None:
+        """Our node as the last hop of a reply addressed to us, with the SNR we heard that copy
+        at (its `rx_frame` row); None when no LoRa copy was logged."""
+        rx_time_ms, sender, packet_id = copy
+        row = next(
+            self._rows(
+                "SELECT destination, snr FROM rx_frame WHERE rx_time_ms = ? AND sender = ?"
+                " AND packet_id = ? AND via_mqtt = 0 LIMIT 1",
+                (rx_time_ms, sender, packet_id),
+            ),
+            None,
+        )
+        if row is None:
+            return None
+        return {
+            "nodenum": row[0],
+            "node_id": node_id(row[0]),
+            "snr_db": row[1],
+            "unknown": False,
+            "self": True,
+            "source": "rx_frame",
+        }
 
     def _trip(
         self,
@@ -1926,7 +1969,8 @@ class MeshMap:
         """Fold one direction of one traceroute copy into its trip: the requester and the
         request's packet id, shared by the request's copies and its replies'. Each route kept
         is the fullest seen: the forward route from a reply (which carries it complete) over a
-        request copy, then the most hops, then the most known."""
+        request copy, then the most hops, then the most known. The copy each route came from is
+        kept, and the newest reply copy."""
         row, ours = path["_row"], self.our_nodes
         reply = row["request_id"] != 0
         origin, target = (
@@ -1951,6 +1995,7 @@ class MeshMap:
                 "last_ms": row["rx_time_ms"],
                 "_copies": set(),
                 "_rank": {},
+                "_last_reply": None,
             }
         if copy not in t["_copies"]:
             t["_copies"].add(copy)
@@ -1958,6 +2003,8 @@ class MeshMap:
             t["reply_copies" if reply else "request_copies"] += 1
             t["answered"] = t["answered"] or reply
             t["last_ms"] = row["rx_time_ms"]  # paths come oldest first
+            if reply:
+                t["_last_reply"] = copy
         if path["direction"] is None:
             return
         hops = [
@@ -1967,13 +2014,14 @@ class MeshMap:
                 "snr_db": h["snr_db"],
                 "unknown": h["nodenum"] is None,
                 "self": h["nodenum"] in ours,
+                "source": "route",
             }
             for h in path["hops"]
         ]
         way = "forward" if path["direction"] == 0 else "back"
         rank = (reply, len(hops), sum(not h["unknown"] for h in hops))
         if way not in t["_rank"] or rank > t["_rank"][way][0]:
-            t["_rank"][way] = (rank, hops)
+            t["_rank"][way] = (rank, hops, copy)
 
     def topology(self, since: TimeArg = None, until: TimeArg = None) -> dict[str, Any]:
         """Our node, the neighbours we hear transmit, and the origins they carry, as a graph."""

@@ -166,8 +166,13 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   the fullest route seen from the requester to the destination: a reply's, which carries the
   forward route complete, over a request copy's, then the most hops, then the most known hops.
   `back` is the fullest return route from the replies. Each hop's `snr_db` is what that hop's
-  node measured from the one before; null for an unknown hop. `unknown_only` keeps trips
-  with an unknown hop on either route.
+  node measured from the one before; null for an unknown hop. Every hop has `source`
+  `route`, except one: when we are the requester and heard a reply, `back` ends with our node,
+  `source` `rx_frame`, its `snr_db` the SNR of that reply copy in `rx_frame` (the route never
+  records its last leg). `partial` is true when `forward` came from a request copy only: it
+  ends at the last relay we overheard, not at the destination. `unknown_only` keeps trips
+  with an unknown hop on either route. With `per_copy`, a reply copy addressed to us gets the
+  same last hop in its `back`.
 - **Extra copies**: per (sender, packet id), every LoRa copy after the first; every copy of
   our own packet is an echo and counts apart. MQTT frames are left out.
 - **First / redundant copy**: per (sender, packet id), the earliest LoRa copy we heard is the

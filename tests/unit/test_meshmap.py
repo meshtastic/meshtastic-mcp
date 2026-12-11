@@ -411,6 +411,7 @@ def test_traceroutes_decode_both_directions_and_mark_unknown_hops(mm_db) -> None
         "snr_db": None,
         "unknown": True,
         "self": False,
+        "source": "route",
     }
     assert reply["unknown_hops"] == 1
 
@@ -483,6 +484,109 @@ def test_cli_prints_one_block_per_trip(tmp_path, capsys) -> None:
     with pytest.raises(SystemExit):
         cli.main(["meshmap", "traceroutes", "--per-copy", "--db", str(db)])
     assert "copy 401 back    !77770077 ? !222200a1" in capsys.readouterr().out
+
+
+# Our own traceroutes. Request 500 to T, overheard as R1 rebroadcast it, and T's reply 501
+# addressed to us, heard at -20 dB via R1, which measured T at -16.5 dB on the way back. Request
+# 600 to X1, overheard via R1 (+1 dB) and never answered. Request 700 to X2, heard with no
+# hops recorded and never answered.
+OUR_TRIP_FRAMES = [
+    *FRAMES,
+    (40000, US, T, 500, 3, 2, 0xA1, 2.0, -95, 90, 1, 70),
+    (42000, T, US, 501, 3, 2, 0xA1, -20.0, -121, 90, 1, 70),
+    (50000, US, X1, 600, 3, 2, 0xA1, 1.0, -98, 90, 1, 70),
+    (60000, US, X2, 700, 3, 3, 0x01, 6.0, -80, 90, 1, 70),
+]
+OUR_TRIP_HOPS = [
+    *HOPS,
+    (40000, US, 500, 0, 0, R1, 8),
+    (42000, T, 501, 0, 0, R1, 8),
+    (42000, T, 501, 0, 1, T, 12),
+    (42000, T, 501, 1, 0, R1, -66),
+    (50000, US, 600, 0, 0, R1, 4),
+]
+OUR_TRIP_REPORTS = [
+    *REPORTS,
+    (40000, US, T, 500, 0),
+    (42000, T, US, 501, 500),
+    (50000, US, X1, 600, 0),
+    (60000, US, X2, 700, 0),
+]
+
+
+def _our_trips(path: Path, frames: list[tuple] = OUR_TRIP_FRAMES, **kw) -> dict:
+    db = _build(path, frames=frames, hops=OUR_TRIP_HOPS, reports=OUR_TRIP_REPORTS)
+    with meshmap.open_db(db) as m:
+        return m.traceroutes(**kw)
+
+
+def test_a_reply_we_received_ends_its_return_route_at_us(tmp_path) -> None:
+    """Guards the receive hop: T's reply to our request 500 lists R1 (-16.5 dB) on its way
+    back, and its last leg is R1 to us, which the route never records. We heard that copy at
+    -20 dB in rx_frame, so the return route ends with our node at -20 dB, marked source
+    rx_frame; the hops the route recorded are source route. A's trip, which we only overheard,
+    gets no such hop."""
+    r = _our_trips(tmp_path / "t.db", per_copy=True)
+    trips = {(t["origin"], t["request_id"]): t for t in r["trips"]}
+    ours = trips[(US, 500)]
+    assert (ours["answered"], ours["partial"]) == (True, False)
+    assert [(h["nodenum"], h["snr_db"], h["self"], h["source"]) for h in ours["back"]] == [
+        (R1, -16.5, False, "route"),
+        (US, -20.0, True, "rx_frame"),
+    ]
+    assert ours["unknown_hops"] == 0
+    assert [h["source"] for h in trips[(A, 400)]["back"]] == ["route", "route"]
+    copy = next(c for c in r["copies"] if c["packet_id"] == 501)
+    assert [(h["nodenum"], h["source"]) for h in copy["back"]["hops"]] == [
+        (R1, "route"),
+        (US, "rx_frame"),
+    ]
+    assert [
+        h["source"] for h in next(c for c in r["copies"] if c["packet_id"] == 401)["back"]["hops"]
+    ] == ["route", "route"]
+
+
+def test_a_reply_with_no_lora_copy_logged_gets_no_receive_hop(tmp_path) -> None:
+    """Guards the rx_frame lookup: with no rx_frame row for the reply copy (it reached us
+    another way), the return route stops at the last hop the route recorded."""
+    frames = [f for f in OUR_TRIP_FRAMES if f[3] != 501]
+    r = _our_trips(tmp_path / "t.db", frames=frames)
+    ours = next(t for t in r["trips"] if t["request_id"] == 500)
+    assert [(h["nodenum"], h["source"]) for h in ours["back"]] == [(R1, "route")]
+
+
+def test_an_unanswered_trip_s_forward_route_is_partial(tmp_path) -> None:
+    """Guards `partial`: request 600 was never answered, so its forward route is only what we
+    overheard (R1 rebroadcasting it), not the way to X1. Request 500's forward route came from
+    T's reply, complete. Request 700 has no forward route to be partial."""
+    r = _our_trips(tmp_path / "t.db")
+    trips = {t["request_id"]: t for t in r["trips"] if t["origin"] == US}
+    assert (trips[600]["answered"], trips[600]["partial"], trips[600]["back"]) == (
+        False,
+        True,
+        None,
+    )
+    assert [(h["nodenum"], h["snr_db"]) for h in trips[600]["forward"]] == [(R1, 1.0)]
+    assert trips[500]["partial"] is False
+    assert (trips[700]["answered"], trips[700]["forward"], trips[700]["partial"]) == (
+        False,
+        None,
+        False,
+    )
+
+
+def test_cli_ends_our_return_route_at_us_and_marks_partial_routes(tmp_path, capsys) -> None:
+    from meshtastic_mcp import __main__ as cli
+
+    db = _build(
+        tmp_path / "t.db", frames=OUR_TRIP_FRAMES, hops=OUR_TRIP_HOPS, reports=OUR_TRIP_REPORTS
+    )
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "traceroutes", "--db", str(db)])
+    out = capsys.readouterr().out
+    assert "back    !77770077 > !222200a1 (-16.5 dB) > us (-20.0 dB)\n" in out
+    assert "forward !cd9e2dda > !222200a1 (+1.0 dB)  (partial, overheard)\n" in out
+    assert "forward !cd9e2dda > !222200a1 (+2.0 dB) > !77770077 (+3.0 dB)\n" in out
 
 
 # ---------- time windows -----------------------------------------------------

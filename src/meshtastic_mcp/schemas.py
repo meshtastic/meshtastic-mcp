@@ -759,6 +759,13 @@ class MeshmapHop(TypedDict):
     snr_db: Annotated[float | None, Field(description="measured by this hop's node")]
     unknown: Annotated[bool, Field(description="a relay that did not add itself")]
     self: bool
+    source: Annotated[
+        Literal["route", "rx_frame"],
+        Field(
+            description="route: recorded in the traceroute; rx_frame: our node as the last hop"
+            " of a reply addressed to us, snr_db the SNR we heard that copy at"
+        ),
+    ]
 
 
 class MeshmapRoute(TypedDict):
@@ -807,7 +814,17 @@ class MeshmapTrip(TypedDict):
     ]
     back: Annotated[
         list[MeshmapHop] | None,
-        Field(description="destination -> origin, from the replies; null when none recorded"),
+        Field(
+            description="destination -> origin, from the replies; ends with our node"
+            " (source rx_frame) when we are the origin and heard a reply; null when none recorded"
+        ),
+    ]
+    partial: Annotated[
+        bool,
+        Field(
+            description="forward came from a request copy only: it ends at the last relay we"
+            " overheard, not at the destination"
+        ),
     ]
     unknown_hops: Annotated[int, Field(description="unknown hops in forward and back")]
 

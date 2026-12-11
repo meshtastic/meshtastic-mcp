@@ -47,7 +47,9 @@ All notable changes are documented here. Format loosely follows
   `origin_hops`. `meshmap_link_quality` also lists a node that heard us in a traceroute but
   sent nothing we heard (`outbound_only`, inbound fields null). `meshmap_traceroutes`
   groups copies by trip (requester and request id): `answered`, request and reply copy
-  counts, and the fullest forward and return routes with each hop's SNR; `per_copy`
+  counts, and the fullest forward and return routes with each hop's SNR; on our own trips
+  the return route ends with us at the SNR we heard the reply (`source: rx_frame`), and a
+  forward route seen only in overheard request copies is `partial`; `per_copy`
   (`--per-copy`) keeps the per-copy list. `meshmap_mobility` (`meshmap mobility`) judges
   each neighbour `stationary`, `drifting`, `mobile` or `unknown` from the drift of its hourly
   median SNR (RSSI when saturated): the spread, or the trend times the hours it covers if

@@ -820,9 +820,12 @@ def _meshmap_text(cmd: str, r: dict) -> None:
             for way, start in (("forward", t["origin_id"]), ("back", t["destination_id"])):
                 if t[way] is not None:
                     hops = " > ".join(
-                        f"{h['node_id'] or '?'} ({_fmt_hop_snr(h['snr_db'])})" for h in t[way]
+                        f"{'us' if h['source'] == 'rx_frame' else h['node_id'] or '?'}"
+                        f" ({_fmt_hop_snr(h['snr_db'])})"
+                        for h in t[way]
                     )
-                    print(f"    {way:<7} {start} > {hops}")
+                    partial = "  (partial, overheard)" if way == "forward" and t["partial"] else ""
+                    print(f"    {way:<7} {start} > {hops}{partial}")
         for c in r.get("copies", []):
             for way in ("towards", "back"):
                 route = c[way]

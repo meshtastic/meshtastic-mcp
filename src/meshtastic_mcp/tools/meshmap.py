@@ -198,12 +198,16 @@ def meshmap_traceroutes(
     (origin -> destination: a reply's, which carries it complete, else a request copy's) and
     `back` route (destination -> origin, from the replies). An `unknown` hop is a relay that
     forwarded without adding itself, usually firmware too old to; `snr_db` was measured by
-    that hop. `*_self` and a hop's `self` mark our own node. `per_copy` adds every copy heard,
-    each with its own `towards` and `back` routes.
+    that hop. `*_self` and a hop's `self` mark our own node. A hop's `source` is `route`,
+    except our node ending `back` on a trip we requested and heard answered: `rx_frame`, with
+    the SNR we heard the reply at. `partial`: `forward` came from request copies only, so it
+    ends at the last relay overheard. `per_copy` adds every copy heard, each with its own
+    `towards` and `back` routes.
 
     Returns `{total, truncated, trips: [{origin_id, origin_self, destination_id,
     destination_self, request_id, answered, copies, request_copies, reply_copies, first_ms,
-    last_ms, forward: [{nodenum, node_id, snr_db, unknown, self}], back, unknown_hops}],
+    last_ms, forward: [{nodenum, node_id, snr_db, unknown, self, source}], back, partial,
+    unknown_hops}],
     copies_total, copies: [{rx_time_ms, sender_id, packet_id, request_id, is_reply, towards:
     {origin_id, hops}, back, unknown_hops}], notes}`.
 
