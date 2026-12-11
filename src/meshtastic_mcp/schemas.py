@@ -1899,13 +1899,18 @@ class MeshmapMqtt(_MeshmapWindow):
 
 class MeshmapReachBand(TypedDict):
     label: Annotated[str, Field(description='"<10 km", "10-40 km", ">=40 km" and so on')]
-    min_km: Annotated[float | None, Field(description="inclusive; null for the nearest band")]
-    max_km: Annotated[float | None, Field(description="exclusive; null for the furthest band")]
+    min: Annotated[float | None, Field(description="in units, inclusive; null for the nearest")]
+    max: Annotated[float | None, Field(description="in units, exclusive; null for the furthest")]
+    min_km: Annotated[float | None, Field(description="min in km")]
+    max_km: Annotated[float | None, Field(description="max in km")]
 
 
 class MeshmapReachCount(TypedDict):
-    senders: Annotated[int, Field(description="distinct senders heard directly")]
-    frames: Annotated[int, Field(description="frames heard directly from them")]
+    senders: Annotated[int, Field(description="distinct senders (origins in origin mode)")]
+    packets: Annotated[int, Field(description="distinct packets, each at its first copy's hour")]
+    frames: Annotated[int, Field(description="copies of those packets counted")]
+    hops_min: Annotated[int | None, Field(description="fewest hops of any packet")]
+    hops_median: Annotated[float | None, Field(description="median of each packet's fewest hops")]
 
 
 class MeshmapReachHour(TypedDict):
@@ -1922,23 +1927,37 @@ class MeshmapReachSender(TypedDict):
     short_name: str | None
     distance_m: _DISTANCE
     distance_uncertainty_m: _DISTANCE_UNCERTAINTY
+    distance: Annotated[float | None, Field(description="distance_m in units")]
+    distance_uncertainty: Annotated[
+        float | None, Field(description="distance_uncertainty_m in units")
+    ]
     distance_note: _DISTANCE_NOTE
     band: Annotated[str | None, Field(description="its band's label; null when unplaced")]
     band_uncertain: Annotated[
-        bool, Field(description="distance_m +- distance_uncertainty_m crosses a band edge")
+        bool, Field(description="distance +- distance_uncertainty crosses a band edge")
     ]
+    packets: int
     frames: int
+    hops_min: int | None
+    hops_median: float | None
 
 
 class MeshmapReach(_MeshmapHeader):
     """`meshmap_reach` result."""
 
+    mode: Annotated[
+        Literal["origin", "direct"],
+        Field(description="origin: packets via the mesh by origin; direct: frames heard directly"),
+    ]
+    mode_label: str
+    units: Literal["km", "mi"]
     bands: list[MeshmapReachBand]
     tz_offset_min: Annotated[
         int | None, Field(description="hours are UTC plus this; null: this machine's local time")
     ]
     our_position_known: Annotated[bool, Field(description="our node has a NodeDB position")]
     senders_total: int
+    packets_total: int
     unplaced_senders: int
     hours: Annotated[list[MeshmapReachHour], Field(description="all 24, hour 0 first")]
     senders: Annotated[

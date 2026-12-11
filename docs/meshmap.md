@@ -56,7 +56,7 @@ authorizer that allows only SELECT; a live database in WAL mode reads while mesh
 | `meshmap_noise_floor` | `meshmap noise-floor` | RSSI − SNR over weak copies, overall and per time bucket. `snr_below` (default −3 dB, CLI `--snr-below`) and `bucket_s` (default 3600, 60-604800, CLI `--bucket-s`). |
 | `meshmap_mobility` | `meshmap mobility` | Per neighbour heard transmitting, a verdict `stationary`, `drifting`, `mobile` or `unknown` with its evidence, caveat and the window it covers: bucket median SNR (RSSI when saturated), spread, trend and drift, the verdict's confidence, the hops and relays its own packets took, and its role. `bucket_s` (default 3600, CLI `--bucket-s`). See Mobility. |
 | `meshmap_mqtt` | `meshmap mqtt` | Via-MQTT traffic on our LoRa channel: each packet's entry copy, the gateway entry points ranked by packets with confidence and evidence, re-injections, the origins behind each (`mqtt_only` or `also_rf`), each relay's share of copies and airtime on via-MQTT traffic, and copies and packets per `bucket_s` (default 3600, 60-604800, CLI `--bucket-s`) by origin and gateway. See Via-MQTT gateway. |
-| `meshmap_reach` | `meshmap reach` | Distinct senders and frames heard directly, by local hour (0-23) and by distance band from us, plus unplaced senders; each sender's distance and band, furthest first, with no coordinates. `bands_km` (default 10, 40; CLI `--bands-km 10,40`) and `tz_offset_min` (default this machine's local time; CLI `--tz-offset-min`). See Reach. |
+| `meshmap_reach` | `meshmap reach` | By local hour (0-23) and distance band from us: in `origin` mode (default), the packets that reached us via the mesh, by their origin's distance, with distinct origins and the fewest and median hops; in `direct` mode (CLI `--direct`), the frames heard straight from their sender. Unplaced senders apart; each sender's distance and band, furthest first, with no coordinates. `units` km or mi (CLI `--units mi`), `bands` in those units (default 10, 40 km or 6, 25 mi; CLI `--bands 10,40`; `bands_km` / `--bands-km` in km) and `tz_offset_min` (default this machine's local time; CLI `--tz-offset-min`). See Reach. |
 | `meshmap_packet` | `meshmap packet SENDER ID` | Every copy of one packet: time, delay behind the first, direct or the resolved relay, hops used, SNR, RSSI, MQTT, decode state, self echo. |
 | `meshmap_redundancy` | `meshmap redundancy` | Copies per packet over LoRa: extra copies of all frames from other nodes, echoes of our own apart, a copies histogram, busiest packets first. |
 | `meshmap_corrupt` | `meshmap corrupt` | CRC-failed frames: each matched to its packet where a good copy confirms it, with its error bits, the LoRa blocks and times they fell in, burst / scattered / mixed, and the copies heard that may have collided; the rest unverified with plausibility checks. Totals by tier and pattern, near misses per relay byte, corrupt-to-good ratio per `bucket_s`. Relay SNR baselines read `baseline_hours` (default 48; 0 the whole database) ending at the window's end. See CRC-failed frames. |
@@ -370,15 +370,28 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   fix count, the latest position, `moved_m` against `allowed_m` for the pair furthest beyond,
   `max_ground_speed`, `median_ground_speed` and `speed_fixes` (fixes that report one). The
   CLI prints `confidence` after the basis.
-- **Reach**: only frames heard directly (no hops used, not via MQTT) count, so the sender
-  transmitted each to us; a relayed copy says nothing of how far its sender reaches. A
-  sender's distance runs from our NodeDB position to its latest position (as in Position
-  below), rounded as in topology. Bands are cut at `bands_km` (1-7 increasing positive edges):
-  `label` "<10 km", "10-40 km", ">=40 km" with `min_km` inclusive and `max_km` exclusive.
-  `band_uncertain` is true when `distance_m` ± `distance_uncertainty_m` crosses an edge. A
+- **Reach**: `mode` says what counts (`mode_label` says it in words, and so does the CLI's
+  first line):
+
+  | `mode` | Counts | Placed by |
+  | --- | --- | --- |
+  | `origin` (default): "reached us via the mesh" | each packet (sender, packet id) with a copy heard over LoRa, any hops, not via MQTT, once, at its first such copy's hour | its origin (sender) |
+  | `direct` | each packet heard directly (no hops used, not via MQTT), at its first direct copy's hour: the sender transmitted it to us | its sender |
+
+  Per hour and band (`{senders, packets, frames, hops_min, hops_median}`): `senders` distinct
+  senders (origins in origin mode) within the hour, `packets` distinct packets, `frames` the
+  copies of them counted, and `hops_min` / `hops_median` over each packet's fewest hops used
+  (0 in direct mode). Each sender has the same totals. A sender's distance runs from our
+  NodeDB position to its latest position (as in Position below). `units` is `km` or `mi`
+  (1 mi = 1609.344 m); `bands` are 1-7 increasing positive edges in those units (default 10
+  and 40 km, or 6 and 25 mi; `bands_km` gives them in km, with units km only): `label`
+  "<10 km", "10-40 km", ">=40 km" with `min` inclusive and `max` exclusive, and `min_km` /
+  `max_km` the same in km. A sender carries `distance_m` / `distance_uncertainty_m` in metres
+  and `distance` / `distance_uncertainty` in `units`; the CLI prints it in `units`, rounded to
+  its uncertainty as in topology. `band_uncertain` is true when `distance` ±
+  `distance_uncertainty` crosses an edge. A
   sender with no position, or every sender when our node has none, is `unplaced`. `hours`
-  holds all 24 local hours, each with `{senders, frames}` per band and unplaced: senders
-  distinct within the hour. Hours are this machine's local time (DST included), or UTC plus
+  holds all 24 local hours, each per band and unplaced. Hours are this machine's local time (DST included), or UTC plus
   `tz_offset_min` (-720 to 840). No coordinates are returned or printed.
 - **Position**: a node's latest position is its newest `position` row in the window, else
   NodeDB's stored one (`source` `position` or `nodedb`); ours is always our NodeDB row.

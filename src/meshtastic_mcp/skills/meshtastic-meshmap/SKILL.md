@@ -176,10 +176,14 @@ it arrives. `meshmap_nodes` and `meshmap_topology` carry `mqtt_gateways` per nod
   (`signal`, or `signal+speed` when speeds were weighed). A signal alone never makes a node
   `mobile`: without a fix that moved, a hop change or a sustained speed it is `drifting` at
   most `medium`.
-- `meshmap_reach(tz_offset_min=...)` counts senders heard directly by local hour and
-  distance band (default <10, 10-40, >=40 km): far bands filling at night are long-range
-  propagation (e.g. a temperature inversion). Relayed copies do not count; `band_uncertain`
-  marks a distance whose uncertainty crosses a band edge.
+- `meshmap_reach(tz_offset_min=...)` counts, by local hour and distance band (default <10,
+  10-40, >=40 km; `units="mi"` gives 6 and 25 mi), the packets that reached us via the mesh
+  by their origin's distance, with distinct origins and the fewest and median hops: far bands
+  filling at night are long-range propagation (e.g. a temperature inversion), often over
+  several hops. `mode="direct"` (CLI `--direct`) counts only frames heard straight from
+  their sender; a far band empty there but full in origin mode means the far nodes reach us
+  only through relays. Via-MQTT copies never count; `band_uncertain` marks a distance whose
+  uncertainty crosses a band edge.
 - `meshmap_noise_floor()` gives RSSI − SNR over copies below -3 dB per hour; a steady value
   (about -100 dBm on a quiet LongFast site) is the local noise, a step is new interference.
 

@@ -649,25 +649,29 @@ def _decimals(x: float) -> int:
     return max(0, -math.floor(math.log10(x)))
 
 
-def _km_edges(text: str) -> list[float]:
-    """`--bands-km 10,40` as [10.0, 40.0]."""
+def _edges(text: str) -> list[float]:
+    """`--bands 10,40` as [10.0, 40.0]."""
     try:
         return [float(x) for x in text.split(",") if x.strip()]
     except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"not a list of km: {text!r}") from exc
+        raise argparse.ArgumentTypeError(f"not a list of distances: {text!r}") from exc
 
 
-def _fmt_km(m: float | None, err: float | None) -> str:
-    """A distance to the uncertainty's scale; within ~err when err is at least the distance."""
+def _fmt_km(m: float | None, err: float | None, units: str = "km") -> str:
+    """A distance in metres shown in `units` (km or mi) to the uncertainty's scale; within
+    ~err when err is at least the distance."""
+    from meshtastic_mcp.meshmap import METRES_PER_UNIT
+
     if m is None:
         return "-"
+    scale = METRES_PER_UNIT[units]
     if not err:
-        return f"{m / 1000:.2f} km"
-    e = err / 1000
+        return f"{m / scale:.2f} {units}"
+    e = err / scale
     if err >= m:
-        return f"within ~{e:.{_decimals(e)}f} km"
+        return f"within ~{e:.{_decimals(e)}f} {units}"
     places = min(3, _decimals(e))
-    return f"{m / 1000:.{places}f} km ±{e:.{places}f}"
+    return f"{m / scale:.{places}f} {units} ±{e:.{places}f}"
 
 
 def _fmt_fspl(k: dict) -> str:
@@ -856,20 +860,42 @@ def _meshmap_text(cmd: str, r: dict) -> None:
         tz = r["tz_offset_min"]
         zone = "local time" if tz is None else f"UTC{tz / 60:+g}h"
         labels = [b["label"] for b in r["bands"]]
-        print(f"  senders {r['senders_total']}  unplaced {r['unplaced_senders']}  hours: {zone}")
-        print("  hour  " + "".join(f"{x:>12}" for x in [*labels, "unplaced"]) + "   senders/frames")
+        origin = r["mode"] == "origin"
+        print(f"  {r['mode_label']}")
+        who = "origins" if origin else "senders"
+        print(
+            f"  {who} {r['senders_total']}  packets {r['packets_total']}  unplaced"
+            f" {r['unplaced_senders']}  hours: {zone}"
+        )
+        key = "packets" if origin else "frames"
+        width = 16 if origin else 12
+        tail = "origins/packets hops min-median" if origin else "senders/frames"
+        print("  hour  " + "".join(f"{x:>{width}}" for x in [*labels, "unplaced"]) + f"   {tail}")
+
+        def cell(c: dict) -> str:
+            text = f"{c['senders']}/{c[key]}"
+            if origin and c["hops_min"] is not None:
+                text += f" {c['hops_min']}-{c['hops_median']:g}"
+            return f"{text:>{width}}"
+
         for h in r["hours"]:
             counts = [*h["bands"], h["unplaced"]]
             if not any(c["frames"] for c in counts):
                 continue
-            cells = "".join(f"{str(c['senders']) + '/' + str(c['frames']):>12}" for c in counts)
-            print(f"  {h['hour']:02d}    {cells}")
+            print(f"  {h['hour']:02d}    {''.join(cell(c) for c in counts)}")
         for e in r["senders"]:
             flag = "  (near an edge)" if e["band_uncertain"] else ""
+            hops = (
+                f"  hops {e['hops_min']}-{e['hops_median']:g}"
+                if origin and e["hops_min"] is not None
+                else ""
+            )
             print(
                 f"  {e['id']:<12} {e['short_name'] or '':<6} "
-                f"{_fmt_km(e['distance_m'], e['distance_uncertainty_m']):<20} "
-                f"{e['band'] or 'unplaced':<10} frames {e['frames']}{flag}"
+                f"{_fmt_km(e['distance_m'], e['distance_uncertainty_m'], r['units']):<20} "
+                f"{e['band'] or 'unplaced':<10} "
+                + (f"packets {e['packets']}  " if origin else "")
+                + f"frames {e['frames']}{hops}{flag}"
             )
     elif cmd == "mobility":
         for e in r["nodes"]:
@@ -1041,7 +1067,13 @@ def _cmd_meshmap(args) -> int:
         elif cmd == "reach":
             result = mm.run(
                 lambda m: m.reach(
-                    args.since, args.until, args.bands_km or mm.REACH_BANDS_KM, args.tz_offset_min
+                    args.since,
+                    args.until,
+                    args.bands,
+                    args.tz_offset_min,
+                    "direct" if args.direct else "origin",
+                    args.units,
+                    args.bands_km,
                 ),
                 args.db,
             )
@@ -1303,7 +1335,7 @@ def main(argv=None) -> None:
         ("noise-floor", "RSSI - SNR over weak copies, per time bucket"),
         ("mobility", "whether each neighbour is stationary, drifting or mobile"),
         ("mqtt", "via-MQTT traffic: its gateways, the nodes behind them, airtime share"),
-        ("reach", "senders heard directly by local hour and distance band"),
+        ("reach", "what reached us from how far, by local hour and distance band"),
         ("packet", "every copy of one packet"),
         ("redundancy", "copies per packet: how much was repeats"),
         ("corrupt", "CRC-failed frames: matched packet, error bits and blocks, colliders"),
@@ -1376,10 +1408,25 @@ def main(argv=None) -> None:
             )
         if name == "reach":
             m.add_argument(
-                "--bands-km",
-                type=_km_edges,
+                "--direct",
+                action="store_true",
+                help="direct reach: frames heard straight from their sender (default: origin"
+                " reach, packets that reached us via the mesh, by their origin's distance)",
+            )
+            m.add_argument(
+                "--units", choices=("km", "mi"), default="km", help="distance units (default km)"
+            )
+            m.add_argument(
+                "--bands",
+                type=_edges,
                 default=None,
-                help="band edges in km, comma-separated (default 10,40)",
+                help="band edges in --units, comma-separated (default 10,40 km or 6,25 mi)",
+            )
+            m.add_argument(
+                "--bands-km",
+                type=_edges,
+                default=None,
+                help="band edges in km, comma-separated (with --units km)",
             )
             m.add_argument(
                 "--tz-offset-min",

@@ -134,6 +134,21 @@ SPEED_JITTER_NOTE = "GPS speed reports inconsistent with a flat signal (likely j
 COARSE_PRECISION_BITS = 16
 # meshmap_reach: band edges (km) for the distance from us to each sender heard directly.
 REACH_BANDS_KM = (10.0, 40.0)
+REACH_BANDS_MI = (6.0, 25.0)
+REACH_BANDS = {"km": REACH_BANDS_KM, "mi": REACH_BANDS_MI}
+METRES_PER_UNIT = {"km": 1000.0, "mi": 1609.344}
+REACH_MODES = ("origin", "direct")
+REACH_MODE_LABELS = {
+    "origin": "origin reach: packets that reached us via the mesh, by their origin's distance",
+    "direct": "direct reach: frames heard straight from their sender, by its distance",
+}
+REACH_MODE_NOTES = {
+    "origin": "origin mode: each packet (sender, packet id) that reached us over LoRa, any hops,"
+    " not via MQTT, counts once at its first copy's hour, by its origin's distance; hops are the"
+    " fewest any copy took; senders are the origins",
+    "direct": "direct mode: frames heard directly (no hops used, not via MQTT): the sender"
+    " transmitted each to us; a relayed copy says nothing of how far its sender reaches",
+}
 REACH_MAX_BANDS = 8
 # Positions. A node moved when two of its fixes lie further apart than their precision
 # uncertainties plus POSITION_SLACK_M, the wander of a still GPS receiver's fixes.
@@ -3461,117 +3476,161 @@ class MeshMap:
         self,
         since: TimeArg = None,
         until: TimeArg = None,
-        bands_km: Iterable[float] = REACH_BANDS_KM,
+        bands: Iterable[float] | None = None,
         tz_offset_min: int | None = None,
+        mode: str = "origin",
+        units: str = "km",
+        bands_km: Iterable[float] | None = None,
     ) -> dict[str, Any]:
-        """Distinct senders and frames heard directly, by local hour and by distance band from
-        us: when we hear how far. Hours are this machine's local time, or UTC plus
-        `tz_offset_min`."""
-        edges = [float(b) for b in bands_km]
+        """By local hour and by distance band from us, when we hear how far. `origin` mode
+        counts the packets that reached us over the mesh (any hops, not via MQTT) by their
+        origin's distance; `direct` mode the frames heard straight from their sender. `bands`
+        are edges in `units` (km or mi; default REACH_BANDS); `bands_km` the same in km, with
+        units km only. Hours are this machine's local time, or UTC plus `tz_offset_min`."""
+        if mode not in REACH_MODES:
+            raise MeshMapError(f"mode must be one of {', '.join(REACH_MODES)}, got {mode!r}")
+        if units not in METRES_PER_UNIT:
+            raise MeshMapError(f"units must be km or mi, got {units!r}")
+        if bands_km is not None:
+            if bands is not None:
+                raise MeshMapError("pass bands or bands_km, not both")
+            if units != "km":
+                raise MeshMapError("bands_km gives edges in km; with units mi, pass bands")
+            bands = bands_km
+        edges = [float(b) for b in (REACH_BANDS[units] if bands is None else bands)]
         if not 1 <= len(edges) < REACH_MAX_BANDS or any(b <= 0 for b in edges):
             raise MeshMapError(
-                f"bands_km needs 1 to {REACH_MAX_BANDS - 1} positive edges, got {edges}"
+                f"bands needs 1 to {REACH_MAX_BANDS - 1} positive edges, got {edges}"
             )
         if any(b >= c for b, c in pairwise(edges)):
-            raise MeshMapError(f"bands_km must increase, got {edges}")
+            raise MeshMapError(f"bands must increase, got {edges}")
         if tz_offset_min is not None and not -720 <= tz_offset_min <= 840:
             raise MeshMapError(f"tz_offset_min must be between -720 and 840, got {tz_offset_min}")
+        scale = METRES_PER_UNIT[units]
         w = self.window(since, until)
         fixes, ref = self._fixes(w), self._ref_ms(w)
         ours = self._our_position(ref)
-        bands = [
-            {
-                "label": f"<{edges[0]:g} km"
-                if i == 0
-                else f">={edges[-1]:g} km"
-                if i == len(edges)
-                else f"{edges[i - 1]:g}-{edges[i]:g} km",
-                "min_km": None if i == 0 else edges[i - 1],
-                "max_km": None if i == len(edges) else edges[i],
-            }
-            for i in range(len(edges) + 1)
-        ]
+
+        def km(v: float | None) -> float | None:
+            return None if v is None else round(v * scale / 1000, 3)
+
+        bands_out = []
+        for i in range(len(edges) + 1):
+            lo = None if i == 0 else edges[i - 1]
+            hi = None if i == len(edges) else edges[i]
+            label = (
+                f"<{hi:g} {units}"
+                if lo is None
+                else f">={lo:g} {units}"
+                if hi is None
+                else f"{lo:g}-{hi:g} {units}"
+            )
+            bands_out.append(
+                {"label": label, "min": lo, "max": hi, "min_km": km(lo), "max_km": km(hi)}
+            )
 
         def hour_of(ms: int) -> int:
             if tz_offset_min is None:
                 return time.localtime(ms / 1000).tm_hour
             return (ms // 60_000 + tz_offset_min) // 60 % 24
 
-        senders: dict[int, dict[str, Any]] = {}
-        cells: dict[tuple[int, int | None], dict[str, Any]] = defaultdict(
-            lambda: {"senders": set(), "frames": 0}
-        )
+        # One entry per packet (sender, packet_id): its first counted copy's time, the copies
+        # counted and the fewest hops any of them took.
+        where = _DIRECT if mode == "direct" else _ORIGIN_RF
+        packets: dict[tuple[int, int], list[Any]] = {}
         for r in self._rows(
-            f"SELECT sender, rx_time_ms FROM rx_frame WHERE {_DIRECT} AND {_in_window()}",
+            "SELECT sender, packet_id, rx_time_ms, hop_start - hop_limit AS hops FROM rx_frame"
+            f" WHERE {where} AND {_in_window()} ORDER BY rx_time_ms",
             w.params(),
         ):
-            num = r["sender"]
-            if num in self.our_nodes:
+            if r["sender"] in self.our_nodes:
                 continue
+            p = packets.setdefault((r["sender"], r["packet_id"]), [r["rx_time_ms"], 0, None])
+            p[1] += 1
+            if r["hops"] is not None and r["hops"] >= 0:
+                p[2] = r["hops"] if p[2] is None else min(p[2], r["hops"])
+        senders: dict[int, dict[str, Any]] = {}
+        cells: dict[tuple[int, int | None], dict[str, Any]] = defaultdict(
+            lambda: {"senders": set(), "packets": 0, "frames": 0, "hops": []}
+        )
+        for (num, _), (first, frames, hops) in packets.items():
             e = senders.get(num)
             if e is None:
                 d = self._distance(ours, self._position(num, fixes, ref))
                 band: int | None = None
                 uncertain = False
+                value = err = None
                 if d["distance_m"] is not None:
-                    km, err = d["distance_m"] / 1000, (d["distance_uncertainty_m"] or 0) / 1000
-                    band = bisect_right(edges, km)
-                    uncertain = bisect_right(edges, max(km - err, 0)) != bisect_right(
-                        edges, km + err
+                    value = d["distance_m"] / scale
+                    err = (d["distance_uncertainty_m"] or 0) / scale
+                    band = bisect_right(edges, value)
+                    uncertain = bisect_right(edges, max(value - err, 0)) != bisect_right(
+                        edges, value + err
                     )
                 e = senders[num] = {
                     "id": node_id(num),
                     "nodenum": num,
                     "short_name": self._describe(num)["short_name"],
                     **d,
-                    "band": None if band is None else bands[band]["label"],
+                    "distance": None if value is None else round(value, 3),
+                    "distance_uncertainty": None if err is None else round(err, 3),
+                    "band": None if band is None else bands_out[band]["label"],
                     "band_uncertain": uncertain,
+                    "packets": 0,
                     "frames": 0,
+                    "_hops": [],
                     "_band": band,
                 }
-            e["frames"] += 1
-            cell = cells[(hour_of(r["rx_time_ms"]), e["_band"])]
+            e["packets"] += 1
+            e["frames"] += frames
+            cell = cells[(hour_of(first), e["_band"])]
             cell["senders"].add(num)
-            cell["frames"] += 1
-        hours = []
-        for h in range(24):
-            row = [cells.get((h, i)) for i in range(len(bands))]
-            unplaced = cells.get((h, None))
-            hours.append(
-                {
-                    "hour": h,
-                    "bands": [
-                        {
-                            "senders": len(c["senders"]) if c else 0,
-                            "frames": c["frames"] if c else 0,
-                        }
-                        for c in row
-                    ],
-                    "unplaced": {
-                        "senders": len(unplaced["senders"]) if unplaced else 0,
-                        "frames": unplaced["frames"] if unplaced else 0,
-                    },
-                }
-            )
+            cell["packets"] += 1
+            cell["frames"] += frames
+            if hops is not None:
+                e["_hops"].append(hops)
+                cell["hops"].append(hops)
+
+        def count(c: dict[str, Any] | None) -> dict[str, Any]:
+            hops = c["hops"] if c else []
+            return {
+                "senders": len(c["senders"]) if c else 0,
+                "packets": c["packets"] if c else 0,
+                "frames": c["frames"] if c else 0,
+                "hops_min": min(hops, default=None),
+                "hops_median": statistics.median(hops) if hops else None,
+            }
+
+        hours = [
+            {
+                "hour": h,
+                "bands": [count(cells.get((h, i))) for i in range(len(bands_out))],
+                "unplaced": count(cells.get((h, None))),
+            }
+            for h in range(24)
+        ]
         out_senders = sorted(
             senders.values(),
             key=lambda e: (e["distance_m"] is None, -(e["distance_m"] or 0), e["id"]),
         )
         for e in out_senders:
+            hops = e.pop("_hops")
             del e["_band"]
-        notes = [
-            *self._notes(w),
-            "frames heard directly (no hops used, not via MQTT): the sender transmitted each to"
-            " us; a relayed copy says nothing of how far its sender reaches",
-        ]
+            e["hops_min"] = min(hops, default=None)
+            e["hops_median"] = statistics.median(hops) if hops else None
+        notes = [*self._notes(w), REACH_MODE_NOTES[mode]]
         if ours is None:
             notes.append("our node has no NodeDB position, so every sender is unplaced")
         return {
             **self._header(w),
-            "bands": bands,
+            "mode": mode,
+            "mode_label": REACH_MODE_LABELS[mode],
+            "units": units,
+            "bands": bands_out,
             "tz_offset_min": tz_offset_min,
             "our_position_known": ours is not None,
             "senders_total": len(senders),
+            "packets_total": len(packets),
             "unplaced_senders": sum(1 for e in senders.values() if e["band"] is None),
             "hours": hours,
             "senders": out_senders,

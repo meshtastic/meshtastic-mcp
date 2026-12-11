@@ -1455,7 +1455,7 @@ def test_reach_counts_senders_heard_directly_by_hour_and_distance_band(tmp_path)
     01). Relayed and via-MQTT copies and our own frames are left out. EDGE's 9.9 km +- 515 m
     crosses the 10 km edge."""
     with meshmap.open_db(_reach_db(tmp_path / "r.db")) as db:
-        r = db.reach(tz_offset_min=0)
+        r = db.reach(tz_offset_min=0, mode="direct")
     assert [b["label"] for b in r["bands"]] == ["<10 km", "10-40 km", ">=40 km"]
     assert [(b["min_km"], b["max_km"]) for b in r["bands"]] == [
         (None, 10.0),
@@ -1482,15 +1482,15 @@ def test_reach_hours_follow_the_offset_and_bands_the_edges(tmp_path) -> None:
     sender is unplaced, and the notes say why."""
     db = _reach_db(tmp_path / "r.db")
     with meshmap.open_db(db) as m:
-        shifted = m.reach(tz_offset_min=120)
-        two = m.reach(bands_km=[20], tz_offset_min=0)
+        shifted = m.reach(tz_offset_min=120, mode="direct")
+        two = m.reach(bands_km=[20], tz_offset_min=0, mode="direct")
     assert _cells(shifted, 0) == [(2, 2), (1, 1), (1, 1), (1, 1)]
     assert _cells(shifted, 3) == [(0, 0), (0, 0), (1, 2), (0, 0)]
     assert _cells(shifted, 22) == [(0, 0)] * 4
     assert [b["label"] for b in two["bands"]] == ["<20 km", ">=20 km"]
     assert _cells(two, 22) == [(2, 2), (2, 2), (1, 1)]
     with meshmap.open_db(_reach_db(tmp_path / "n.db", ours=False)) as m:
-        lost = m.reach(tz_offset_min=0)
+        lost = m.reach(tz_offset_min=0, mode="direct")
     assert (lost["our_position_known"], lost["unplaced_senders"]) == (False, 5)
     assert "our node has no NodeDB position, so every sender is unplaced" in lost["notes"]
 
@@ -1498,11 +1498,11 @@ def test_reach_hours_follow_the_offset_and_bands_the_edges(tmp_path) -> None:
 @pytest.mark.parametrize(
     ("kw", "message"),
     [
-        ({"bands_km": []}, "bands_km needs 1 to 7 positive edges"),
-        ({"bands_km": [0, 10]}, "bands_km needs 1 to 7 positive edges"),
-        ({"bands_km": list(range(1, 9))}, "bands_km needs 1 to 7 positive edges"),
-        ({"bands_km": [40, 10]}, "bands_km must increase"),
-        ({"bands_km": [10, 10]}, "bands_km must increase"),
+        ({"bands_km": []}, "bands needs 1 to 7 positive edges"),
+        ({"bands": [0, 10]}, "bands needs 1 to 7 positive edges"),
+        ({"bands_km": list(range(1, 9))}, "bands needs 1 to 7 positive edges"),
+        ({"bands": [40, 10]}, "bands must increase"),
+        ({"bands_km": [10, 10]}, "bands must increase"),
         ({"tz_offset_min": 841}, "tz_offset_min must be between -720 and 840"),
         ({"tz_offset_min": -721}, "tz_offset_min must be between -720 and 840"),
     ],
@@ -1529,6 +1529,10 @@ def test_reach_tool_result_satisfies_its_schema(server, tmp_path) -> None:
     result = _call(server, "meshmap_reach", {"db": str(db), "bands_km": [5, 50]})
     assert result.is_error is False, result.content
     assert result.structured_content["senders_total"] == 5
+    miles = _call(server, "meshmap_reach", {"db": str(db), "mode": "direct", "units": "mi"})
+    assert miles.is_error is False, miles.content
+    r = miles.structured_content
+    assert (r["mode"], r["units"], r["bands"][0]["label"]) == ("direct", "mi", "<6 mi")
 
 
 def test_cli_prints_reach_without_coordinates(tmp_path, capsys) -> None:
@@ -1540,11 +1544,22 @@ def test_cli_prints_reach_without_coordinates(tmp_path, capsys) -> None:
     db = _reach_db(tmp_path / "r.db")
     with pytest.raises(SystemExit) as exit_:
         cli.main(
-            ["meshmap", "reach", "--db", str(db), "--tz-offset-min", "0", "--bands-km", "10,40"]
+            [
+                "meshmap",
+                "reach",
+                "--db",
+                str(db),
+                "--direct",
+                "--tz-offset-min",
+                "0",
+                "--bands-km",
+                "10,30",
+            ]
         )
     assert exit_.value.code == 0
     out = capsys.readouterr().out
-    assert "  senders 5  unplaced 1  hours: UTC+0h" in out
+    assert "  senders 5  packets 7  unplaced 1  hours: UTC+0h" in out
+    assert "  hour        <10 km    10-30 km     >=30 km    unplaced   senders/frames" in out
     assert "  22             2/2         1/1         1/1         1/1" in out
     assert "  01             0/0         0/0         1/2         0/0" in out
     assert "  00 " not in out
@@ -1552,9 +1567,190 @@ def test_cli_prints_reach_without_coordinates(tmp_path, capsys) -> None:
     assert "  !0c0c0005    R5     -" in out
     assert "0.5096" not in out and "500000" not in out
     with pytest.raises(SystemExit):
-        cli.main(["meshmap", "reach", "--db", str(db), "--tz-offset-min", "0", "--bands-km", "20"])
+        cli.main(
+            [
+                "meshmap",
+                "reach",
+                "--db",
+                str(db),
+                "--direct",
+                "--tz-offset-min",
+                "0",
+                "--bands",
+                "20",
+            ]
+        )
     out = capsys.readouterr().out
     assert "  hour        <20 km     >=20 km    unplaced   senders/frames" in out
+
+
+# Origins far north of us heard only through the mesh (all at full precision; T0 is 22:15 UTC):
+# ON1 62 km, ON2 70 km, ON3 85 km. At night (hours 22, 00 and 03 UTC) each packet arrives via
+# two or three hops, ON1's 0x100 twice (2 hops at 22:59, then 3 hops at 23:01) and ON3's 0x102
+# also in a malformed copy (hop limit above hop start). By day (12 UTC)
+# only ON1's 0x110 gets through, via 2 hops; ON2's 0x111 arrives only via MQTT and is left out.
+# NEAR (5 km) is heard directly every hour, packets 0x200 on.
+
+ON1, ON2, ON3 = 0x0D0D0001, 0x0D0D0002, 0x0D0D0003
+
+
+def _night_db(path: Path) -> Path:
+    def copy(dt, sender, pid, hops, *mqtt):
+        return (dt, sender, 0xFFFFFFFF, pid, 3, 3 - hops, 0x99, -10.0, -110, 40, 1, 1, *mqtt)
+
+    h = 3_600_000
+    frames = [
+        copy(44 * 60_000, ON1, 0x100, 2),
+        copy(46 * 60_000, ON1, 0x100, 3),
+        copy(1000, ON2, 0x101, 3),
+        copy(2000, ON3, 0x102, 2),
+        copy(2500, ON3, 0x102, -1),
+        copy(2 * h, ON1, 0x103, 2),
+        copy(2 * h + 1000, ON2, 0x104, 3),
+        copy(5 * h, ON3, 0x105, 3),
+        copy(5 * h + 1000, ON1, 0x106, 2),
+        copy(14 * h, ON1, 0x110, 2),
+        copy(14 * h + 1000, ON2, 0x111, 1, 1),
+    ]
+    frames += [copy(k * h + 5000, NEAR, 0x200 + k, 0) for k in (0, 2, 5, 14)]
+    nums = (US, NEAR, ON1, ON2, ON3)
+    stored = {
+        US: (L, L, 0, T0 // 1000, 1, None),
+        NEAR: (L + _north(5), L, 0, T0 // 1000, 2, None),
+        ON1: (L + _north(62), L, 0, T0 // 1000, 2, None),
+        ON2: (L + _north(70), L, 0, T0 // 1000, 2, None),
+        ON3: (L + _north(85), L, 0, T0 // 1000, 2, None),
+    }
+    return _build(
+        path,
+        frames=frames,
+        nodes=[(n, ROLE_CLIENT, 9) for n in nums],
+        hops=[],
+        reports=[],
+        nodedb=[(n, None, f"N{n & 0xF}", 9, ROLE_CLIENT, 0, 1) for n in nums],
+        nodedb_positions=stored,
+    )
+
+
+def _origin_cells(r: dict, hour: int) -> list[tuple]:
+    h = r["hours"][hour]
+    return [
+        (c["senders"], c["packets"], c["frames"], c["hops_min"], c["hops_median"])
+        for c in [*h["bands"], h["unplaced"]]
+    ]
+
+
+def test_origin_reach_shows_far_origins_arriving_at_night(tmp_path) -> None:
+    """Pins the field pattern: origins 60 km and more away reach us only over 2-3 hops, most
+    nights and rarely by day. Origin mode counts each packet once at its first copy's hour
+    with the fewest hops any copy took (ON1's 0x100: 2 hops at 22:59, then 3 at 23:01; a
+    malformed copy's negative count is ignored), leaves out the via-MQTT packet, and shows the
+    >=40 km band full at night; direct mode has nothing there."""
+    with meshmap.open_db(_night_db(tmp_path / "n.db")) as db:
+        origin = db.reach(tz_offset_min=0)
+        direct = db.reach(tz_offset_min=0, mode="direct")
+    assert origin["mode"] == "origin" and direct["mode"] == "direct"
+    assert origin["mode_label"].startswith("origin reach: packets that reached us via the mesh")
+    assert direct["mode_label"].startswith("direct reach: frames heard straight from")
+    near = (1, 1, 1, 0, 0)
+    empty = (0, 0, 0, None, None)
+    assert _origin_cells(origin, 22) == [near, empty, (3, 3, 5, 2, 2), empty]
+    assert _origin_cells(origin, 23) == [empty] * 4
+    assert _origin_cells(origin, 0) == [near, empty, (2, 2, 2, 2, 2.5), empty]
+    assert _origin_cells(origin, 3) == [near, empty, (2, 2, 2, 2, 2.5), empty]
+    assert _origin_cells(origin, 12) == [near, empty, (1, 1, 1, 2, 2), empty]
+    night = sum(origin["hours"][h]["bands"][2]["packets"] for h in (22, 23, 0, 1, 2, 3))
+    assert (night, origin["hours"][12]["bands"][2]["packets"]) == (7, 1)
+    assert (origin["senders_total"], origin["packets_total"]) == (4, 12)
+    far = {e["nodenum"]: e for e in origin["senders"]}
+    assert [e["nodenum"] for e in origin["senders"]] == [ON3, ON2, ON1, NEAR]
+    assert (far[ON1]["packets"], far[ON1]["frames"], far[ON1]["hops_min"]) == (4, 5, 2)
+    assert (far[ON2]["packets"], far[ON2]["hops_median"]) == (2, 3)
+    assert (far[ON3]["frames"], far[ON3]["hops_min"], far[ON3]["hops_median"]) == (3, 2, 2.5)
+    assert not any(h["bands"][2]["packets"] for h in direct["hours"])
+    assert [e["nodenum"] for e in direct["senders"]] == [NEAR]
+    assert _origin_cells(direct, 22)[0] == near
+    assert any("origin mode: each packet" in n for n in origin["notes"])
+    assert any("direct mode: frames heard directly" in n for n in direct["notes"])
+
+
+def test_reach_in_miles_converts_bands_distances_and_edges(tmp_path) -> None:
+    """Guards units mi: the default bands are 6 and 25 mi, each band also given in km, and a
+    sender's distance and uncertainty are converted (FAR 60 km = 37.282 mi). EDGE's 9.9 km
+    +- 0.515 is 6.152 mi +- 0.32, so it sits above the 6 mi edge and crosses it. A distance
+    on an edge falls in the band above."""
+    db = _reach_db(tmp_path / "r.db")
+    with meshmap.open_db(db) as m:
+        mi = m.reach(tz_offset_min=0, mode="direct", units="mi")
+        at = m.reach(tz_offset_min=0, mode="direct", bands=[25])
+        km = m.reach(tz_offset_min=0, mode="direct", bands_km=[25])
+    assert [b["label"] for b in mi["bands"]] == ["<6 mi", "6-25 mi", ">=25 mi"]
+    assert [(b["min"], b["max"], b["min_km"], b["max_km"]) for b in mi["bands"]] == [
+        (None, 6.0, None, 9.656),
+        (6.0, 25.0, 9.656, 40.234),
+        (25.0, None, 40.234, None),
+    ]
+    senders = {e["nodenum"]: e for e in mi["senders"]}
+    assert (senders[FAR]["distance"], senders[FAR]["band"]) == (37.282, ">=25 mi")
+    assert senders[FAR]["distance_m"] == pytest.approx(60_000, abs=1)
+    edge = senders[EDGE]
+    assert (edge["distance"], edge["distance_uncertainty"]) == (6.152, 0.32)
+    assert (edge["band"], edge["band_uncertain"]) == ("6-25 mi", True)
+    assert (senders[MID]["band"], senders[NEAR]["band"]) == ("6-25 mi", "<6 mi")
+    assert _cells(mi, 22) == [(1, 1), (2, 2), (1, 1), (1, 1)]
+    on_edge = {e["nodenum"]: e for e in at["senders"]}[MID]
+    assert (on_edge["distance_m"], on_edge["band"]) == (25_000.0, ">=25 km")
+    assert km["bands"] == at["bands"]
+
+
+@pytest.mark.parametrize(
+    ("kw", "message"),
+    [
+        ({"mode": "relayed"}, "mode must be one of origin, direct"),
+        ({"units": "nm"}, "units must be km or mi"),
+        ({"units": "mi", "bands_km": [10]}, "bands_km gives edges in km"),
+        ({"bands": [10], "bands_km": [10]}, "pass bands or bands_km, not both"),
+    ],
+)
+def test_reach_refuses_bad_modes_and_units(tmp_path, kw, message) -> None:
+    with (
+        meshmap.open_db(_reach_db(tmp_path / "r.db")) as m,
+        pytest.raises(meshmap.MeshMapError, match=message),
+    ):
+        m.reach(**kw)
+
+
+def test_cli_prints_origin_reach_and_miles(tmp_path, capsys) -> None:
+    """Guards `meshmap reach` in its default origin mode and --units mi: the mode is named,
+    cells give origins/packets with the fewest and median hops, and distances print in miles
+    with the uncertainty rounded as in km."""
+    from meshtastic_mcp import __main__ as cli
+
+    db = str(_night_db(tmp_path / "n.db"))
+    with pytest.raises(SystemExit) as exit_:
+        cli.main(["meshmap", "reach", "--db", db, "--tz-offset-min", "0"])
+    assert exit_.value.code == 0
+    out = capsys.readouterr().out
+    assert "  origin reach: packets that reached us via the mesh, by their origin's distance" in out
+    assert "  origins 4  packets 12  unplaced 0  hours: UTC+0h" in out
+    assert (
+        "  hour            <10 km        10-40 km         >=40 km        unplaced"
+        "   origins/packets hops min-median" in out
+    )
+    assert "  22             1/1 0-0             0/0         3/3 2-2             0/0" in out
+    assert "  00             1/1 0-0             0/0       2/2 2-2.5             0/0" in out
+    assert (
+        "  !0d0d0001    N1     62.00 km             >=40 km    packets 4  frames 5  hops 2-2" in out
+    )
+    with pytest.raises(SystemExit):
+        cli.main(
+            ["meshmap", "reach", "--db", db, "--tz-offset-min", "0", "--direct", "--units", "mi"]
+        )
+    out = capsys.readouterr().out
+    assert "  direct reach: frames heard straight from their sender, by its distance" in out
+    assert "  senders 1  packets 4  unplaced 0  hours: UTC+0h" in out
+    assert "  hour         <6 mi     6-25 mi     >=25 mi    unplaced   senders/frames" in out
+    assert "  !0c0c0001    N1     3.11 mi              <6 mi      frames 4" in out
 
 
 # ---------- observed links ------------------------------------------------------
@@ -4757,6 +4953,7 @@ def _call(server, name: str, args: dict):
         ("meshmap_redundancy", {"until": T0 + 9000}),
         ("meshmap_corrupt", {"bucket_s": 600, "baseline_hours": 0}),
         ("meshmap_reach", {"tz_offset_min": 60}),
+        ("meshmap_reach", {"mode": "direct", "units": "mi", "bands": [5]}),
         ("meshmap_links", {}),
         ("meshmap_relays", {}),
         ("meshmap_traceroutes", {"unknown_only": True}),

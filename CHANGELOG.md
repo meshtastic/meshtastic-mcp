@@ -120,11 +120,14 @@ All notable changes are documented here. Format loosely follows
   via-MQTT copy `nonstandard_hops`. `mqtt_only` now also requires that NodeDB never heard the node
   over RF; `meshmap_nodes` and `meshmap_topology` add `mqtt_gateways`, and topology draws
   `mqtt_only` nodes behind their entry point with `mqtt` links.
-- **MeshMap reach** - `meshmap_reach` (`meshmap reach`) counts the distinct senders and
-  frames heard directly by local hour and by distance band from us (`bands_km`, default 10
-  and 40 km; `tz_offset_min`, default this machine's local time), with each sender's distance
-  and band, unplaced senders apart and no coordinates: to show long-range propagation at
-  night.
+- **MeshMap reach** - `meshmap_reach` (`meshmap reach`) counts by local hour and by distance
+  band from us what reached us: by default each packet that reached us via the mesh (any
+  hops, not via MQTT) once, by its origin's distance, with distinct origins and the fewest and
+  median hops; `mode="direct"` (`--direct`) only frames heard straight from their sender.
+  `units` km or mi (`--units mi`), `bands` in those units (default 10 and 40 km, or 6 and 25
+  mi; `--bands`, with `--bands-km` for km), `tz_offset_min` (default this machine's local
+  time). Each sender's distance and band, unplaced senders apart and no coordinates: to show
+  long-range propagation at night.
 - **MeshMap observed links** - `meshmap_topology` adds `observed` links between other nodes
   from the traceroutes we overheard: each route hop's SNR as measured by that hop hearing the
   previous one, counted once per trip and direction however many copies repeat it, with SNR

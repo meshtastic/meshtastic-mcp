@@ -10,7 +10,7 @@ Always registered, like the power-meter tools: an absent or unreadable database 
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from fastmcp.exceptions import ToolError
 
@@ -499,40 +499,59 @@ def meshmap_mqtt(
 def meshmap_reach(
     since: str | int | None = None,
     until: str | int | None = None,
-    bands_km: list[float] | None = None,
+    mode: Literal["origin", "direct"] = "origin",
+    units: Literal["km", "mi"] = "km",
+    bands: list[float] | None = None,
     tz_offset_min: int | None = None,
+    bands_km: list[float] | None = None,
     db: str | None = None,
 ) -> MeshmapReach:
-    """Count who we hear directly, by local hour and by distance from us: shows when far
+    """Count what reaches us from how far, by local hour and distance band: shows when far
     nodes come in, such as long-range propagation at night.
 
-    Only frames heard directly (no hops used, not via MQTT) count: the sender transmitted each
-    to us. Distance runs from our NodeDB position to the sender's latest position (its newest
-    position packet in the window, else NodeDB's), as in `meshmap_topology`; senders or an
-    us without a position are `unplaced`. `bands` are cut at `bands_km` (default 10 and 40:
-    <10, 10-40, >=40 km); `band_uncertain` marks a sender whose distance plus or minus its
-    uncertainty crosses an edge. `hours` gives, for each local hour 0-23, the distinct
-    senders and frames per band and unplaced. Hours are this machine's local time, or UTC
-    plus `tz_offset_min`. `senders` lists each sender's distance, band and frames, furthest
-    first; no coordinates are returned.
+    `mode` `origin` (default) counts the packets that reached us via the mesh: each packet
+    (sender, packet id) heard over LoRa with any hops, not via MQTT, counts once at its first
+    copy's hour, placed by its origin's (sender's) distance; `hops_min` and `hops_median` are
+    over each packet's fewest hops. `mode` `direct` counts frames heard straight from their
+    sender (no hops used, not via MQTT), placed by that sender's distance. Distance runs from
+    our NodeDB position to the sender's latest position (its newest position packet in the
+    window, else NodeDB's), as in `meshmap_topology`; senders, or an us, without a position
+    are `unplaced`. `bands` are edges in `units` (km or mi; default 10 and 40 km, or 6 and 25
+    mi); `bands_km` gives them in km, with units km only. `band_uncertain` marks a sender
+    whose distance plus or minus its uncertainty crosses an edge. `hours` gives, for each
+    local hour 0-23, the distinct senders (origins in origin mode), packets, frames and hops
+    per band and unplaced. Hours are this machine's local time, or UTC plus `tz_offset_min`.
+    `senders` lists each sender's distance (`distance_m` in metres, `distance` in `units`),
+    band, packets, frames and hops, furthest first; no coordinates are returned.
 
-    Returns `{bands: [{label, min_km, max_km}], tz_offset_min, our_position_known,
-    senders_total, unplaced_senders, hours: [{hour, bands: [{senders, frames}], unplaced:
-    {senders, frames}}], senders: [{id, short_name, distance_m, distance_uncertainty_m,
-    distance_note, band, band_uncertain, frames}], notes}`.
+    Returns `{mode, mode_label, units, bands: [{label, min, max, min_km, max_km}],
+    tz_offset_min, our_position_known, senders_total, packets_total, unplaced_senders, hours:
+    [{hour, bands: [{senders, packets, frames, hops_min, hops_median}], unplaced}], senders:
+    [{id, short_name, distance_m, distance_uncertainty_m, distance, distance_uncertainty,
+    distance_note, band, band_uncertain, packets, frames, hops_min, hops_median}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
             (no zone = UTC) or epoch ms; omit for the first frame.
         until: Window end, in the same forms; omit for the newest frame.
-        bands_km: Band edges in km, increasing (1-7 of them); default [10, 40].
+        mode: "origin" (packets that reached us via the mesh) or "direct" (frames heard
+            straight from their sender).
+        units: "km" or "mi" for the bands and distances.
+        bands: Band edges in `units`, increasing (1-7 of them); default [10, 40] km or
+            [6, 25] mi.
         tz_offset_min: Minutes east of UTC for the hours (-720 to 840); omit for this
             machine's local time.
+        bands_km: Band edges in km, as `bands` (units km only).
         db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
             /var/lib/meshtasticd/meshmap.db.
     """
-    edges = mm.REACH_BANDS_KM if bands_km is None else bands_km
-    return cast(MeshmapReach, _run(lambda m: m.reach(since, until, edges, tz_offset_min), db))
+    return cast(
+        MeshmapReach,
+        _run(
+            lambda m: m.reach(since, until, bands, tz_offset_min, mode, units, bands_km),
+            db,
+        ),
+    )
 
 
 @app.tool()
