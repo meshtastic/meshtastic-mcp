@@ -219,7 +219,9 @@ corrupt-to-good ratio per hour; a rising ratio is congestion or interference.
 10 dB of this frame's SNR (`relay_candidate_snrs` vs `snr`; a split byte's nodes each on
 their own cluster): treat that relay as doubtful (misread byte or an overlap), though the
 tool leaves it as read. `relay_snr_note` "fits <id>, the other node on 0x<byte>" means the
-frame came from the other node sharing the byte, not a misread.
+frame came from the other node sharing the byte, not a misread. Own SNRs read
+`baseline_hours` (48) ending at the window's end, not the window, so a narrow `since` /
+`until` still tests against every node's usual SNR; `baseline_span_h` says how much was read.
 
 ### Unknown hops and old firmware
 - `meshmap_traceroutes(unknown_only=True)` lists the trips with unknown hops; the node on

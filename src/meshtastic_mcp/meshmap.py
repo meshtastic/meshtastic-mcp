@@ -161,6 +161,10 @@ CORRUPT_WINDOW_S = 60.0
 CORRUPT_MAX_ERROR_FRACTION = 0.125
 CORRUPT_RUNNER_UP_FACTOR = 2
 CORRUPT_BUCKET_S = 3600
+# Hours of frames before a corrupt query's end that per-node relay SNR baselines read (0: the
+# whole database); a node's own SNR does not depend on the window asked about.
+CORRUPT_BASELINE_HOURS = 48.0
+CORRUPT_BASELINE_MAX_HOURS = 8760.0
 BURST_DENSE_BITS = 3  # error bits in one LoRa block that make a burst on their own
 CORRUPT_TIERS = ("matched", "unverified", "header_error", "no_bytes")
 CORRUPT_PATTERNS = ("burst", "scattered", "mixed", "clean")
@@ -3928,9 +3932,9 @@ class MeshMap:
         e: dict[str, Any], resolver: _Resolver, own: dict[int, list[float]]
     ) -> dict[str, Any]:
         """Whether a corrupt frame's SNR fits a node on its relay byte as read. Each candidate
-        on the byte is tested on its own median SNR (frames attributed to it in the window, so
-        a split byte's clusters stay apart): within RELAY_SNR_IMPLAUSIBLE_DB of the frame's
-        fits. Implausible only when no candidate with an own SNR fits: the byte is wrong or
+        on the byte is tested on its own median SNR (frames attributed to it over the baseline
+        lookback, so a split byte's clusters stay apart): within RELAY_SNR_IMPLAUSIBLE_DB of the
+        frame's fits. Implausible only when no candidate with an own SNR fits: the byte is wrong or
         something stronger overlapped. Attribution is unchanged."""
         if e["tier"] == "matched":
             byte = e["relay_byte"]
@@ -4045,6 +4049,19 @@ class MeshMap:
         out.sort(key=lambda c: (abs(c["offset_ms"]), c["rx_time_ms"]))
         return out
 
+    def _baseline_window(self, w: Window, hours: float) -> Window:
+        """The frames per-node SNR baselines read: `hours` ending at `w`'s end (the newest
+        frame when open), or the whole database when `hours` is 0 or the database is shorter.
+        Bounds are clamped to the frames held, so they give the span actually read."""
+        first, newest = self._one("SELECT MIN(rx_time_ms), MAX(rx_time_ms) FROM rx_frame")
+        if first is None:
+            return Window(None, None, None, None)
+        if hours == 0:
+            return Window(None, None, first, newest)
+        end = newest if w.end is None else min(w.end, newest)
+        start = max(first, end - round(hours * 3_600_000))
+        return Window(None, None, min(start, end), end)
+
     def _corrupt_relay_counts(self, w: Window) -> Counter[int]:
         """Matched CRC-failed relayed copies per relay byte, with the default match settings.
         Only a relay byte and hop limit in blocks with no detected errors count."""
@@ -4068,9 +4085,11 @@ class MeshMap:
         match_window_s: float = CORRUPT_WINDOW_S,
         max_error_fraction: float = CORRUPT_MAX_ERROR_FRACTION,
         bucket_s: int = CORRUPT_BUCKET_S,
+        baseline_hours: float = CORRUPT_BASELINE_HOURS,
     ) -> dict[str, Any]:
         """CRC-failed frames (rx_corrupt): matched to a good copy where one confirms the packet,
-        with where and when the errors fell and what may have collided; the rest unverified."""
+        with where and when the errors fell and what may have collided; the rest unverified.
+        Relay SNR baselines read `baseline_hours` ending at the window's end (0: every frame)."""
         _check_limit(limit)
         if not 0 < match_window_s <= 3600:
             raise MeshMapError(
@@ -4082,7 +4101,13 @@ class MeshMap:
             )
         if not 60 <= bucket_s <= 604_800:
             raise MeshMapError(f"bucket_s must be between 60 and 604800, got {bucket_s}")
+        if not 0 <= baseline_hours <= CORRUPT_BASELINE_MAX_HOURS:
+            raise MeshMapError(
+                f"baseline_hours must be 0 (the whole database) to"
+                f" {CORRUPT_BASELINE_MAX_HOURS:g}, got {baseline_hours}"
+            )
         w = self.window(since, until)
+        base = self._baseline_window(w, baseline_hours)
         window_ms = match_window_s * 1000
         notes = self._notes(w) + self._corrupt_notes()
         tiers = dict.fromkeys(CORRUPT_TIERS, 0)
@@ -4120,7 +4145,7 @@ class MeshMap:
                     untimed += 1
             if e["tier"] in ("matched", "unverified"):
                 if own is None:
-                    own = self._transmitted(w, resolver)[2]
+                    own = self._transmitted(base, resolver)[2]
                 frames.append(
                     {
                         **{k: v for k, v in e.items() if not k.startswith("_")},
@@ -4150,6 +4175,16 @@ class MeshMap:
             "match_window_s": match_window_s,
             "max_error_fraction": max_error_fraction,
             "bucket_s": bucket_s,
+            "baseline_hours": baseline_hours,
+            "baseline_start_ms": base.start,
+            "baseline_end_ms": base.end,
+            "baseline_start_iso": iso_ms(base.start),
+            "baseline_end_iso": iso_ms(base.end),
+            "baseline_span_h": (
+                None
+                if base.start is None or base.end is None
+                else round((base.end - base.start) / 3_600_000, 2)
+            ),
             "tiers": tiers,
             "patterns": patterns,
             "near_misses_by_relay_byte": {f"0x{b:02x}": n for b, n in sorted(near.items())},

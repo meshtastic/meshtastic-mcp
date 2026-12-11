@@ -4491,6 +4491,71 @@ def test_cli_says_which_node_on_a_split_byte_fits(tmp_path, capsys) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("baseline_hours", "start", "end", "implausible", "note"),
+    [
+        # 48 h ending at the window's end reaches back past the first frame: every frame
+        # before until, 88f0's proven split included.
+        (48.0, 0, 300, False, F0_FITS_88F0),
+        (0, 0, 310, False, F0_FITS_88F0),  # the whole database, past until
+        # 72 ms back from until: the repeat proving 0xf0 split (210 ms) falls outside, so the
+        # weak cluster is nobody's and only d8ac is tested.
+        (0.00002, 228, 300, True, None),
+    ],
+)
+def test_a_narrow_window_keeps_each_relays_snr_baseline(
+    tmp_path, baseline_hours, start, end, implausible, note
+) -> None:
+    """Pins the narrow-window field case: `corrupt --since 17:37:00 --until 17:38:00` flagged
+    a -20.75 dB frame via 0xf0 because 88f0's own SNR was taken inside the window, which held
+    none of its frames. The own SNRs and the split behind them read `baseline_hours` ending at
+    the window's end whatever the window is, and the span read is reported."""
+    r, frames = _corrupt_frames(
+        _f0_corrupt_db(tmp_path / "f0.db", -20.75),
+        since=T0 + 240,
+        until=T0 + 300,
+        baseline_hours=baseline_hours,
+    )
+    [f] = frames.values()
+    assert (f["relay_snr_implausible"], f["relay_snr_note"]) == (implausible, note)
+    assert (r["baseline_hours"], r["baseline_start_ms"], r["baseline_end_ms"]) == (
+        baseline_hours,
+        T0 + start,
+        T0 + end,
+    )
+    assert r["baseline_end_iso"] == meshmap.iso_ms(T0 + end)
+    assert r["baseline_span_h"] == round((end - start) / 3_600_000, 2)
+
+
+@pytest.mark.parametrize("hours", [-1, 8760.5])
+def test_corrupt_refuses_a_baseline_outside_its_range(tmp_path, hours) -> None:
+    with (
+        meshmap.open_db(_f0_corrupt_db(tmp_path / "f0.db", -20.75)) as db,
+        pytest.raises(meshmap.MeshMapError, match="baseline_hours must be 0"),
+    ):
+        db.corrupt(baseline_hours=hours)
+
+
+def test_cli_prints_the_relay_snr_baseline_span(tmp_path, capsys) -> None:
+    """Guards `meshmap corrupt --baseline-hours`: the span the relay SNR baselines read is
+    printed, and 0 says it is the whole database."""
+    from meshtastic_mcp import __main__ as cli
+
+    db = str(_f0_corrupt_db(tmp_path / "f0.db", -20.75))
+    since, until = str(T0 + 240), str(T0 + 300)
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "corrupt", "--db", db, "--since", since, "--until", until])
+    out = capsys.readouterr().out
+    first, last = meshmap.iso_ms(T0), meshmap.iso_ms(T0 + 300)
+    assert f"  relay SNR baselines: {first} to {last} (0 h)\n" in out
+    assert "  relay SNR fits !e66788f0, the other node on 0xf0" in out
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "corrupt", "--db", db, "--until", until, "--baseline-hours", "0"])
+    out = capsys.readouterr().out
+    last = meshmap.iso_ms(T0 + 310)
+    assert f"  relay SNR baselines: {first} to {last} (0 h, whole database)\n" in out
+
+
 def test_cli_flags_an_implausible_relay_snr(tmp_path, capsys) -> None:
     from meshtastic_mcp import __main__ as cli
 
@@ -4690,7 +4755,7 @@ def _call(server, name: str, args: dict):
         ("meshmap_mobility", {"bucket_s": 600}),
         ("meshmap_packet", {"sender": "!11110001", "packet_id": 100}),
         ("meshmap_redundancy", {"until": T0 + 9000}),
-        ("meshmap_corrupt", {"bucket_s": 600}),
+        ("meshmap_corrupt", {"bucket_s": 600, "baseline_hours": 0}),
         ("meshmap_reach", {"tz_offset_min": 60}),
         ("meshmap_links", {}),
         ("meshmap_relays", {}),

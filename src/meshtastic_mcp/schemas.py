@@ -1580,6 +1580,20 @@ class MeshmapCorrupt(_MeshmapWindow):
     match_window_s: float
     max_error_fraction: float
     bucket_s: int
+    baseline_hours: Annotated[
+        float, Field(description="relay SNR baseline lookback asked for; 0: the whole database")
+    ]
+    baseline_start_ms: Annotated[
+        int | None, Field(description="first frame time the relay SNR baselines read")
+    ]
+    baseline_end_ms: Annotated[
+        int | None, Field(description="last frame time the relay SNR baselines read")
+    ]
+    baseline_start_iso: str | None
+    baseline_end_iso: str | None
+    baseline_span_h: Annotated[
+        float | None, Field(description="hours the relay SNR baselines span; None: no frames")
+    ]
     tiers: Annotated[
         dict[str, int], Field(description="matched / unverified / header_error / no_bytes")
     ]

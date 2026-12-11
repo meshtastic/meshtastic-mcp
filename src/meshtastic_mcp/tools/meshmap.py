@@ -597,6 +597,7 @@ def meshmap_corrupt(
     match_window_s: float = 60.0,
     max_error_fraction: float = 0.125,
     bucket_s: int = 3600,
+    baseline_hours: float = 48.0,
     db: str | None = None,
 ) -> MeshmapCorrupt:
     """Analyse the CRC-failed LoRa frames (rx_corrupt): which packet, where the bit errors fell,
@@ -618,11 +619,16 @@ def meshmap_corrupt(
     the one it resolves to (`relay_resolved_id`, `relay_own_snr_db`) first; a split byte's
     nodes each on their own cluster. `relay_snr_implausible` is true when the frame's SNR is
     10 dB or more from all of them; when only another node fits, it is false and
-    `relay_snr_note` names that node. The attribution is left as read.
+    `relay_snr_note` names that node. The attribution is left as read. Those own SNRs, and
+    the split and attribution evidence behind them, read `baseline_hours` (48) of frames
+    ending at the window's end, or the whole database when shorter or `baseline_hours` is 0,
+    whatever `since` and `until` are: a narrow window does not lose a node's baseline. The span
+    read is `baseline_start_ms` to `baseline_end_ms` (`baseline_span_h`).
     `header_error` rows (and `no_bytes` rows, whose
     radio read failed) have no bytes and are only counted. Newest first.
 
-    Returns `{tiers, patterns, near_misses_by_relay_byte, same_packet_colliders, buckets:
+    Returns `{baseline_hours, baseline_start_ms, baseline_end_ms, baseline_span_h, tiers,
+    patterns, near_misses_by_relay_byte, same_packet_colliders, buckets:
     [{start_ms, corrupt, good, corrupt_ratio}], total, truncated, frames: [{tier, rx_time_ms,
     sender_id, packet_id_hex, error_bits, error_bit_offsets, header_error_bits,
     payload_error_bits, relay_byte, hop_limit, relay_byte_seen, near_miss, relay_resolved_id,
@@ -640,13 +646,17 @@ def meshmap_corrupt(
         max_error_fraction: Most error bits a match may have, as a share of the bits compared
             (0-0.5).
         bucket_s: Bucket width in seconds for the corrupt-to-good ratio (60-604800).
+        baseline_hours: Hours of frames ending at the window's end that relay SNR baselines
+            read (0-8760); 0 reads the whole database.
         db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
             /var/lib/meshtasticd/meshmap.db.
     """
     return cast(
         MeshmapCorrupt,
         _run(
-            lambda m: m.corrupt(since, until, limit, match_window_s, max_error_fraction, bucket_s),
+            lambda m: m.corrupt(
+                since, until, limit, match_window_s, max_error_fraction, bucket_s, baseline_hours
+            ),
             db,
         ),
     )

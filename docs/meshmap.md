@@ -59,7 +59,7 @@ authorizer that allows only SELECT; a live database in WAL mode reads while mesh
 | `meshmap_reach` | `meshmap reach` | Distinct senders and frames heard directly, by local hour (0-23) and by distance band from us, plus unplaced senders; each sender's distance and band, furthest first, with no coordinates. `bands_km` (default 10, 40; CLI `--bands-km 10,40`) and `tz_offset_min` (default this machine's local time; CLI `--tz-offset-min`). See Reach. |
 | `meshmap_packet` | `meshmap packet SENDER ID` | Every copy of one packet: time, delay behind the first, direct or the resolved relay, hops used, SNR, RSSI, MQTT, decode state, self echo. |
 | `meshmap_redundancy` | `meshmap redundancy` | Copies per packet over LoRa: extra copies of all frames from other nodes, echoes of our own apart, a copies histogram, busiest packets first. |
-| `meshmap_corrupt` | `meshmap corrupt` | CRC-failed frames: each matched to its packet where a good copy confirms it, with its error bits, the LoRa blocks and times they fell in, burst / scattered / mixed, and the copies heard that may have collided; the rest unverified with plausibility checks. Totals by tier and pattern, near misses per relay byte, corrupt-to-good ratio per `bucket_s`. See CRC-failed frames. |
+| `meshmap_corrupt` | `meshmap corrupt` | CRC-failed frames: each matched to its packet where a good copy confirms it, with its error bits, the LoRa blocks and times they fell in, burst / scattered / mixed, and the copies heard that may have collided; the rest unverified with plausibility checks. Totals by tier and pattern, near misses per relay byte, corrupt-to-good ratio per `bucket_s`. Relay SNR baselines read `baseline_hours` (default 48; 0 the whole database) ending at the window's end. See CRC-failed frames. |
 | `meshmap_query` | `meshmap query SQL` | One SELECT or WITH ... SELECT, at most 1000 rows and 10 s. BLOBs come back as hex. |
 | `meshmap_snapshot` | `meshmap snapshot` | A consistent single-file copy via the SQLite backup API, by default under `<MCP data dir>/meshmap/`. Never overwrites. |
 
@@ -467,8 +467,13 @@ Parameters: `match_window_s` (default 60, CLI `--match-window-s`), `max_error_fr
   suspect: a relay's copy no good frame shows, which we would otherwise have missed.
 - **Relay SNR** (matched, and unverified with a header as read): `relay_resolved_id` is the
   node the relay byte as read resolves to, as in `meshmap_relays`; `relay_own_snr_db` the
-  median SNR of the good frames that node transmitted in the window (null when it sent none
-  we heard). `relay_candidate_snrs` lists every node on the byte with such an own SNR, that
+  median SNR of the good frames that node transmitted over the baseline (null when it sent
+  none we heard). The baseline, and the split and attribution evidence behind it, is
+  `baseline_hours` (default 48, CLI `--baseline-hours`) ending at the window's end, or the
+  whole database when that is shorter or `baseline_hours` is 0, whatever `since` and `until`
+  are: a one-minute window keeps every node's baseline. The result gives the span read as
+  `baseline_start_ms` / `baseline_end_ms` (with ISO forms) and `baseline_span_h`; the CLI
+  prints "relay SNR baselines: <start> to <end> (<h> h)", with ", whole database" for 0. `relay_candidate_snrs` lists every node on the byte with such an own SNR, that
   node first; on a split byte each node's frames are its own cluster's. `relay_snr_implausible`
   is true when the frame's SNR lies at least 10 dB from every one of them: the byte is
   misread, or a stronger signal overlapped. Null without the frame's SNR or any candidate's.

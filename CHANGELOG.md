@@ -92,7 +92,9 @@ All notable changes are documented here. Format loosely follows
   ok". `relay_snr_implausible` flags a frame whose SNR lies 10 dB or more from the own SNR
   of every node on its relay byte as read (each node of a split byte on its own cluster), a
   misread byte or an overlap; `relay_snr_note` names another node on the byte that fits. The
-  attribution is left as read.
+  attribution is left as read. Those own SNRs read `baseline_hours` (default 48, 0 the whole
+  database, CLI `--baseline-hours`) ending at the window's end, not the window, and the span
+  read is reported (`baseline_start_ms`, `baseline_end_ms`, `baseline_span_h`).
   `meshmap_relays` adds `corrupt_copies` per relay byte. Databases without `rx_corrupt` or
   `rx_frame.payload` still read.
 - **MeshMap via-MQTT copies** - LoRa frames a gateway put on air from MQTT (`via_mqtt` set)

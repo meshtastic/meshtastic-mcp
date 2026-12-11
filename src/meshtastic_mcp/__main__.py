@@ -949,6 +949,12 @@ def _meshmap_text(cmd: str, r: dict) -> None:
         )
         if r["near_misses_by_relay_byte"]:
             print(f"  near misses by relay byte: {r['near_misses_by_relay_byte']}")
+        if r["baseline_start_ms"] is not None:
+            whole = ", whole database" if r["baseline_hours"] == 0 else ""
+            print(
+                f"  relay SNR baselines: {r['baseline_start_iso']} to {r['baseline_end_iso']}"
+                f" ({r['baseline_span_h']:g} h{whole})"
+            )
         for b in r["buckets"]:
             print(
                 f"  {b['start_iso']}  corrupt {b['corrupt']}  good {b['good']}  "
@@ -1053,6 +1059,7 @@ def _cmd_meshmap(args) -> int:
                     args.match_window_s,
                     args.max_error_fraction,
                     args.bucket_s,
+                    args.baseline_hours,
                 ),
                 args.db,
             )
@@ -1360,6 +1367,13 @@ def main(argv=None) -> None:
                 help="most error bits a match may have, as a share of the bits compared",
             )
             m.add_argument("--bucket-s", type=int, default=3600, help="bucket width in seconds")
+            m.add_argument(
+                "--baseline-hours",
+                type=float,
+                default=48.0,
+                help="hours ending at the window's end that relay SNR baselines read"
+                " (0: the whole database)",
+            )
         if name == "reach":
             m.add_argument(
                 "--bands-km",
