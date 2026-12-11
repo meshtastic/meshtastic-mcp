@@ -368,9 +368,11 @@ def meshmap_mobility(
     is `unknown`. `drift_db`, the larger of the bucket medians' spread and the trend's change
     across them (slope x hours from the first counted bucket to the last), up to
     `stationary_spread_db` (3 dB) is `stationary`, above `mobile_spread_db` (10 dB) `mobile`,
-    and in between `drifting`, as is a change in the fewest hops its own packets took between
-    buckets holding at least `min_frames_per_bucket` of them. `signal_confidence` is `low` under
-    `thin_below_buckets` (4) counted buckets, else `medium` with drift_db in
+    and in between `drifting`, as is a consistent trend (at least `trend_min_buckets` (5)
+    counted buckets, `trend_change_db` at least `trend_min_db` (2) and `trend_r2`, the linear
+    fit's R², at least `trend_min_r2` (0.6)) and a change in the fewest hops its own packets
+    took between buckets holding at least `min_frames_per_bucket` of them. `signal_confidence`
+    is `low` under `thin_below_buckets` (4) counted buckets, else `medium` with drift_db in
     `uncertain_band_db` (2.5-4 dB) or on a change of hops alone, else `high`. `drifting`
     carries a `caveat`: a few dB over hours fits slow movement and a fixed node under changing
     propagation alike. A ROUTER,
@@ -387,7 +389,7 @@ def meshmap_mobility(
     Returns `{bucket_s, thresholds, total, truncated, nodes: [{id, short_name, role_name,
     role_hint, verdict, signal_confidence, caveat, evidence, metric, saturated, frames,
     first_ms, last_ms, covered_h, silent_h, buckets: [{start_iso, n, median, counted}],
-    spread_db, trend_db_per_h, trend_change_db, drift_db,
+    spread_db, trend_db_per_h, trend_change_db, trend_r2, drift_db,
     hops_used: {packets, values, variance, fewest_per_bucket}, relays: [{via, copies}],
     heard_us_after, signal_verdict, basis, position: {fixes, latest, moved_m, allowed_m,
     max_ground_speed}}], notes}`.

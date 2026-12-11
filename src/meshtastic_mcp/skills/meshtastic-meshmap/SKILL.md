@@ -131,8 +131,9 @@ is set, and treat an edge with a handful of samples as unconfirmed.
   power plus antenna gains minus excess loss.
 - `meshmap_mobility()` gives each neighbour a verdict from its hourly median SNR (RSSI when
   saturated): `drift_db` (the spread, or the trend times the hours it covers if larger) up to
-  3 dB `stationary`, over 10 dB `mobile`, between `drifting`, as is a change in the fewest hops
-  its own packets took; fewer than 2 hours with 3 frames is `unknown`. `signal_confidence` is
+  3 dB `stationary`, over 10 dB `mobile`, between `drifting`, as is a consistent trend (5+
+  hours, 2+ dB across them, `trend_r2` ≥ 0.6) and a change in the fewest hops its own packets
+  took; fewer than 2 hours with 3 frames is `unknown`. `signal_confidence` is
   `medium` for a drift of 2.5-4 dB (a verdict either side of 3 dB is a coin toss) and `low`
   from fewer than 4 hours: say so rather than calling the node fixed or moving. Read `drifting` with its `caveat`: a few dB over hours is as likely propagation
   as movement. A ROUTER / ROUTER_LATE / CLIENT_BASE role is a fixed hint only. Positions

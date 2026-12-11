@@ -73,6 +73,9 @@ REPEAT_EXAMPLES = 3
 # hours from the first counted bucket to the last). A drift within STATIONARY_SPREAD_DB is
 # `stationary`, above MOBILE_SPREAD_DB `mobile`, and in between `drifting`, as is a change in the
 # fewest hops its own packets took between buckets with at least MOBILITY_MIN_FRAMES of them.
+# A consistent trend outweighs scatter: with at least MOBILITY_TREND_MIN_BUCKETS counted buckets,
+# a trend change of at least MOBILITY_TREND_DB whose linear fit has an R² of at least
+# MOBILITY_TREND_R2 is `drifting` whatever the drift.
 # Confidence: `low` from fewer than MOBILITY_THIN_BUCKETS counted buckets, else `medium` with the
 # drift inside MOBILITY_UNCERTAIN_DB or on a change of hops alone, else `high`.
 MOBILITY_BUCKET_S = 3600
@@ -82,6 +85,9 @@ STATIONARY_SPREAD_DB = 3.0
 MOBILE_SPREAD_DB = 10.0
 MOBILITY_UNCERTAIN_DB = (2.5, 4.0)  # above the first, up to the second
 MOBILITY_THIN_BUCKETS = 4
+MOBILITY_TREND_MIN_BUCKETS = 5
+MOBILITY_TREND_DB = 2.0
+MOBILITY_TREND_R2 = 0.6
 SILENT_AFTER_S = 7200  # not heard for this long before the window's end: say so
 FIXED_ROLES = frozenset({"ROUTER", "ROUTER_LATE", "CLIENT_BASE"})
 # Positions. A node moved when two of its fixes lie further apart than their precision
@@ -2574,6 +2580,9 @@ class MeshMap:
                 "mobile_spread_db": MOBILE_SPREAD_DB,
                 "uncertain_band_db": list(MOBILITY_UNCERTAIN_DB),
                 "thin_below_buckets": MOBILITY_THIN_BUCKETS,
+                "trend_min_buckets": MOBILITY_TREND_MIN_BUCKETS,
+                "trend_min_db": MOBILITY_TREND_DB,
+                "trend_min_r2": MOBILITY_TREND_R2,
                 "saturation_db": SATURATION_DB,
                 "silent_after_s": SILENT_AFTER_S,
                 "fixed_roles": sorted(FIXED_ROLES),
@@ -2693,14 +2702,21 @@ class MeshMap:
         series = [(t, len(v), round(statistics.median(v), 2)) for t, v in sorted(per.items())]
         counted = [(t, m) for t, n, m in series if n >= MOBILITY_MIN_FRAMES]
         medians = [m for _, m in counted]
-        spread = trend = trend_change = drift = None
+        spread = trend = trend_change = drift = r2 = None
         if len(counted) >= 2:
             spread = round(max(medians) - min(medians), 2)
             xs = [(t - counted[0][0]) / 3_600_000 for t, _ in counted]
-            slope = statistics.linear_regression(xs, medians).slope
+            fit = statistics.linear_regression(xs, medians)
+            slope = fit.slope
             trend = round(slope, 2)
             trend_change = round(abs(slope) * xs[-1], 2)
             drift = max(spread, trend_change)
+            mean = statistics.fmean(medians)
+            ss_tot = sum((m - mean) ** 2 for m in medians)
+            ss_res = sum(
+                (m - fit.intercept - slope * x) ** 2 for x, m in zip(xs, medians, strict=True)
+            )
+            r2 = round(1 - ss_res / ss_tot, 3) if ss_tot else 0.0
         by_bucket: dict[int, list[int]] = defaultdict(list)
         for first, n in hops.values():
             by_bucket[first // span_ms * span_ms].append(n)
@@ -2732,6 +2748,19 @@ class MeshMap:
                 caveats.append(DRIFT_CAVEAT)
             else:
                 verdict = "stationary"
+            assert trend_change is not None and r2 is not None
+            if (
+                verdict == "stationary"
+                and len(counted) >= MOBILITY_TREND_MIN_BUCKETS
+                and trend_change >= MOBILITY_TREND_DB
+                and r2 >= MOBILITY_TREND_R2
+            ):
+                verdict = "drifting"
+                caveats.append(DRIFT_CAVEAT)
+                evidence.append(
+                    f"a consistent trend: {trend_change:g} dB across {len(counted)} buckets, R²"
+                    f" {r2:g}"
+                )
             if verdict == "stationary" and len(set(hours_hops)) > 1:
                 verdict, confidence = "drifting", "medium"
                 caveats.append(
@@ -2796,6 +2825,7 @@ class MeshMap:
             "spread_db": spread,
             "trend_db_per_h": trend,
             "trend_change_db": trend_change,
+            "trend_r2": r2,
             "drift_db": drift,
             "hops_used": {
                 "packets": len(per_packet),

@@ -53,7 +53,9 @@ All notable changes are documented here. Format loosely follows
   (`--per-copy`) keeps the per-copy list. `meshmap_mobility` (`meshmap mobility`) judges
   each neighbour `stationary`, `drifting`, `mobile` or `unknown` from the drift of its hourly
   median SNR (RSSI when saturated): the spread, or the trend times the hours it covers if
-  larger, against 3 and 10 dB thresholds, and changes in the fewest hops its packets took. A
+  larger, against 3 and 10 dB thresholds, a consistent trend (5+ hours, 2+ dB, R² of the fit
+  `trend_r2` at least 0.6, which makes it drifting), and changes in the fewest hops its
+  packets took. A
   `signal_confidence` marks a drift of 2.5-4 dB `medium` and fewer than 4 hours `low`. Each
   verdict comes with the evidence, a caveat on every `drifting` verdict, its role as a fixed
   hint, the relays its packets came through, and a traceroute showing it heard us after we

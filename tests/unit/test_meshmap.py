@@ -2376,6 +2376,11 @@ def test_mobility_judges_each_neighbour_from_its_hourly_median_snr(tmp_path) -> 
     assert few["signal_confidence"] is None
     assert r["thresholds"]["uncertain_band_db"] == [2.5, 4.0]
     assert r["thresholds"]["thin_below_buckets"] == 4
+    assert [r["thresholds"][k] for k in ("trend_min_buckets", "trend_min_db", "trend_min_r2")] == [
+        5,
+        2.0,
+        0.6,
+    ]
 
 
 @pytest.mark.parametrize(
@@ -2398,7 +2403,7 @@ def test_mobility_thresholds_sit_where_the_docs_say(tmp_path, kw, node, verdict)
     assert _mobility(tmp_path / "m.db", **kw)[node]["verdict"] == verdict
 
 
-BAND, FIELD_1198, FIELD_BD54 = 0x5A5A0008, 0x5A5A1198, 0x5A5ABD54
+BAND, FIELD_1198, FIELD_BD54, FLAT = 0x5A5A0008, 0x5A5A1198, 0x5A5ABD54, 0x5A5A0009
 
 
 @pytest.mark.parametrize(
@@ -2425,37 +2430,56 @@ def test_mobility_confidence_band_and_thin_edges(tmp_path, medians, verdict, con
     )
 
 
-def test_mobility_field_cases_land_in_the_uncertain_band(tmp_path) -> None:
-    """Pins the two field cases that set the rules. 1198-like: 8 hourly medians spread 3.25 dB
-    with no trend to speak of (+0.08 dB/h): noise that the spread alone called drifting; it is
-    still drifting, but only medium confidence. bd54-like: 3 dB lower for its first 4 hours
-    than its last 4 (spread 3.0 dB, +0.56 dB/h, so 3.94 dB across the buckets): the spread alone
-    called it stationary; the trend makes it drifting, medium confidence."""
+def test_mobility_field_cases_a_trend_outweighs_scatter(tmp_path) -> None:
+    """Pins the field cases that set the rules. bd54, its real hourly medians: a near-steady
+    rise over 6 buckets (spread 3.0 dB, +0.56 dB/h, 2.8 dB across them, R² 0.839); its drift is
+    not over 3 dB, but the consistent trend makes it drifting. 1198-like: 8 medians spread 3.25
+    dB of scatter (+0.08 dB/h, R² 0.02): drifting by spread, medium confidence, as before.
+    Flat but noisy: 7 medians alternating over 2.9 dB with no trend (R² 0): stationary."""
     nodes = _mobility(
         tmp_path / "m.db",
         extra={
+            FIELD_BD54: [-16.75, -16.12, -14.75, -14.25, -14.75, -13.75],
             FIELD_1198: [-19.0, -16.75, -17.0, -19.5, -20.0, -17.0, -18.5, -16.75],
-            FIELD_BD54: [-20.0, -20.0, -20.0, -20.0, -17.0, -17.25, -17.0, -17.0],
+            FLAT: [-10.0, -12.9, -10.0, -12.9, -10.0, -12.9, -10.0],
         },
     )
-    got = {
-        num: tuple(
-            nodes[num][k]
-            for k in (
-                "spread_db",
-                "trend_db_per_h",
-                "trend_change_db",
-                "drift_db",
-                "verdict",
-                "signal_confidence",
-            )
-        )
-        for num in (FIELD_1198, FIELD_BD54)
-    }
+    keys = (
+        "spread_db",
+        "trend_db_per_h",
+        "trend_change_db",
+        "trend_r2",
+        "drift_db",
+        "verdict",
+        "signal_confidence",
+    )
+    got = {num: tuple(nodes[num][k] for k in keys) for num in (FIELD_BD54, FIELD_1198, FLAT)}
     assert got == {
-        FIELD_1198: (3.25, 0.08, 0.54, 3.25, "drifting", "medium"),
-        FIELD_BD54: (3.0, 0.56, 3.94, 3.94, "drifting", "medium"),
+        FIELD_BD54: (3.0, 0.56, 2.8, 0.839, 3.0, "drifting", "medium"),
+        FIELD_1198: (3.25, 0.08, 0.54, 0.02, 3.25, "drifting", "medium"),
+        FLAT: (2.9, 0.0, 0.0, 0.0, 2.9, "stationary", "medium"),
     }
+    assert "a consistent trend: 2.8 dB across 6 buckets, R² 0.839" in nodes[FIELD_BD54]["evidence"]
+    assert nodes[FIELD_BD54]["caveat"].startswith("a change of a few dB over hours")
+
+
+@pytest.mark.parametrize(
+    ("medians", "verdict"),
+    [
+        ([-10.0, -9.25, -8.5, -7.75], "stationary"),  # 2.25 dB, R² 1, but 4 buckets
+        ([-10.0, -9.5, -9.0, -8.5, -8.0], "drifting"),  # 5 buckets, 2.0 dB, R² 1
+        ([-10.0, -9.5625, -9.125, -8.6875, -8.25], "stationary"),  # 1.75 dB
+        ([-10.0, -10.0, -9.75, -9.75, -7.5], "drifting"),  # 2.1 dB, R² 0.602
+        ([-10.0, -9.75, -9.5, -9.75, -7.5], "stationary"),  # 2.0 dB, R² 0.599
+    ],
+)
+def test_a_consistent_trend_needs_five_buckets_two_db_and_a_good_fit(
+    tmp_path, medians, verdict
+) -> None:
+    """Guards each threshold of the trend rule from both sides, every series within 3 dB of
+    spread: 4 counted buckets are too few and 5 enough; 2.0 dB across them is enough and 1.75
+    dB not; an R² of 0.602 is enough and 0.599 not."""
+    assert _mobility(tmp_path / "m.db", extra={BAND: medians})[BAND]["verdict"] == verdict
 
 
 def test_a_saturated_link_is_judged_on_rssi(tmp_path) -> None:

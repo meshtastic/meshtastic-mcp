@@ -237,10 +237,15 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   | `mobile_spread_db` | 10.0 | `drift_db` above: `mobile`; between the two: `drifting` |
   | `uncertain_band_db` | [2.5, 4.0] | `drift_db` above 2.5, up to 4.0: `signal_confidence` `medium` |
   | `thin_below_buckets` | 4 | fewer counted buckets: `signal_confidence` `low` |
+  | `trend_min_buckets` | 5 | counted buckets a consistent trend needs |
+  | `trend_min_db` | 2.0 | `trend_change_db` a consistent trend needs |
+  | `trend_min_r2` | 0.6 | `trend_r2` (R² of the linear fit to the bucket medians) a consistent trend needs |
   | `silent_after_s` | 7200 | not heard this long before the window's last frame: said in `evidence` |
   | `fixed_roles` | ROUTER, ROUTER_LATE, CLIENT_BASE | reported as `role_hint` `fixed` |
 
-  A node `stationary` by drift whose fewest hops changed between buckets holding at least
+  A node `stationary` by drift with a consistent trend (all three `trend_min_*` met) is
+  `drifting`: a steady rise or fall outweighs scatter of the same size. A node
+  `stationary` by drift whose fewest hops changed between buckets holding at least
   `min_frames_per_bucket` of its own packets (`hops_used.fewest_per_bucket`) is `drifting`.
   `signal_confidence` qualifies `signal_verdict`: `low` from fewer than `thin_below_buckets`
   counted buckets; else `medium` with `drift_db` inside `uncertain_band_db`, or when a change

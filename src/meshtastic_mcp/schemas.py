@@ -1113,6 +1113,11 @@ class MeshmapMobilityThresholds(TypedDict):
     thin_below_buckets: Annotated[
         int, Field(description="fewer counted buckets than this: low confidence")
     ]
+    trend_min_buckets: Annotated[
+        int, Field(description="counted buckets a consistent trend needs to make drifting")
+    ]
+    trend_min_db: Annotated[float, Field(description="trend_change_db a consistent trend needs")]
+    trend_min_r2: Annotated[float, Field(description="trend_r2 a consistent trend needs")]
     saturation_db: float
     silent_after_s: int
     fixed_roles: list[str]
@@ -1152,8 +1157,8 @@ class MeshmapMobilityNode(TypedDict):
         Literal["stationary", "drifting", "mobile", "unknown"],
         Field(
             description="drift_db <= stationary_spread_db: stationary; above"
-            " mobile_spread_db: mobile; between, or the fewest hops changed: drifting; fewer"
-            " than min_buckets counted buckets: unknown"
+            " mobile_spread_db: mobile; between, a consistent trend (trend_min_*), or the"
+            " fewest hops changed: drifting; fewer than min_buckets counted buckets: unknown"
         ),
     ]
     signal_confidence: Annotated[
@@ -1187,6 +1192,10 @@ class MeshmapMobilityNode(TypedDict):
     trend_change_db: Annotated[
         float | None,
         Field(description="|slope| x hours from the first counted bucket to the last"),
+    ]
+    trend_r2: Annotated[
+        float | None,
+        Field(description="R² of the linear fit to the counted bucket medians; 0 when flat"),
     ]
     drift_db: Annotated[
         float | None,
