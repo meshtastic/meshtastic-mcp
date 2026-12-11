@@ -1026,6 +1026,53 @@ def test_link_quality_compares_how_we_hear_a_neighbour_with_how_it_hears_us(pi_c
     assert (links["!0e807cf0"]["outbound_snr"], links["!0e807cf0"]["asymmetry_db"]) == (None, None)
 
 
+def test_one_traceroute_measurement_counts_once_however_many_copies_carry_it(
+    pi_capture_db,
+) -> None:
+    """Guards outbound sample counts. The Pi's traceroute to base: bd54 heard our request at
+    -7.75 dB, and that hop came back three times - in bd54's rebroadcast of the request and in
+    both copies of base's reply (3708 relayed the second and appended itself). It is one
+    measurement, so bd54's outbound_snr has n 1; counting copies would give n 3 and let one
+    traceroute outweigh several."""
+    req, reply = 0xE34685C7, 0xBE39B505
+    d8ac, t = 0x0E807CF0, 1796952500000
+    conn = sqlite3.connect(pi_capture_db)
+    conn.executemany(
+        "INSERT INTO remote_report VALUES (?, ?, ?, ?, ?, 70, x'')",
+        [
+            (t, US, BASE, req, 0),
+            (t + 9000, BASE, US, reply, req),
+            (t + 11000, BASE, US, reply, req),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO route_hop VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            (US, req, t, 0, 0, BD54, -31),
+            (BASE, reply, t + 9000, 0, 0, BD54, -31),
+            (BASE, reply, t + 9000, 0, 1, BASE, 22),
+            (BASE, reply, t + 9000, 1, 0, d8ac, -28),
+            (BASE, reply, t + 11000, 0, 0, BD54, -31),
+            (BASE, reply, t + 11000, 0, 1, BASE, 22),
+            (BASE, reply, t + 11000, 1, 0, d8ac, -28),
+            (BASE, reply, t + 11000, 1, 1, N3708, 25),
+        ],
+    )
+    conn.commit()
+    conn.close()
+    with meshmap.open_db(pi_capture_db) as db:
+        links = _by(db.link_quality()["links"], "id")
+    assert (
+        links["!f693bd54"]["outbound_snr"]["n"],
+        links["!f693bd54"]["outbound_snr"]["median"],
+    ) == (
+        1,
+        -7.75,
+    )
+    # base's own +5.5 was measured from bd54, not from us, and d8ac heard base: neither is outbound.
+    assert links["!f0cfe97e"]["outbound_snr"]["n"] == 1
+
+
 def test_link_quality_takes_a_relayed_copy_with_no_snr(tmp_path) -> None:
     """Guards link_quality against a relayed copy with no SNR and no repeat: its byte has no
     SNRs to resolve over, so it is resolved on its own and the copy counts without SNR."""

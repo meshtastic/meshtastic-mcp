@@ -1061,13 +1061,23 @@ class MeshMap:
         """How each neighbour heard us, from traceroutes: `{(neighbour, our node): [snr_db]}`.
 
         A route hop's SNR was measured by that hop's node, so a hop right after our node is
-        the neighbour hearing us, as in our own request's first hop."""
+        the neighbour hearing us, as in our own request's first hop. Every copy of a request and
+        of its reply repeats the hops measured so far, so each (trip, direction, prev, node)
+        counts once: a node measures one reception of a trip from one previous hop."""
         out: dict[tuple[int, int], list[float]] = defaultdict(list)
+        seen: set[tuple[Any, ...]] = set()
         for path in self._paths(w):
             prev = path["origin"]
             for hop in path["hops"]:
                 node = hop["nodenum"]
-                if prev in self.our_nodes and node is not None and hop["snr_db"] is not None:
+                key = (path["trip"], path["direction"], prev, node)
+                if (
+                    prev in self.our_nodes
+                    and node is not None
+                    and hop["snr_db"] is not None
+                    and key not in seen
+                ):
+                    seen.add(key)
                     out[(node, prev)].append(hop["snr_db"])
                 prev = node
         return out

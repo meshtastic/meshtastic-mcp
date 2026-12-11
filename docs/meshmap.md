@@ -155,7 +155,8 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
     losses.
   - `outbound_snr`: traceroute hops right after our node (the first hop of our own request):
     how the neighbour heard us. `asymmetry_db` is median `snr` minus median `outbound_snr`;
-    sample counts are each statistic's `n`.
+    sample counts are each statistic's `n`. A hop repeated in later copies of the request or
+    its reply is one measurement and counts once.
 - **Noise floor**: RSSI − SNR is the noise floor only on weak copies (SNR below `snr_below`);
   on strong ones SNR is saturated and the difference means nothing. Buckets start on
   multiples of `bucket_s` since the epoch.
