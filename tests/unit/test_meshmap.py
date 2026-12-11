@@ -1773,6 +1773,247 @@ def test_cli_prints_link_quality_noise_floor_and_proven_collisions(
     assert expect in capsys.readouterr().out
 
 
+# ---------- mobility ----------------------------------------------------------
+#
+# Synthetic neighbours, each heard over four UTC hours (H0 is the first whole hour after T0),
+# four frames an hour at m - 0.5, m, m, m + 0.5 dB, so each hour's median is m:
+#
+# - STAY (CLIENT): -5, -5.5, -4.75, -5.25: a 0.75 dB spread, stationary.
+# - DRIFT (ROUTER): -11, -10, -9, then `drift_last`: just over 3 dB is drifting.
+# - MOVER: -3, -9, then `mover_last` (three hours): over 10 dB is mobile.
+# - FEW: 4 frames in hour 0 and `few_second` in hour 1: under 3 frames is not an hour.
+# - SAT (CLIENT_BASE): SNR +6, +6.5, +10, +6 (saturated; 4 dB) but RSSI -40, -41, -40.5,
+#   -40: stationary on RSSI.
+# - HOPPER: -6 every hour, its own packets direct in hours 0-1 and only via STAY in hours 2-3
+#   (`hopper_via` an hour), when it is heard relaying STAY's packets: the fewest hops changes,
+#   so drifting.
+# - SILENT: -17 in hours 0-1, then nothing; our traceroute in hour 3 shows it heard us at -13.
+#   STAY heard our traceroute in hour 0, before it last transmitted.
+
+H_MS = 3_600_000
+H0 = (T0 // H_MS + 1) * H_MS - T0
+STAY, DRIFT, MOVER, FEW = 0x5A5A0001, 0x5A5A0002, 0x5A5A0003, 0x5A5A0004
+SAT, HOPPER, SILENT = 0x5A5A0005, 0x5A5A0006, 0x5A5A0007
+ROLE_CLIENT_BASE = 12
+
+
+def _mobility_db(
+    path: Path,
+    drift_last: float = -7.75,
+    mover_last: float = -14.25,
+    few_second: int = 2,
+    hopper_via: int = 4,
+) -> Path:
+    frames: list[tuple] = []
+    pid = iter(range(1000, 100_000))
+
+    def hour(h, sender, median, n=4, rssi=-90, relay=None, packet=None, hops=0):
+        values = [median - 0.5, median, median, median + 0.5][:n] if n <= 4 else [median] * n
+        out = []
+        for i, snr in enumerate(values):
+            p = next(pid) if packet is None else packet[i]
+            r = rssi[i] if isinstance(rssi, list) else rssi
+            byte = sender & 0xFF if relay is None else relay
+            frames.append(
+                (
+                    H0 + h * H_MS + i * 60_000 + hops,
+                    sender,
+                    0xFFFFFFFF,
+                    p,
+                    3,
+                    3 - hops,
+                    byte,
+                    snr,
+                    r,
+                    90,
+                    1,
+                    1,
+                )
+            )
+            out.append(p)
+        return out
+
+    stay_packets = {}
+    for h, m in enumerate([-5.0, -5.5, -4.75, -5.25]):
+        stay_packets[h] = hour(h, STAY, m)
+    for h, m in enumerate([-11.0, -10.0, -9.0, drift_last]):
+        hour(h, DRIFT, m)
+    for h, m in enumerate([-3.0, -9.0, mover_last]):
+        hour(h, MOVER, m)
+    hour(0, FEW, -8.0)
+    hour(1, FEW, -8.0, n=few_second)
+    for h, (m, r) in enumerate([(6.0, -40.0), (6.5, -41.0), (10.0, -40.5), (6.0, -40.0)]):
+        hour(h, SAT, m, rssi=[r - 0.5, r, r, r + 0.5])
+    for h in (0, 1):
+        hour(h, HOPPER, -6.0)
+    for h in (2, 3):
+        # HOPPER relays STAY's packets (its own transmissions), and its own packets come via STAY.
+        hour(h, STAY, -6.0, relay=HOPPER & 0xFF, packet=stay_packets[h], hops=1)
+        hour(h, HOPPER, {2: -4.75, 3: -5.25}[h], n=hopper_via, relay=STAY & 0xFF, hops=1)
+    for h in (0, 1):
+        hour(h, SILENT, -17.0)
+    nodes = [
+        (STAY, ROLE_CLIENT, 9),
+        (DRIFT, ROLE_ROUTER, 9),
+        (MOVER, ROLE_CLIENT, 9),
+        (FEW, ROLE_CLIENT, 9),
+        (SAT, ROLE_CLIENT_BASE, 9),
+        (HOPPER, ROLE_CLIENT, 9),
+        (SILENT, ROLE_CLIENT, 9),
+    ]
+    trace = H0 + 3 * H_MS + 30_000
+    return _build(
+        path,
+        frames=frames,
+        nodes=nodes,
+        hops=[(H0 + 30_000, US, 78, 0, 0, STAY, -16), (trace, US, 77, 0, 0, SILENT, -52)],
+        reports=[(H0 + 30_000, US, STAY, 78, 0), (trace, US, SILENT, 77, 0)],
+    )
+
+
+def _mobility(path: Path, **kw) -> dict:
+    with meshmap.open_db(_mobility_db(path, **kw)) as db:
+        return _by(db.mobility()["nodes"], "nodenum")
+
+
+def test_mobility_judges_each_neighbour_from_its_hourly_median_snr(tmp_path) -> None:
+    """Guards the verdicts: a 0.75 dB spread is stationary, 3.25 dB drifting with the caveat
+    that it may be propagation (and that a ROUTER suggests a fixed node), 11.25 dB mobile, and
+    one hour with three or more frames unknown. Moving nodes sort first."""
+    with meshmap.open_db(_mobility_db(tmp_path / "m.db")) as db:
+        r = db.mobility()
+    nodes = _by(r["nodes"], "nodenum")
+    assert [n["verdict"] for n in r["nodes"]] == [
+        "mobile",
+        "drifting",
+        "drifting",
+        "stationary",
+        "stationary",
+        "stationary",
+        "unknown",
+    ]
+    assert r["thresholds"]["stationary_spread_db"] == 3.0
+    assert r["thresholds"]["mobile_spread_db"] == 10.0
+
+    stay = nodes[STAY]
+    assert (stay["verdict"], stay["metric"], stay["spread_db"]) == ("stationary", "snr", 0.75)
+    assert [b["median"] for b in stay["buckets"]] == [-5.0, -5.5, -4.75, -5.25]
+    assert (stay["caveat"], stay["role_hint"], stay["hops_used"]["values"]) == (None, None, [0])
+
+    drift = nodes[DRIFT]
+    assert (drift["verdict"], drift["spread_db"], drift["trend_db_per_h"]) == (
+        "drifting",
+        3.25,
+        1.07,
+    )
+    assert drift["caveat"].startswith("a change of a few dB over hours fits slow movement")
+    assert drift["caveat"].endswith("its role (ROUTER) suggests a fixed node")
+    assert drift["role_hint"] == "fixed"
+
+    mover = nodes[MOVER]
+    assert (mover["verdict"], mover["spread_db"], mover["caveat"]) == ("mobile", 11.25, None)
+    assert mover["evidence"][0] == (
+        "bucket median SNR spans 11.25 dB (-14.25 to -3) over 3 buckets, trend -5.62 dB/h"
+    )
+
+    few = nodes[FEW]
+    assert (few["verdict"], few["spread_db"], few["trend_db_per_h"]) == ("unknown", None, None)
+    assert [(b["n"], b["counted"]) for b in few["buckets"]] == [(4, True), (2, False)]
+    assert few["evidence"][0] == "1 bucket(s) with at least 3 frames; need 2"
+
+
+@pytest.mark.parametrize(
+    ("kw", "node", "verdict"),
+    [
+        ({"drift_last": -8.0}, DRIFT, "stationary"),
+        ({"drift_last": -7.75}, DRIFT, "drifting"),
+        ({"mover_last": -13.0}, MOVER, "drifting"),
+        ({"mover_last": -13.25}, MOVER, "mobile"),
+        ({"few_second": 3}, FEW, "stationary"),
+        ({"few_second": 2}, FEW, "unknown"),
+        ({"hopper_via": 3}, HOPPER, "drifting"),
+        ({"hopper_via": 2}, HOPPER, "stationary"),
+    ],
+)
+def test_mobility_thresholds_sit_where_the_docs_say(tmp_path, kw, node, verdict) -> None:
+    """Guards each threshold from both sides: a 3.0 dB spread is still stationary and 3.25 dB
+    drifting; 10.0 dB is still drifting and 10.25 dB mobile; an hour of 3 frames counts and
+    one of 2 does not, for SNR and for the fewest hops alike."""
+    assert _mobility(tmp_path / "m.db", **kw)[node]["verdict"] == verdict
+
+
+def test_a_saturated_link_is_judged_on_rssi(tmp_path) -> None:
+    """Guards the saturated case: SAT's hourly median SNR moves 4 dB (+6 to +10), which would
+    be drifting, but above 5 dB SNR no longer tracks signal strength; its RSSI holds within
+    1 dB, so it is stationary on RSSI. Its CLIENT_BASE role is reported as a fixed hint."""
+    sat = _mobility(tmp_path / "m.db")[SAT]
+    assert (sat["verdict"], sat["metric"], sat["saturated"], sat["spread_db"]) == (
+        "stationary",
+        "rssi",
+        True,
+        1.0,
+    )
+    assert [b["median"] for b in sat["buckets"]] == [-40.0, -41.0, -40.5, -40.0]
+    assert "saturated: median SNR above 5 dB, so RSSI is used" in sat["evidence"]
+    assert "role CLIENT_BASE suggests a fixed node" in sat["evidence"]
+    assert sat["role_hint"] == "fixed"
+
+
+def test_a_change_in_the_fewest_hops_makes_a_steady_node_drifting(tmp_path) -> None:
+    """Guards the hops input: HOPPER's SNR holds at -6 dB, but its own packets came direct in
+    hours 0-1 and only via STAY in hours 2-3. That is drifting, with the caveat that a fixed
+    node's path changes too; its relays list both ways in. STAY, heard relaying HOPPER's
+    packets, keeps one hop count and stays stationary."""
+    nodes = _mobility(tmp_path / "m.db")
+    hopper = nodes[HOPPER]
+    assert (hopper["verdict"], hopper["spread_db"]) == ("drifting", 0.0)
+    assert hopper["hops_used"] == {
+        "packets": 16,
+        "values": [0, 1],
+        "variance": 0.25,
+        "fewest_per_bucket": [0, 0, 1, 1],
+    }
+    assert hopper["caveat"].startswith("the fewest hops its packets took changed")
+    assert hopper["relays"] == [
+        {"via": "direct", "copies": 8},
+        {"via": "!5a5a0001", "copies": 8},
+    ]
+    assert hopper["frames"] == 16  # 8 of its own, 8 relays of STAY's packets
+    assert nodes[STAY]["hops_used"]["fewest_per_bucket"] == [0, 0, 0, 0]
+
+
+def test_a_node_gone_quiet_that_still_heard_us_says_so(tmp_path) -> None:
+    """Guards the silence evidence: SILENT was last heard two hours before the window's end,
+    yet our traceroute an hour before the end shows it heard us at -13 dB. Its verdict still
+    rests on the hours it was heard. STAY heard us too, but before its last frame: nothing to
+    say."""
+    nodes = _mobility(tmp_path / "m.db")
+    silent = nodes[SILENT]
+    assert (silent["verdict"], silent["silent_h"]) == ("stationary", 2.0)
+    assert "not heard for 2 h before the window's end" in silent["evidence"]
+    assert silent["heard_us_after"] == {"rx_time_ms": T0 + H0 + 3 * H_MS + 30_000, "snr_db": -13.0}
+    assert silent["evidence"][-1].startswith("it heard us at -13 dB in a traceroute at")
+    assert nodes[STAY]["heard_us_after"] is None
+
+
+def test_cli_prints_mobility_verdicts_with_evidence_and_caveat(tmp_path, capsys) -> None:
+    """Guards `meshmap mobility`: one line per node with its verdict, then its evidence and
+    caveat."""
+    from meshtastic_mcp import __main__ as cli
+
+    db = _mobility_db(tmp_path / "m.db")
+    with pytest.raises(SystemExit) as exit_:
+        cli.main(["meshmap", "mobility", "--db", str(db)])
+    assert exit_.value.code == 0
+    out = capsys.readouterr().out
+    assert (
+        "!5a5a0002           DRIFTING   snr spread 3.25 dB  frames 16  covered 3.05 h  ROUTER"
+        in out
+    )
+    assert "    caveat: a change of a few dB over hours fits slow movement" in out
+    assert "!5a5a0004           UNKNOWN    snr spread -" in out
+
+
 # ---------- packet and redundancy -----------------------------------------------
 
 
@@ -2405,6 +2646,7 @@ def _call(server, name: str, args: dict):
         ("meshmap_topology", {}),
         ("meshmap_link_quality", {"since": "-1h"}),
         ("meshmap_noise_floor", {"bucket_s": 600}),
+        ("meshmap_mobility", {"bucket_s": 600}),
         ("meshmap_packet", {"sender": "!11110001", "packet_id": 100}),
         ("meshmap_redundancy", {"until": T0 + 9000}),
         ("meshmap_corrupt", {"bucket_s": 600}),
@@ -2431,6 +2673,7 @@ def test_tool_results_satisfy_their_schemas(server, tmp_path, name, args, sessio
         "meshmap_topology",
         "meshmap_link_quality",
         "meshmap_noise_floor",
+        "meshmap_mobility",
     ],
 )
 def test_tool_results_on_the_pi_capture_satisfy_their_schemas(server, pi_capture_db, name) -> None:

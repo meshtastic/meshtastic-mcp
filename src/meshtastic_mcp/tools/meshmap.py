@@ -19,6 +19,7 @@ from ..schemas import (
     MeshmapCorrupt,
     MeshmapLinkQuality,
     MeshmapLinks,
+    MeshmapMobility,
     MeshmapNodes,
     MeshmapNoiseFloor,
     MeshmapPacket,
@@ -324,6 +325,47 @@ def meshmap_noise_floor(
     return cast(
         MeshmapNoiseFloor, _run(lambda m: m.noise_floor(since, until, snr_below, bucket_s), db)
     )
+
+
+@app.tool()
+def meshmap_mobility(
+    since: str | int | None = None,
+    until: str | int | None = None,
+    limit: int = 50,
+    bucket_s: int = 3600,
+    db: str | None = None,
+) -> MeshmapMobility:
+    """Judge whether each neighbour stays put: stationary, drifting, mobile or unknown.
+
+    Rests on the median SNR of the frames it transmitted per `bucket_s` (UTC hours by
+    default), or RSSI on a saturated link (median SNR above `saturation_db`). Buckets with
+    fewer than `min_frames_per_bucket` frames are left out; fewer than `min_buckets` counted
+    is `unknown`. A spread of bucket medians up to `stationary_spread_db` (3 dB) is
+    `stationary`, above `mobile_spread_db` (10 dB) `mobile`, and in between `drifting`, as is a
+    change in the fewest hops its own packets took between buckets holding at least
+    `min_frames_per_bucket` of them. `drifting` carries a `caveat`: a few dB over hours fits
+    slow movement and a fixed node under changing propagation alike. A ROUTER,
+    ROUTER_LATE or CLIENT_BASE role is reported as a fixed hint and never changes the verdict.
+    The relays its packets came through are reported, not scored: flooding varies them for a
+    fixed node too. `evidence` says what was seen, including a node not heard for
+    `silent_after_s` before the window's end and a traceroute after that showing it heard us.
+
+    Returns `{bucket_s, thresholds, total, truncated, nodes: [{id, short_name, role_name,
+    role_hint, verdict, caveat, evidence, metric, saturated, frames, first_ms, last_ms,
+    covered_h, silent_h, buckets: [{start_iso, n, median, counted}], spread_db, trend_db_per_h,
+    hops_used: {packets, values, variance, fewest_per_bucket}, relays: [{via, copies}],
+    heard_us_after}], notes}`.
+
+    Args:
+        since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
+            (no zone = UTC) or epoch ms; omit for the first frame.
+        until: Window end, in the same forms; omit for the newest frame.
+        limit: Most nodes to return (1-1000), moving ones first.
+        bucket_s: Bucket width in seconds (60-604800).
+        db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
+            /var/lib/meshtasticd/meshmap.db.
+    """
+    return cast(MeshmapMobility, _run(lambda m: m.mobility(since, until, limit, bucket_s), db))
 
 
 @app.tool()

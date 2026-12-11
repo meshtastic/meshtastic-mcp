@@ -48,7 +48,12 @@ All notable changes are documented here. Format loosely follows
   sent nothing we heard (`outbound_only`, inbound fields null). `meshmap_traceroutes`
   groups copies by trip (requester and request id): `answered`, request and reply copy
   counts, and the fullest forward and return routes with each hop's SNR; `per_copy`
-  (`--per-copy`) keeps the per-copy list.
+  (`--per-copy`) keeps the per-copy list. `meshmap_mobility` (`meshmap mobility`) judges
+  each neighbour `stationary`, `drifting`, `mobile` or `unknown` from the spread of its hourly
+  median SNR (RSSI when saturated; 3 and 10 dB thresholds) and changes in the fewest hops its
+  packets took, with the evidence, a caveat on every `drifting` verdict, its role as a fixed
+  hint, the relays its packets came through, and a traceroute showing it heard us after we
+  last heard it.
 - **MeshMap CRC-failed frames** - `meshmap_corrupt` (`meshmap corrupt`) reads the frames
   meshtasticd logs to `rx_corrupt` when they fail the LoRa CRC. A frame is `matched` to its
   packet only when a good copy with an encrypted `payload` confirms it bit for bit, leaving out

@@ -228,6 +228,7 @@ from .tools.local_model import vision_oracle as vision_oracle
 from .tools.meshmap import meshmap_corrupt as meshmap_corrupt
 from .tools.meshmap import meshmap_link_quality as meshmap_link_quality
 from .tools.meshmap import meshmap_links as meshmap_links
+from .tools.meshmap import meshmap_mobility as meshmap_mobility
 from .tools.meshmap import meshmap_nodes as meshmap_nodes
 from .tools.meshmap import meshmap_noise_floor as meshmap_noise_floor
 from .tools.meshmap import meshmap_packet as meshmap_packet
@@ -508,6 +509,7 @@ _READ_ONLY: set[str] = {
     "meshmap_topology",
     "meshmap_link_quality",
     "meshmap_noise_floor",
+    "meshmap_mobility",
     "meshmap_packet",
     "meshmap_redundancy",
     "meshmap_corrupt",
@@ -652,6 +654,7 @@ _OPEN_WORLD = {
     "meshmap_nodes",  # long/short names come from remote nodes (nodedb, schema v3)
     "meshmap_topology",
     "meshmap_link_quality",
+    "meshmap_mobility",
     "android_docs_search",  # queries the live Android Knowledge Base
     "android_docs_fetch",
     "android_version_lookup",  # queries live maven/Android version metadata
@@ -790,6 +793,7 @@ _TITLE_OVERRIDES: dict[str, str] = {
     "meshmap_topology": "MeshMap Topology",
     "meshmap_link_quality": "MeshMap Link Quality",
     "meshmap_noise_floor": "MeshMap Noise Floor",
+    "meshmap_mobility": "MeshMap Mobility",
     "meshmap_packet": "MeshMap Packet Copies",
     "meshmap_redundancy": "MeshMap Redundancy",
     "meshmap_corrupt": "MeshMap CRC-Failed Frames",

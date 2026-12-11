@@ -36,6 +36,7 @@ TYPED = {
     "meshmap_topology",
     "meshmap_link_quality",
     "meshmap_noise_floor",
+    "meshmap_mobility",
     "meshmap_packet",
     "meshmap_redundancy",
     "meshmap_corrupt",

@@ -20,8 +20,8 @@ Subcommands:
     boards get ENV                          show full metadata for one board env
   info PORT [--json]                        firmware version / region / node info
   nodes PORT [--json]                       mesh peers visible to this node
-  meshmap summary|nodes|links|relays|traceroutes|topology|link-quality|noise-floor|packet|
-          redundancy|corrupt|query|snapshot [--db PATH] [--since T] [--until T] [--json]
+  meshmap summary|nodes|links|relays|traceroutes|topology|link-quality|noise-floor|mobility|
+          packet|redundancy|corrupt|query|snapshot [--db PATH] [--since T] [--until T] [--json]
                                             analyse meshtasticd's MeshMap database
 
 Examples:
@@ -731,6 +731,18 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 f"  {b['start_iso']}  median {n['median']} dBm  [{n['min']}, {n['max']}]"
                 f"  n={n['n']}"
             )
+    elif cmd == "mobility":
+        for e in r["nodes"]:
+            spread = "-" if e["spread_db"] is None else f"{e['spread_db']:g} dB"
+            print(
+                f"  {e['id']:<12} {e['short_name'] or '':<6} {e['verdict'].upper():<10} "
+                f"{e['metric']} spread {spread}  frames {e['frames']}  "
+                f"covered {e['covered_h']:g} h{'  ' + e['role_name'] if e['role_hint'] else ''}"
+            )
+            for line in e["evidence"]:
+                print(f"    {line}")
+            if e["caveat"]:
+                print(f"    caveat: {e['caveat']}")
     elif cmd == "packet":
         print(
             f"  {r['sender_id']} {r['packet_id_hex']}  copies {r['copy_count']}  "
@@ -851,6 +863,10 @@ def _cmd_meshmap(args) -> int:
             result = mm.run(lambda m: m.topology(args.since, args.until), args.db)
         elif cmd == "packet":
             result = mm.run(lambda m: m.packet(args.sender, args.packet_id), args.db)
+        elif cmd == "mobility":
+            result = mm.run(
+                lambda m: m.mobility(args.since, args.until, args.limit, args.bucket_s), args.db
+            )
         elif cmd == "noise_floor":
             result = mm.run(
                 lambda m: m.noise_floor(args.since, args.until, args.snr_below, args.bucket_s),
@@ -1106,6 +1122,7 @@ def main(argv=None) -> None:
         ("topology", "graph of us, our neighbours and the origins they carry"),
         ("link-quality", "each neighbour's SNR, RSSI, margin, delivery and asymmetry"),
         ("noise-floor", "RSSI - SNR over weak copies, per time bucket"),
+        ("mobility", "whether each neighbour is stationary, drifting or mobile"),
         ("packet", "every copy of one packet"),
         ("redundancy", "copies per packet: how much was repeats"),
         ("corrupt", "CRC-failed frames: matched packet, error bits and blocks, colliders"),
@@ -1125,6 +1142,7 @@ def main(argv=None) -> None:
             "topology",
             "link-quality",
             "noise-floor",
+            "mobility",
             "redundancy",
             "corrupt",
         ):
@@ -1140,6 +1158,7 @@ def main(argv=None) -> None:
             "relays",
             "traceroutes",
             "link-quality",
+            "mobility",
             "redundancy",
             "corrupt",
         ):
@@ -1148,6 +1167,7 @@ def main(argv=None) -> None:
             m.add_argument(
                 "--snr-below", type=float, default=-3.0, help="use copies below this SNR (dB)"
             )
+        if name in ("noise-floor", "mobility"):
             m.add_argument("--bucket-s", type=int, default=3600, help="bucket width in seconds")
         if name == "corrupt":
             m.add_argument(

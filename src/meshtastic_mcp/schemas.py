@@ -950,6 +950,109 @@ class MeshmapNoiseFloor(_MeshmapHeader):
     buckets: list[MeshmapNoiseBucket]
 
 
+class MeshmapMobilityBucket(TypedDict):
+    start_ms: int
+    start_iso: str
+    n: Annotated[int, Field(description="frames it transmitted in the bucket")]
+    median: Annotated[float, Field(description="dB (SNR) or dBm (RSSI), per `metric`")]
+    counted: Annotated[bool, Field(description="enough frames (min_frames_per_bucket) to count")]
+
+
+class MeshmapHopsUsed(TypedDict):
+    packets: Annotated[int, Field(description="packets it originated that we heard over LoRa")]
+    values: Annotated[list[int], Field(description="the fewest hops each packet took, distinct")]
+    variance: Annotated[float | None, Field(description="of the fewest hops per packet")]
+    fewest_per_bucket: Annotated[
+        list[int],
+        Field(
+            description="the fewest hops in each bucket holding at least min_frames_per_bucket"
+            " of its packets"
+        ),
+    ]
+
+
+class MeshmapRelayVia(TypedDict):
+    via: Annotated[
+        str, Field(description="`direct`, the relay's !xxxxxxxx, or relay:0xNN when unresolved")
+    ]
+    copies: int
+
+
+class MeshmapHeardUs(TypedDict):
+    rx_time_ms: int
+    snr_db: float
+
+
+class MeshmapMobilityThresholds(TypedDict):
+    min_frames_per_bucket: int
+    min_buckets: int
+    stationary_spread_db: float
+    mobile_spread_db: float
+    saturation_db: float
+    silent_after_s: int
+    fixed_roles: list[str]
+
+
+class MeshmapMobilityNode(TypedDict):
+    id: str
+    nodenum: int
+    node_id: str
+    role: int | None
+    role_name: str | None
+    hw_model: int | None
+    hw_model_name: str | None
+    long_name: str | None
+    short_name: str | None
+    nodedb_last_heard_ms: _LAST_HEARD_NODEDB
+    role_hint: Annotated[
+        Literal["fixed"] | None, Field(description="fixed for ROUTER, ROUTER_LATE, CLIENT_BASE")
+    ]
+    verdict: Annotated[
+        Literal["stationary", "drifting", "mobile", "unknown"],
+        Field(
+            description="bucket medians spread <= stationary_spread_db: stationary; above"
+            " mobile_spread_db: mobile; between, or the fewest hops changed: drifting; fewer"
+            " than min_buckets counted buckets: unknown"
+        ),
+    ]
+    caveat: Annotated[str | None, Field(description="why the verdict may be wrong")]
+    evidence: list[str]
+    metric: Annotated[
+        Literal["snr", "rssi"], Field(description="rssi when saturated and RSSI was recorded")
+    ]
+    saturated: Annotated[bool, Field(description="median SNR above saturation_db")]
+    frames: Annotated[int, Field(description="frames it transmitted: its own direct + relays")]
+    first_ms: int
+    last_ms: int
+    covered_h: Annotated[float, Field(description="hours from its first to its last frame")]
+    silent_h: Annotated[
+        float | None, Field(description="hours from its last frame to the window's last")
+    ]
+    buckets: list[MeshmapMobilityBucket]
+    spread_db: Annotated[
+        float | None, Field(description="max - min of counted bucket medians; null if under 2")
+    ]
+    trend_db_per_h: Annotated[
+        float | None, Field(description="least-squares slope of the counted bucket medians")
+    ]
+    hops_used: MeshmapHopsUsed
+    relays: Annotated[
+        list[MeshmapRelayVia], Field(description="how its own packets' copies reached us")
+    ]
+    heard_us_after: Annotated[
+        MeshmapHeardUs | None,
+        Field(description="the latest traceroute hop where it heard us, if after its last frame"),
+    ]
+
+
+class MeshmapMobility(_MeshmapWindow):
+    """`meshmap_mobility` result."""
+
+    bucket_s: int
+    thresholds: MeshmapMobilityThresholds
+    nodes: list[MeshmapMobilityNode]
+
+
 class MeshmapCorruptCandidate(TypedDict):
     sender: int
     sender_id: str

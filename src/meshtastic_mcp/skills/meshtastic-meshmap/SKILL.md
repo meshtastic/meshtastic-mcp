@@ -19,7 +19,7 @@ meshtastic-mcp.
 2. Not found or permission denied: pass `db=` (a file or its directory), set
    `MESHTASTIC_MCP_MESHMAP_DB`, or take a copy: `meshmap_snapshot()` (or
    `sudo sqlite3 /var/lib/meshtasticd/meshmap.db '.backup /tmp/meshmap.db'`) and pass its path.
-3. Prefer the CLI from a shell (no schema tokens): `meshtastic-mcp meshmap summary|nodes|links|relays|traceroutes|topology|link-quality|noise-floor|packet|redundancy|corrupt|query|snapshot [--db PATH] [--since T] [--until T] [--json]`.
+3. Prefer the CLI from a shell (no schema tokens): `meshtastic-mcp meshmap summary|nodes|links|relays|traceroutes|topology|link-quality|noise-floor|mobility|packet|redundancy|corrupt|query|snapshot [--db PATH] [--since T] [--until T] [--json]`.
 
 Windows: `since` / `until` take `-2h`, `-30m`, `-1d` (counted back from the newest frame, not
 from now, so a copy analysed later still has a window; on the CLI write `--since=-2h` or
@@ -116,6 +116,11 @@ is set, and treat an edge with a handful of samples as unconfirmed.
   originated, heard directly; a lower bound, cancelled rebroadcasts are not losses) and
   `asymmetry_db` (median inbound SNR minus median outbound SNR, how it heard us in our
   traceroutes; check `n`).
+- `meshmap_mobility()` gives each neighbour a verdict from its hourly median SNR (RSSI when
+  saturated): spread up to 3 dB `stationary`, over 10 dB `mobile`, between `drifting`, as is a
+  change in the fewest hops its own packets took; fewer than 2 hours with 3 frames is
+  `unknown`. Read `drifting` with its `caveat`: a few dB over hours is as likely propagation
+  as movement. A ROUTER / ROUTER_LATE / CLIENT_BASE role is a fixed hint only.
 - `meshmap_noise_floor()` gives RSSI − SNR over copies below -3 dB per hour; a steady value
   (about -100 dBm on a quiet LongFast site) is the local noise, a step is new interference.
 

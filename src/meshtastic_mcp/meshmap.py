@@ -65,6 +65,23 @@ STRONG_SNR_DB = 0.0  # a copy at least this strong makes later copies of its pac
 NOISE_SNR_BELOW_DB = -3.0  # rssi - snr reads the noise floor only on copies this weak
 NOISE_BUCKET_S = 3600
 REPEAT_EXAMPLES = 3
+# meshmap_mobility: a node's hourly median SNR (RSSI on a saturated link). Hours with fewer than
+# MOBILITY_MIN_FRAMES frames are left out; fewer than MOBILITY_MIN_HOURS left is `unknown`. A
+# spread of hourly medians within STATIONARY_SPREAD_DB is `stationary`, above MOBILE_SPREAD_DB
+# `mobile`, and in between `drifting`, as is a change in the fewest hops its own packets took
+# between buckets with at least MOBILITY_MIN_FRAMES of them.
+MOBILITY_BUCKET_S = 3600
+MOBILITY_MIN_FRAMES = 3
+MOBILITY_MIN_HOURS = 2
+STATIONARY_SPREAD_DB = 3.0
+MOBILE_SPREAD_DB = 10.0
+SILENT_AFTER_S = 7200  # not heard for this long before the window's end: say so
+FIXED_ROLES = frozenset({"ROUTER", "ROUTER_LATE", "CLIENT_BASE"})
+DRIFT_CAVEAT = (
+    "a change of a few dB over hours fits slow movement and equally a fixed node under changing"
+    " propagation (temperature, humidity, foliage, traffic, a nearby transmitter); SNR alone"
+    " cannot tell them apart"
+)
 # Nominal LoRa demodulation floor (SNR, dB) by spreading factor, from Semtech's datasheets.
 DECODE_FLOOR_DB = {7: -7.5, 8: -10.0, 9: -12.5, 10: -15.0, 11: -17.5, 12: -20.0}
 # CRC-failed frames (rx_corrupt): a good copy within CORRUPT_WINDOW_S that differs in at most
@@ -2211,6 +2228,226 @@ class MeshMap:
                 for t, v in sorted(buckets.items())
             ],
             "notes": notes,
+        }
+
+    def _heard_us_last(self, w: Window) -> dict[int, tuple[int, float]]:
+        """Per node, the latest traceroute hop at which it heard our node: `(rx ms, snr_db)`."""
+        out: dict[int, tuple[int, float]] = {}
+        for path in self._paths(w):
+            prev = path["origin"]
+            for hop in path["hops"]:
+                node = hop["nodenum"]
+                if (
+                    prev in self.our_nodes
+                    and node is not None
+                    and hop["snr_db"] is not None
+                    and (node not in out or path["rx_time_ms"] >= out[node][0])
+                ):
+                    out[node] = (path["rx_time_ms"], hop["snr_db"])
+                prev = node
+        return out
+
+    def mobility(
+        self,
+        since: TimeArg = None,
+        until: TimeArg = None,
+        limit: int = DEFAULT_LIMIT,
+        bucket_s: int = MOBILITY_BUCKET_S,
+    ) -> dict[str, Any]:
+        """Whether each neighbour stays put: stationary, drifting, mobile or unknown, with the
+        hourly SNR (or RSSI) it rests on, the hops and relays its own packets took, and its role."""
+        _check_limit(limit)
+        if not 60 <= bucket_s <= 604_800:
+            raise MeshMapError(f"bucket_s must be between 60 and 604800, got {bucket_s}")
+        w = self.window(since, until)
+        span_ms = bucket_s * 1000
+        rows = list(
+            self._rows(
+                "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr, rssi"
+                f" FROM rx_frame WHERE transport IN {LORA_TRANSPORTS} AND via_mqtt = 0"
+                f" AND {_in_window()} ORDER BY rx_time_ms",
+                w.params(),
+            )
+        )
+        resolver = _Resolver(self)
+        resolved = _resolve_bytes(rows, resolver, self._repeats(w))
+        frames: dict[int, list[sqlite3.Row]] = defaultdict(list)  # transmitted by the node
+        hops: dict[int, dict[int, tuple[int, int]]] = defaultdict(dict)  # pid: (first ms, min)
+        relays: dict[int, Counter[str]] = defaultdict(Counter)
+        for r in rows:
+            sender, hs, hl = r["sender"], r["hop_start"], r["hop_limit"]
+            if hs is None or hl is None:
+                continue  # a pre-2.3 sender: no hop or relay fields
+            node: int | None = None
+            via = "direct"
+            if hs == hl:
+                node = sender
+            elif _relayed(r):
+                res = resolved.get(r["relay_byte"]) or resolver.resolve(r["relay_byte"])
+                found, outlier, _ = resolver.attribute(
+                    res, r["snr"], (r["rx_time_ms"], sender, r["packet_id"])
+                )
+                node = None if outlier else found
+                via = node_id(found) or f"relay:0x{r['relay_byte']:02x}"
+            if node is not None and node not in self.our_nodes:
+                frames[node].append(r)
+            if hs < hl:
+                continue
+            relays[sender][via] += 1
+            first, fewest = hops[sender].get(r["packet_id"], (r["rx_time_ms"], hs - hl))
+            hops[sender][r["packet_id"]] = (first, min(fewest, hs - hl))
+        end = rows[-1]["rx_time_ms"] if rows else None
+        heard_us = self._heard_us_last(w)
+        out = [
+            self._mobility_entry(
+                num, frames[num], hops.get(num, {}), relays.get(num), heard_us, end, span_ms
+            )
+            for num in frames
+        ]
+        order = {"mobile": 0, "drifting": 1, "stationary": 2, "unknown": 3}
+        out.sort(key=lambda e: (order[e["verdict"]], e["id"]))
+        return {
+            **self._header(w),
+            "bucket_s": bucket_s,
+            "thresholds": {
+                "min_frames_per_bucket": MOBILITY_MIN_FRAMES,
+                "min_buckets": MOBILITY_MIN_HOURS,
+                "stationary_spread_db": STATIONARY_SPREAD_DB,
+                "mobile_spread_db": MOBILE_SPREAD_DB,
+                "saturation_db": SATURATION_DB,
+                "silent_after_s": SILENT_AFTER_S,
+                "fixed_roles": sorted(FIXED_ROLES),
+            },
+            "total": len(out),
+            "truncated": len(out) > limit,
+            "nodes": out[:limit],
+            "notes": self._notes(w),
+        }
+
+    def _mobility_entry(
+        self,
+        num: int,
+        frames: list[sqlite3.Row],
+        hops: dict[int, tuple[int, int]],
+        relays: Counter[str] | None,
+        heard_us: dict[int, tuple[int, float]],
+        end: int | None,
+        span_ms: int,
+    ) -> dict[str, Any]:
+        """One node's mobility verdict from the frames it transmitted and its own packets."""
+        describe = self._describe(num)
+        snrs = [r["snr"] for r in frames if r["snr"] is not None]
+        rssis = [r["rssi"] for r in frames if r["rssi"] is not None]
+        saturated = bool(snrs) and statistics.median(snrs) > SATURATION_DB
+        metric = "rssi" if saturated and rssis else "snr"
+        per: dict[int, list[float]] = defaultdict(list)
+        for r in frames:
+            if r[metric] is not None:
+                per[r["rx_time_ms"] // span_ms * span_ms].append(r[metric])
+        series = [(t, len(v), round(statistics.median(v), 2)) for t, v in sorted(per.items())]
+        counted = [(t, m) for t, n, m in series if n >= MOBILITY_MIN_FRAMES]
+        medians = [m for _, m in counted]
+        spread = trend = None
+        if len(counted) >= 2:
+            spread = round(max(medians) - min(medians), 2)
+            xs = [(t - counted[0][0]) / 3_600_000 for t, _ in counted]
+            trend = round(statistics.linear_regression(xs, medians).slope, 2)
+        by_bucket: dict[int, list[int]] = defaultdict(list)
+        for first, n in hops.values():
+            by_bucket[first // span_ms * span_ms].append(n)
+        per_packet = [n for _, n in hops.values()]
+        hours_hops = [min(v) for _, v in sorted(by_bucket.items()) if len(v) >= MOBILITY_MIN_FRAMES]
+        unit = "RSSI" if metric == "rssi" else "SNR"
+        evidence: list[str] = []
+        caveats: list[str] = []
+        if len(counted) < MOBILITY_MIN_HOURS:
+            verdict = "unknown"
+            evidence.append(
+                f"{len(counted)} bucket(s) with at least {MOBILITY_MIN_FRAMES} frames; need"
+                f" {MOBILITY_MIN_HOURS}"
+            )
+        else:
+            assert spread is not None and trend is not None
+            evidence.append(
+                f"bucket median {unit} spans {spread:g} dB ({min(medians):g} to {max(medians):g})"
+                f" over {len(counted)} buckets, trend {trend:+g} dB/h"
+            )
+            if spread > MOBILE_SPREAD_DB:
+                verdict = "mobile"
+            elif spread > STATIONARY_SPREAD_DB:
+                verdict = "drifting"
+                caveats.append(DRIFT_CAVEAT)
+            else:
+                verdict = "stationary"
+            if verdict == "stationary" and len(set(hours_hops)) > 1:
+                verdict = "drifting"
+                caveats.append(
+                    "the fewest hops its packets took changed between buckets"
+                    f" ({hours_hops}); a fixed node's path also changes as relays come and go"
+                )
+        if saturated:
+            evidence.append(
+                f"saturated: median SNR above {SATURATION_DB:g} dB"
+                + (", so RSSI is used" if metric == "rssi" else ", and no RSSI to use instead")
+            )
+        if len(set(hours_hops)) > 1 and verdict != "drifting":
+            evidence.append(f"fewest hops per bucket: {hours_hops}")
+        role = describe["role_name"]
+        if role in FIXED_ROLES:
+            evidence.append(f"role {role} suggests a fixed node")
+            if verdict in ("drifting", "mobile"):
+                caveats.append(f"its role ({role}) suggests a fixed node")
+        last_ms = max(r["rx_time_ms"] for r in frames)
+        silent = None if end is None else round((end - last_ms) / 3_600_000, 2)
+        heard = heard_us.get(num)
+        after = heard is not None and heard[0] > last_ms
+        if end is not None and end - last_ms >= SILENT_AFTER_S * 1000:
+            evidence.append(f"not heard for {silent:g} h before the window's end")
+        if after:
+            assert heard is not None
+            evidence.append(
+                f"it heard us at {heard[1]:+g} dB in a traceroute at {iso_ms(heard[0])}, after"
+                " we last heard it"
+            )
+        first_ms = min(r["rx_time_ms"] for r in frames)
+        return {
+            "id": node_id(num),
+            "nodenum": num,
+            "node_id": node_id(num),
+            **describe,
+            "role_hint": "fixed" if role in FIXED_ROLES else None,
+            "verdict": verdict,
+            "caveat": "; ".join(caveats) or None,
+            "evidence": evidence,
+            "metric": metric,
+            "saturated": saturated,
+            "frames": len(frames),
+            "first_ms": first_ms,
+            "last_ms": last_ms,
+            "covered_h": round((last_ms - first_ms) / 3_600_000, 2),
+            "silent_h": silent,
+            "buckets": [
+                {
+                    "start_ms": t,
+                    "start_iso": iso_ms(t),
+                    "n": n,
+                    "median": m,
+                    "counted": n >= MOBILITY_MIN_FRAMES,
+                }
+                for t, n, m in series
+            ],
+            "spread_db": spread,
+            "trend_db_per_h": trend,
+            "hops_used": {
+                "packets": len(per_packet),
+                "values": sorted(set(per_packet)),
+                "variance": round(statistics.pvariance(per_packet), 3) if per_packet else None,
+                "fewest_per_bucket": hours_hops,
+            },
+            "relays": [{"via": k, "copies": v} for k, v in (relays or Counter()).most_common()],
+            "heard_us_after": {"rx_time_ms": heard[0], "snr_db": heard[1]}
+            if after and heard is not None
+            else None,
         }
 
     def packet(self, sender: int | str, packet_id: int | str) -> dict[str, Any]:
