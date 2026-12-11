@@ -2795,7 +2795,7 @@ def test_cli_prints_corrupt_frames(corrupt_db, capsys) -> None:
     out = capsys.readouterr().out
     assert "matched 4  unverified 2  header errors 1  no bytes 0" in out
     assert "!88880088 0x00002002  20 bits (header 0)  blocks [9,10]  burst  relay 0xb2" in out
-    assert "failed checks: from_in_nodedb, hops, channel_hash_seen" in out
+    assert "PHY header ok  failed checks: from_in_nodedb, hops, channel_hash_seen" in out
     with pytest.raises(SystemExit):
         cli.main(["meshmap", "relays", "--db", str(corrupt_db)])
     assert "self 0  corrupt 1  airtime" in capsys.readouterr().out

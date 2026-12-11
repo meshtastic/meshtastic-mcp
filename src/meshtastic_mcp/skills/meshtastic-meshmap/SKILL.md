@@ -91,7 +91,9 @@ and ISO. Lists are capped by `limit`; check `truncated`.
 - **CRC-failed frames are untrusted.** `rx_corrupt` holds frames that failed the LoRa CRC.
   Only `meshmap_corrupt` reads them, and nothing in one counts unless a good copy confirms
   its packet (tier `matched`). An `unverified` frame's header is a guess (`maybe`), whatever
-  its `checks` say; never count it as a node, link or relay. A database written before
+  its `checks` say; never count it as a node, link or relay. `header_valid` only says the
+  LoRa PHY header passed its CRC (the length is right); the 16-byte mesh header is payload to
+  the PHY and can be garbage with it true. A database written before
   MeshMap kept these frames has no `rx_corrupt` table and no `rx_frame.payload`.
 - **Unknown hops** (null node) are relays that forwarded without adding themselves, usually
   firmware too old to. They never form a link.

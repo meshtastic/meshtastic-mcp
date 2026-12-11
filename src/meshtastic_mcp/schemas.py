@@ -1223,7 +1223,14 @@ class MeshmapCorruptFrame(TypedDict):
     snr: float | None
     rssi: int | None
     radio_error: Annotated[int, Field(description="RadioLib state code")]
-    header_valid: Annotated[bool | None, Field(description="the LoRa header; null unknown")]
+    header_valid: Annotated[
+        bool | None,
+        Field(
+            description="the LoRa PHY header's CRC passed, so `size` can be trusted; it says"
+            " nothing about the 16-byte mesh header, which is payload to the PHY and as"
+            " untrusted as the rest; false: PHY header error; null unknown"
+        ),
+    ]
     runner_up: Annotated[
         MeshmapCorruptCandidate | None, Field(description="the next packet's closest copy")
     ]

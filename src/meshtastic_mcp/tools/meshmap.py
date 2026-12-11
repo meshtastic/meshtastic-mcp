@@ -457,7 +457,9 @@ def meshmap_corrupt(
     and times, `pattern` (burst / scattered / mixed / clean) and the `colliders` heard
     (`collider` same_packet / other / unheard) follow. `near_miss` marks a copy via a relay
     byte no good copy of the packet carried. Tier `unverified`: no match; the header as read
-    is under `maybe` with plausibility `checks`. `header_error` rows (and `no_bytes` rows, whose
+    is under `maybe` with plausibility `checks`. `header_valid` true means only that the LoRa
+    PHY header passed its CRC, so the length is right; the 16-byte mesh header is payload to the
+    PHY and can be garbage with it true. `header_error` rows (and `no_bytes` rows, whose
     radio read failed) have no bytes and are only counted. Newest first.
 
     Returns `{tiers, patterns, near_misses_by_relay_byte, same_packet_colliders, buckets:

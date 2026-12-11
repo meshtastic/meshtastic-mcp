@@ -848,9 +848,10 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 m = f["maybe"]
                 who = f"{m['from_id']}? {m['packet_id_hex']}?" if m else "?"
                 failed = [k for k, v in f["checks"].items() if v is not True]
+                phy = {True: "PHY header ok", False: "PHY header error", None: "PHY header ?"}
                 print(
                     f"  {f['rx_time_iso']}  unverified ({f['reason']})  {who}  "
-                    f"failed checks: {', '.join(failed) or 'none'}"
+                    f"{phy[f['header_valid']]}  failed checks: {', '.join(failed) or 'none'}"
                 )
     elif cmd == "query":
         print("\t".join(r["columns"]))

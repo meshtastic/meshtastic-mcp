@@ -307,6 +307,9 @@ Parameters: `match_window_s` (default 60, CLI `--match-window-s`), `max_error_fr
     `checks`: `from_in_nodedb` (the from field is in the `nodedb` table), `hops`
     (hop_limit ≤ hop_start ≤ 7; the 3-bit field cannot exceed 7), `channel_hash_seen` (in a
     good `rx_frame` row), `size` (at least the 16-byte header); `plausible` when all pass.
+    `header_valid` true (CLI: "PHY header ok") means only that the LoRa PHY header passed
+    its CRC, so the frame length is right. The 16-byte mesh header is payload to the PHY: it
+    can be garbage (a from of 0x94677e02, a to of 0xf3f3ffff) with `header_valid` true.
   - `header_error`: `header_valid` 0; no bytes, only counted. `no_bytes`: a row whose header
     was valid or unknown but whose `raw` is NULL or empty (the radio read failed before
     filling the buffer, e.g. an SPI error); never matched, only counted.
@@ -359,7 +362,7 @@ Parameters: `match_window_s` (default 60, CLI `--match-window-s`), `max_error_fr
 | Table | Rows |
 | --- | --- |
 | `rx_frame` | One per copy heard: `rx_time_ms`, sender, destination, packet id, channel hash, `hop_start`, `hop_limit`, `relay_byte`, `next_hop_byte` (null for pre-2.3 senders), transport, `snr`, `rssi` (LoRa only), `size` (bytes after the 16-byte header), `portnum`, `decoded` (0 no channel, 1 decoded, 2 decode failed), `payload` (the encrypted bytes after the header, as received; null on older rows). `airtime_ms` (used ahead of the computed airtime when set) and `our_action` are not written yet. |
-| `rx_corrupt` | One per frame that failed the LoRa CRC: `rx_time_ms`, `size` (the whole frame, header included), `snr`, `rssi`, `airtime_ms`, `error` (RadioLib state), `header_valid` (1 valid LoRa header, 0 header error, null unknown), `raw` (the whole frame as read; null when `header_valid` is 0). Absent from databases written before MeshMap kept CRC-failed frames. |
+| `rx_corrupt` | One per frame that failed the LoRa CRC: `rx_time_ms`, `size` (the whole frame, header included), `snr`, `rssi`, `airtime_ms`, `error` (RadioLib state), `header_valid` (1: the LoRa PHY header's CRC passed, so the length is right; it says nothing about the 16-byte mesh header, which is payload to the PHY. 0: PHY header error. Null unknown), `raw` (the whole frame as read; null when `header_valid` is 0). Absent from databases written before MeshMap kept CRC-failed frames. |
 | `node` | One per sender: first and last heard (epoch s), role and hardware model from NODEINFO. |
 | `position` | One per decoded POSITION_APP packet (not per copy), keyed by (`nodenum`, `packet_id`), from the first copy heard: `rx_time_ms`, `pos_time` (the sender's fix time, s), `latitude_i` / `longitude_i` (1e-7 degree), `altitude` (m MSL), `precision_bits`, `location_source` (LocSource), `ground_speed` (m/s); null when the sender left them unset. Packets with no coordinates are not stored. |
 | `remote_report` | TRACEROUTE, NEIGHBORINFO, TELEMETRY and ROUTING payloads, once per copy, with `request_id`. |
