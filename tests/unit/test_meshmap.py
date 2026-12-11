@@ -506,7 +506,8 @@ def test_relay_byte_resolution_methods_in_priority_order(bytes_db) -> None:
 
 
 def test_two_snr_clusters_matching_two_direct_senders_split_the_byte(bytes_db) -> None:
-    # N1 is heard direct at 7 dB and N2 at -19 dB: each lies within 3 dB of one cluster's mean.
+    # N1 is heard direct at 7 dB and N2 at -19 dB: N1 anchors the main cluster, and their own
+    # SNRs lie 26 dB apart, so the -20 dB copy goes to N2, the nearest.
     with meshmap.open_db(bytes_db) as db:
         f0 = _by(db.relays()["relays"], "relay_byte")[0xF0]
         f0_links = [k for k in db.links()["links"] if k.get("relay_byte") == 0xF0]
@@ -517,15 +518,17 @@ def test_two_snr_clusters_matching_two_direct_senders_split_the_byte(bytes_db) -
         {"count": 1, "mean": -20.0, "min": -20.0, "max": -20.0},
         {"count": 23, "mean": 6.0, "min": 6.0, "max": 6.0},
     ]
-    assert (f0["resolved"], f0["method"], f0["split"]) == (N1, "snr_split", "direct_snr")
+    assert (f0["resolved"], f0["method"], f0["split"]) == (N1, "snr_anchor", "direct_snr")
     assert [(s["nodenum"], s["copies"]) for s in f0["split_nodes"]] == [(N2, 1), (N1, 23)]
     assert f0["outlier_copies"] == 0
     assert sorted((k["src"], k["samples"]) for k in f0_links) == [(N1, 23), (N2, 1)]
 
 
-def test_a_collision_no_candidate_explains_keeps_its_flags_on_the_topology_link(tmp_path) -> None:
-    # N2 is now heard direct at 0 dB, far from the -20 dB cluster: nothing claims that copy, so
-    # the byte stays ambiguous and the neighbour link's SNR covers the main cluster only.
+def test_an_anchored_byte_keeps_its_outlier_and_flags_on_the_topology_link(tmp_path) -> None:
+    """Guards the outlier of an anchored byte: N1's own SNR (+7, heard direct) anchors the +6 dB
+    main cluster with no proof of a collision; N2 is now heard direct at 0 dB, 7 dB from N1, too
+    close to tell copies apart and far from the -20 dB copy, so nothing names that copy. It
+    stays an outlier on N1's link, out of its SNR, and the link keeps the collision flags."""
     frames = [(*f[:7], 0.0, *f[8:]) if f[1] == N2 else f for f in BYTE_FRAMES]
     path = _build(
         tmp_path / "unsplit.db",
@@ -537,14 +540,26 @@ def test_a_collision_no_candidate_explains_keeps_its_flags_on_the_topology_link(
     with meshmap.open_db(path) as db:
         f0 = _by(db.relays()["relays"], "relay_byte")[0xF0]
         topo = db.topology()
-    assert (f0["resolved"], f0["method"], f0["split"]) == (None, "ambiguous", None)
-    assert (f0["possible_collision"], f0["outlier_copies"]) == (True, 1)
-    link = next(k for k in topo["links"] if k["source"] == "relay:0xf0")
+    assert (f0["resolved"], f0["method"], f0["split"]) == (N1, "snr_anchor", None)
+    assert f0["anchor"] == {
+        "nodenum": N1,
+        "node_id": "!0e807cf0",
+        "evidence": "direct_snr",
+        "evidence_snr": 7.0,
+    }
+    assert f0["nearest_evidence"] is None
+    assert (f0["possible_collision"], f0["collision_proven"], f0["outlier_copies"]) == (
+        True,
+        False,
+        1,
+    )
+    link = next(k for k in topo["links"] if k["source"] == "!0e807cf0")
     assert (link["possible_collision"], link["relay_byte"], link["split"]) == (True, 0xF0, None)
     assert link["candidates"] == ["!0e807cf0", "!e66788f0"]
     assert link["snr_clusters"] == f0["snr_clusters"]
-    assert (link["frames"], link["outlier_frames"]) == (24, 1)
-    assert (link["snr"]["n"], link["snr"]["mean"]) == (23, 6.0)
+    assert (link["frames"], link["direct_frames"], link["outlier_frames"]) == (25, 1, 1)
+    assert (link["snr"]["n"], link["snr"]["mean"]) == (24, 6.04)
+    assert "relay:0xf0" not in {n["id"] for n in topo["nodes"]}
 
 
 def test_snr_clusters_split_only_at_a_gap_of_ten_db() -> None:
@@ -621,7 +636,9 @@ def test_nodedb_snr_alone_never_splits_a_relay_byte(pi_db) -> None:
     """Guards NodeDB's place in a split: its snr and hops_away are the last packet's and change
     with routing (88f0 read 1 hop and +6.75 dB once its NodeInfo came via d8ac), so the Pi's
     48 copies near +6 dB and one at -20.25 dB stay one ambiguous byte although NodeDB has d8ac
-    at +6.5 and 88f0 at -20.5, both 0 hops away."""
+    at +6.5 and 88f0 at -20.5, both 0 hops away. Nothing anchors either cluster, and the
+    ambiguous relay:0xf0 link keeps the collision flags and leaves the -20.25 copy out of its
+    SNR."""
     with meshmap.open_db(pi_db) as db:
         f0 = _by(db.relays()["relays"], "relay_byte")[0xF0]
         topo = db.topology()
@@ -633,8 +650,13 @@ def test_nodedb_snr_alone_never_splits_a_relay_byte(pi_db) -> None:
         None,
         None,
     )
+    assert (f0["anchor"], f0["nearest_evidence"], f0["outlier_copies"]) == (None, None, 1)
     ids = {n["id"] for n in topo["nodes"]}
     assert "relay:0xf0" in ids and "!e66788f0" not in ids
+    link = next(k for k in topo["links"] if k["source"] == "relay:0xf0")
+    assert (link["possible_collision"], link["relay_byte"], link["split"]) == (True, 0xF0, None)
+    assert link["candidates"] == ["!0e807cf0", "!e66788f0"]
+    assert (link["frames"], link["outlier_frames"], link["snr"]["n"]) == (49, 1, 48)
 
 
 # The Pi's relay byte 0xf0 in the field run, scaled down. d8ac (N1) and 88f0 (N2) share it.
@@ -711,8 +733,9 @@ def _relay_of(db: meshmap.MeshMap, sender: int, packet_id: int) -> dict:
 def test_a_traceroute_copy_names_its_transmitter_and_anchors_the_split(tmp_path) -> None:
     """Guards per-copy attribution, the field case: base's reply came via 0xf0 at -20.0 dB with
     route_back [88f0], so 88f0 sent that copy though the byte as a whole is ambiguous (a
-    traceroute ends at each of d8ac and 88f0) and NodeDB says 88f0 is 1 hop away at +6.75. Each
-    node's traceroute copies then anchor one SNR cluster and the rest of the byte splits."""
+    traceroute ends at each of d8ac and 88f0) and NodeDB says 88f0 is 1 hop away at +6.75.
+    d8ac's traceroute copy (+6.5) anchors the main cluster; the two nodes' own SNRs lie 26.5 dB
+    apart, so each other copy goes to the nearest: the -19.5 cluster to 88f0."""
     with meshmap.open_db(_field_f0_db(tmp_path / "f0.db")) as db:
         f0 = _by(db.relays()["relays"], "relay_byte")[0xF0]
         reply, request = _relay_of(db, BASE, 901), _relay_of(db, ORIG, 900)
@@ -721,7 +744,8 @@ def test_a_traceroute_copy_names_its_transmitter_and_anchors_the_split(tmp_path)
     assert (reply["resolved"], reply["method"]) == (N2, "traceroute_copy")
     assert (request["resolved"], request["method"]) == (N1, "traceroute_copy")
     assert [c["traceroute_evidence"] for c in _by(f0["candidates"], "nodenum").values()] == [1, 1]
-    assert (f0["resolved"], f0["method"], f0["split"]) == (N1, "snr_split", "traceroute_copy")
+    assert (f0["resolved"], f0["method"], f0["split"]) == (N1, "snr_anchor", "traceroute_copy")
+    assert (f0["anchor"]["nodenum"], f0["anchor"]["evidence"]) == (N1, "traceroute_copy")
     assert [
         (s["nodenum"], s["copies"], s["evidence"], s["evidence_snr"]) for s in f0["split_nodes"]
     ] == [(N2, 4, "traceroute_copy", -20.0), (N1, 10, "traceroute_copy", 6.5)]
@@ -732,14 +756,16 @@ def test_a_traceroute_copy_names_its_transmitter_and_anchors_the_split(tmp_path)
     relay = [
         (k["src"], k["samples"], k["method"]) for k in links["links"] if k.get("relay_byte") == 0xF0
     ]
-    assert relay == [(N1, 10, "snr_split"), (N2, 4, "snr_split")]
+    assert relay == [(N1, 10, "snr_anchor"), (N2, 4, "snr_nearest")]
 
 
 def test_a_traceroute_copy_is_attributed_even_when_the_byte_stays_ambiguous(tmp_path) -> None:
-    """Guards per-copy attribution without a split: d8ac's one traceroute copy came in at 0 dB,
-    matching neither cluster, it has no direct frames and nothing proves a collision, so the
-    byte stays ambiguous; still the reply copy goes to 88f0 and the request copy to d8ac, one
-    sample each with method traceroute_copy, and the other 12 copies stay relay:0xf0."""
+    """Guards per-copy attribution without an anchor: d8ac's one traceroute copy came in at
+    0 dB, matching neither cluster, it has no direct frames and nothing proves a collision, so
+    nothing claims the main cluster and the byte stays ambiguous. Still the request copy goes
+    to d8ac and the reply copy to 88f0 (traceroute_copy); the two nodes' own SNRs lie 20 dB
+    apart, so the other -19.5 cluster copies go to 88f0, the nearest (snr_nearest), and the 9
+    main-cluster copies stay relay:0xf0."""
     path = _field_f0_db(tmp_path / "f0.db", proof=False, n1_direct_snr=None, n1_tr_snr=0.0)
     with meshmap.open_db(path) as db:
         f0 = _by(db.relays()["relays"], "relay_byte")[0xF0]
@@ -752,12 +778,13 @@ def test_a_traceroute_copy_is_attributed_even_when_the_byte_stays_ambiguous(tmp_
     relay = [
         (k["src"], k["samples"], k["method"]) for k in links["links"] if k.get("relay_byte") == 0xF0
     ]
-    assert relay[0] == (None, 12, "ambiguous")
-    assert set(relay[1:]) == {(N1, 1, "traceroute_copy"), (N2, 1, "traceroute_copy")}
+    assert relay == [(None, 9, "ambiguous"), (N2, 4, "snr_nearest"), (N1, 1, "traceroute_copy")]
+    assert f0["anchor"] is None
+    assert [o["nodenum"] for o in f0["nearest_evidence"]] == [N1, N2]
     nb = {k["source"]: k for k in topo["links"] if k["kind"] == "neighbour"}
-    assert (nb["!e66788f0"]["frames"], nb["!e66788f0"]["snr"]["mean"]) == (1, -20.0)
-    assert nb["relay:0xf0"]["frames"] == 12
-    assert (quality["!e66788f0"]["relayed_frames"], quality["relay:0xf0"]["frames"]) == (1, 12)
+    assert (nb["!e66788f0"]["frames"], nb["!e66788f0"]["snr"]["mean"]) == (4, -19.5)
+    assert nb["relay:0xf0"]["frames"] == 9
+    assert (quality["!e66788f0"]["relayed_frames"], quality["relay:0xf0"]["frames"]) == (4, 9)
 
 
 def test_a_proven_collision_with_one_anchored_cluster_splits_by_elimination(tmp_path) -> None:
@@ -791,16 +818,169 @@ def test_a_proven_collision_with_one_anchored_cluster_splits_by_elimination(tmp_
     assert (nb["!0e807cf0"]["frames"], nb["!0e807cf0"]["snr"]["mean"]) == (10, 5.75)
 
 
+# The field run's 0xf0 at full size: 91 copies around +6.38 dB and 4 around -19.38, nothing
+# proving a collision. d8ac (N1) is heard direct at +6.25; one of the 4 is base's traceroute
+# reply with route_back [88f0], at -20.0. Only 88f0 has traceroute evidence, so the byte
+# resolves to 88f0 by `traceroute` before any SNR is weighed.
+F0_MAIN = [6.0, 6.25, 6.5, 6.75] * 22 + [6.25, 6.5, 6.375]
+F0_LOW = [-19.75, -19.0, -18.75]
+F0_THIRD = 0x777777F0
+
+
+def _anchor_f0_db(
+    path: Path,
+    *,
+    n1_direct_snr: float = 6.25,
+    n2_traced: bool = True,
+    n2_direct_snr: float | None = None,
+    third_direct_snr: float | None = None,
+) -> Path:
+    frames = [
+        (i, N1, 0xFFFFFFFF, 1 + i, 3, 3, 0xF0, n1_direct_snr, -80, 40, 1, 1) for i in range(3)
+    ]
+    if n2_direct_snr is not None:
+        frames.append((5, N2, 0xFFFFFFFF, 9, 3, 3, 0xF0, n2_direct_snr, -125, 40, 1, 1))
+    nodedb = [
+        (N1, "d8ac node", "d8ac", 9, ROLE_CLIENT, 0, 1, 6.25),
+        (N2, "88f0 node", "88f0", 9, ROLE_CLIENT, 1, 1, 6.75),
+    ]
+    if third_direct_snr is not None:
+        frames.append((6, F0_THIRD, 0xFFFFFFFF, 8, 3, 3, 0xF0, third_direct_snr, -120, 40, 1, 1))
+        nodedb.append((F0_THIRD, "third f0", "77f0", 9, ROLE_CLIENT, 0, 1))
+    frames += [
+        (100 + i, ORIG, 0xFFFFFFFF, 100 + i, 3, 2, 0xF0, snr, -85, 40, 1, 1)
+        for i, snr in enumerate(F0_MAIN + F0_LOW)
+    ]
+    frames.append((400, BASE, US, 901, 3, 2, 0xF0, -20.0, -126, 40, 1, 70))
+    return _build(
+        path,
+        frames=frames,
+        nodes=[],
+        hops=[
+            (400, BASE, 901, 0, 0, N1, 26),
+            (400, BASE, 901, 1, 0, N2 if n2_traced else None, -66),
+        ],
+        reports=[(400, BASE, US, 901, 777)],
+        nodedb=nodedb,
+    )
+
+
+def test_d8ac_anchors_the_main_cluster_and_88f0_takes_the_copies_nearest_its_own(tmp_path) -> None:
+    """Guards the anchor, the field case: d8ac's direct frames (+6.25) lie within 3 dB of the
+    +6.38 main cluster, so its 91 copies go to d8ac (snr_anchor) though the byte resolved to
+    88f0 by its one traceroute copy and nothing proves a collision. 88f0's traceroute copy
+    (-20.0) and d8ac's SNR lie 26 dB apart, so the 4 copies near -20 go to 88f0: the reply by
+    its route, the other 3 as nearest. NodeDB's +6.75 for 88f0, 1 hop away, plays no part."""
+    with meshmap.open_db(_anchor_f0_db(tmp_path / "f0.db")) as db:
+        f0 = _by(db.relays()["relays"], "relay_byte")[0xF0]
+        links = db.links()
+        topo = db.topology()
+        reply, near, main = (
+            _relay_of(db, BASE, 901),
+            _relay_of(db, ORIG, 100 + len(F0_MAIN)),
+            _relay_of(db, ORIG, 100),
+        )
+    assert [(c["count"], c["mean"]) for c in f0["snr_clusters"]] == [(4, -19.38), (91, 6.38)]
+    assert f0["collision_proven"] is False
+    assert f0["anchor"] == {
+        "nodenum": N1,
+        "node_id": "!0e807cf0",
+        "evidence": "direct_snr",
+        "evidence_snr": 6.25,
+    }
+    assert [(o["nodenum"], o["evidence_snr"]) for o in f0["nearest_evidence"]] == [
+        (N2, -20.0),
+        (N1, 6.25),
+    ]
+    assert (f0["resolved"], f0["method"], f0["split"]) == (
+        N1,
+        "snr_anchor",
+        "direct_snr+traceroute_copy",
+    )
+    assert [(s["nodenum"], s["copies"], s["evidence"]) for s in f0["split_nodes"]] == [
+        (N2, 4, "traceroute_copy"),
+        (N1, 91, "direct_snr"),
+    ]
+    relay = [
+        (k["src"], k["samples"], k["method"]) for k in links["links"] if k.get("relay_byte") == 0xF0
+    ]
+    assert relay == [(N1, 91, "snr_anchor"), (N2, 4, "snr_nearest")]
+    nb = {k["source"]: k for k in topo["links"] if k["kind"] == "neighbour"}
+    assert (nb["!0e807cf0"]["frames"], nb["!0e807cf0"]["direct_frames"]) == (94, 3)
+    assert (nb["!e66788f0"]["frames"], nb["!e66788f0"]["snr"]["mean"]) == (4, -19.38)
+    assert "relay:0xf0" not in {n["id"] for n in topo["nodes"]}
+    assert [(r["resolved"], r["method"]) for r in (reply, near, main)] == [
+        (N2, "traceroute_copy"),
+        (N2, "snr_nearest"),
+        (N1, "snr_anchor"),
+    ]
+
+
+def test_own_snr_5_db_off_the_main_cluster_does_not_anchor_it(tmp_path) -> None:
+    """Guards the anchor's 3 dB tolerance: d8ac heard direct at +1.375, 5 dB below the +6.375
+    main cluster, and 88f0 heard direct at -20.0 (its reply copy names no relay): nothing
+    anchors the main cluster, whose 91 copies stay relay:0xf0; the copies near -20 still go to
+    88f0, the nearest."""
+    path = _anchor_f0_db(
+        tmp_path / "f0.db", n1_direct_snr=1.375, n2_traced=False, n2_direct_snr=-20.0
+    )
+    with meshmap.open_db(path) as db:
+        f0 = _by(db.relays()["relays"], "relay_byte")[0xF0]
+        links = db.links()
+    assert (f0["anchor"], f0["resolved"], f0["method"], f0["split"]) == (
+        None,
+        None,
+        "ambiguous",
+        None,
+    )
+    relay = [(k["src"], k["samples"]) for k in links["links"] if k.get("relay_byte") == 0xF0]
+    assert relay == [(None, 91), (N2, 4)]
+
+
 @pytest.mark.parametrize(
-    ("proof", "third", "n2_direct_snr"),
-    [(False, False, None), (True, True, None), (True, False, 6.5)],
+    ("n1_direct_snr", "third_direct_snr", "named"),
+    [(-9.75, None, 4), (-10.25, None, 0), (-9.75, -15.0, 0)],
+)
+def test_copies_go_to_the_nearest_own_snr_only_when_own_snrs_are_10_db_apart(
+    tmp_path, n1_direct_snr, third_direct_snr, named
+) -> None:
+    """Guards SEPARATED_EVIDENCE_DB: with d8ac heard direct at -9.75 and 88f0 at -20.0 (10.25 dB
+    apart) the 4 copies near -20 go to 88f0; with d8ac at -10.25 (9.75 dB apart) the own SNRs
+    are too close to tell copies apart and none is named. A third 0xf0 node heard at -15, 5 dB
+    from each, leaves two own SNRs closer than 10 dB: none is named. None anchors the main
+    cluster."""
+    path = _anchor_f0_db(
+        tmp_path / "f0.db",
+        n1_direct_snr=n1_direct_snr,
+        n2_traced=False,
+        n2_direct_snr=-20.0,
+        third_direct_snr=third_direct_snr,
+    )
+    with meshmap.open_db(path) as db:
+        f0 = _by(db.relays()["relays"], "relay_byte")[0xF0]
+        links = db.links()
+    assert (f0["anchor"], f0["resolved"]) == (None, None)
+    assert (f0["nearest_evidence"] is not None) is bool(named)
+    by_src = {k["src"]: k["samples"] for k in links["links"] if k.get("relay_byte") == 0xF0}
+    assert by_src.get(N2, 0) == named
+    assert by_src[None] == 95 - named
+
+
+@pytest.mark.parametrize(
+    ("proof", "third", "n2_direct_snr", "resolved", "method"),
+    [
+        (False, False, None, None, "ambiguous"),
+        (True, True, None, None, "ambiguous"),
+        (True, False, 6.5, N2, "snr_anchor"),
+    ],
 )
 def test_elimination_needs_a_proof_two_candidates_and_one_anchored_cluster(
-    tmp_path, proof, third, n2_direct_snr
+    tmp_path, proof, third, n2_direct_snr, resolved, method
 ) -> None:
-    """Guards the elimination split's conditions: without a repeat in one packet, with a third
-    candidate ending in 0xf0, or when 88f0's own SNRs match both clusters (its traceroute copy
-    -20.0, its direct frames +6.5), the byte stays ambiguous and unsplit."""
+    """Guards the elimination split's conditions: without a repeat in one packet or with a
+    third candidate ending in 0xf0 the byte stays ambiguous; when 88f0's own SNRs match both
+    clusters (its traceroute copy -20.0, its direct frames +6.5) it anchors the main cluster
+    but nothing is left to eliminate. Either way the byte is not split."""
     db_path = _field_f0_db(
         tmp_path / "f0.db",
         proof=proof,
@@ -816,12 +996,12 @@ def test_elimination_needs_a_proof_two_candidates_and_one_anchored_cluster(
     assert f0["collision_proven"] is proof
     assert len(f0["candidates"]) == (3 if third else 2)
     assert (f0["resolved"], f0["method"], f0["split"], f0["split_nodes"]) == (
-        None,
-        "ambiguous",
+        resolved,
+        method,
         None,
         None,
     )
-    assert "relay:0xf0" in {n["id"] for n in topo["nodes"]}
+    assert ("relay:0xf0" in {n["id"] for n in topo["nodes"]}) is (resolved is None)
     assert not any("split by elimination" in n for n in r["notes"])
 
 
@@ -833,9 +1013,10 @@ def test_nodedb_snr_only_breaks_a_tie_and_only_0_hops_away(
     tmp_path, n1_nodedb, n2_nodedb, split
 ) -> None:
     """Guards the NodeDB tiebreak: d8ac and 88f0 are both heard direct at +6.5, equally close
-    to the +6.4 cluster, and only 88f0's traceroute copy anchors the -19.5 cluster. A 0-hop
-    NodeDB snr nearer +6.4 breaks the tie: d8ac's splits the byte, 88f0's leaves both clusters
-    to 88f0 and so no split. A 1-hop NodeDB snr is the last relay's and breaks nothing."""
+    to the +6.4 cluster, and only 88f0's traceroute copy matches the -19.5 cluster. A 0-hop
+    NodeDB snr nearer +6.4 breaks the tie for the anchor: d8ac's splits the byte, 88f0's leaves
+    both clusters to 88f0 and so no split. A 1-hop NodeDB snr is the last relay's and breaks
+    nothing."""
     path = _field_f0_db(
         tmp_path / "f0.db",
         proof=False,
@@ -852,7 +1033,7 @@ def test_nodedb_snr_only_breaks_a_tie_and_only_0_hops_away(
             (N2, "traceroute_copy"),
             (N1, "direct_snr"),
         ]
-        assert (f0["resolved"], f0["method"]) == (N1, "snr_split")
+        assert (f0["resolved"], f0["method"]) == (N1, "snr_anchor")
     else:
         assert (f0["split_nodes"], f0["resolved"], f0["method"]) == (None, N2, "traceroute")
 
@@ -2116,6 +2297,22 @@ def test_tool_results_with_traceroute_copies_satisfy_their_schemas(
     assert result.is_error is False, result.content
     shown = "traceroute_copy" if name in ("meshmap_links", "meshmap_packet") else "!e66788f0"
     assert shown in str(result.structured_content)
+
+
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [
+        ("meshmap_relays", {}),
+        ("meshmap_links", {}),
+        ("meshmap_packet", {"sender": "!0a0a0a0a", "packet_id": 100}),
+    ],
+)
+def test_tool_results_with_an_anchor_satisfy_their_schemas(server, tmp_path, name, args) -> None:
+    """Guards the output schemas of an anchored byte: `anchor`, `nearest_evidence` and the
+    methods snr_anchor and snr_nearest."""
+    result = _call(server, name, {"db": str(_anchor_f0_db(tmp_path / "f0.db")), **args})
+    assert result.is_error is False, result.content
+    assert "snr_anchor" in str(result.structured_content)
 
 
 def test_snapshot_tool_result_satisfies_its_schema(server, mm_db, tmp_path) -> None:

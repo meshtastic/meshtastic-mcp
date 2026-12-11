@@ -48,14 +48,16 @@ and ISO. Lists are capped by `limit`; check `truncated`.
   it null. Treat `possible_collision` as two nodes sharing the byte; `snr_clusters` shows the
   two SNR groups. A traceroute copy names its own transmitter (the last node on the route it
   extended, when it ends in the copy's byte): such a copy goes to that node whatever the byte
-  resolves to (method `traceroute_copy`), and its SNR is that node's own. When each group
-  lines up with a different candidate's own SNR (its traceroute copies, then its direct
-  frames; never NodeDB's, which only breaks a tie), the byte is split (`split`,
-  `split_nodes`, method `snr_split`) and links follow the split. With a
-  proven collision, two candidates and only one matching a group, the other group goes to
-  the other candidate (`snr_split_by_elimination`; a third node missing from NodeDB is still
-  possible). Otherwise `outlier_copies` / `outlier_frames` count the copies left out of the
-  link's SNR. Byte 0
+  resolves to (method `traceroute_copy`), and its SNR is that node's own. A candidate whose
+  own SNR (its traceroute copies, then its direct frames; never NodeDB's, which only breaks
+  a tie) is within 3 dB of the main group sent that group (`anchor`, method `snr_anchor`),
+  proof or not. When candidates' own SNRs lie at least 10 dB apart (`nearest_evidence`), each
+  other copy goes to the nearest within 3 dB (`snr_nearest`). With a proven collision, two
+  candidates and only one matching a group, the other group goes to the other candidate
+  (`snr_split_by_elimination`; a third node missing from NodeDB is still possible). Two
+  groups given to two nodes are a split (`split`, `split_nodes`) and links follow it.
+  Otherwise `outlier_copies` / `outlier_frames` count the copies left out of the link's SNR.
+  Byte 0
   means unknown. Until NodeDB is first snapshotted, relays that never send a frame of their
   own rarely resolve.
 - **A repeat is proof.** One node relays a packet once, so `collision_proven` (one byte

@@ -90,42 +90,55 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   3. `nodedb_direct`: exactly one candidate has a nodedb row with `hops_away` 0 and
      `heard_rf` 1.
   4. `sole_candidate`: exactly one candidate.
-  5. `snr_split` or `snr_split_by_elimination`: see below.
+  5. `snr_anchor` or `snr_split_by_elimination`: see below.
   6. `ambiguous` (several, none settled) or `no_candidate`: `resolved` is null.
 
   `possible_collision` is true when the byte's SNRs split into two clusters at a gap of at
   least 10 dB (`snr_clusters` gives count, mean, min and max of each), when two candidates
   each have traceroute or direct evidence (probably two nodes share the byte), or when the
-  byte repeats in one packet (certainly two; see Repeat in packet).
+  byte repeats in one packet (certainly two; see Repeat in packet). `our_byte` is true when
+  the byte equals our own node's low byte; our radio does not hear itself, so that is another
+  node.
 
   A candidate's own SNR comes only from frames proven to be its own: the mean SNR of the
   traceroute copies it sent us (`traceroute_copy`, see Traceroute copy below), then the mean
   of its direct frames (`direct_snr`). NodeDB's `snr` and `hops_away` are the last packet's
   and change with routing (a neighbour reads 1 hop away, at its relay's SNR, once a NodeInfo
-  reaches us through another node), so they never split a byte: a 0-hop NodeDB `snr` only
-  breaks a tie between two candidates equally close to a cluster, and a further one is never
-  used. When each of the two clusters has a different candidate whose own SNR is within 3 dB
-  of the cluster's mean, the byte is split: `split` names the evidence used (`traceroute_copy`,
-  `direct_snr`, joined by `+`), `split_nodes` gives each node's cluster and copies,
-  `resolved` is the larger cluster's node, links and topology attribute each copy to its
-  cluster's node, and `method` becomes `snr_split` if no earlier rule had named that node.
-  When the collision is proven (see Repeat in packet), the byte has exactly two candidates
-  and only one of them has its own SNR within 3 dB of a cluster (of one cluster only), the
-  other cluster goes to the other candidate: its evidence is `elimination` (`evidence_snr`
-  null) and `method` becomes `snr_split_by_elimination`. A third transmitter missing from
-  NodeDB cannot be ruled out, and `notes` says so. Unsplit, `outlier_copies` (relays) and
-  `outlier_frames` (topology links) count the copies outside the larger cluster, and the
-  link's `snr` leaves them out.
+  reaches us through another node), so they never attribute a copy: a 0-hop NodeDB `snr`
+  only breaks a tie between two candidates equally close to a cluster, and a further one is
+  never used. The main cluster is the larger one (every copy when the SNRs form one cluster).
+  Each copy via the byte is attributed by the first rule that names a node:
+  1. **Traceroute copy**: the node its own route names (below).
+  2. **Elimination** (`snr_split_by_elimination`): when the collision is proven (see Repeat
+     in packet), the byte has exactly two candidates and only one of them has its own SNR
+     within 3 dB of a cluster's mean (of one cluster only), that cluster goes to it and the
+     other cluster to the other candidate (evidence `elimination`, `evidence_snr` null). A
+     third transmitter missing from NodeDB cannot be ruled out, and `notes` says so.
+  3. **Anchor** (`snr_anchor`): the candidate whose own SNR is within 3 dB of the main
+     cluster's mean (the nearest, if several) sent the whole main cluster, with or without
+     proof of a collision and whatever the other candidates' evidence. `anchor` names it with
+     its evidence.
+  4. **Nearest own SNR** (`snr_nearest`): when at least two candidates have their own SNR and
+     every two lie at least 10 dB apart (`nearest_evidence` lists them; otherwise null), a
+     copy goes to the candidate whose own SNR is nearest its SNR, if within 3 dB.
+  5. Otherwise the copy goes to `resolved`; outside the main cluster it is an outlier.
+
+  When the anchor and the nearest-own-SNR rule (or elimination) give the two clusters to two
+  nodes, the byte is split: `split` names the evidence used (`traceroute_copy`, `direct_snr`,
+  `elimination`, joined by `+`), and `split_nodes` gives each node's cluster and copies.
+  `resolved` is the main cluster's node, and `method` becomes `snr_anchor` or
+  `snr_split_by_elimination` when that changes it. `outlier_copies` (relays) and
+  `outlier_frames` (topology links) count the copies outside the main cluster of an unsplit
+  byte, and the link's `snr` leaves them out. A link part whose every copy was named by
+  rules 1 or 4 carries method `traceroute_copy` (rule 1 only) or `snr_nearest`.
 - **Traceroute copy**: a relay appends itself to the route it extends before rebroadcasting:
   `route` on a request, `route_back` on a reply. MeshMap records a copy's routes as received,
   before our own node adds to them, and pads a relay that did not add itself with an unknown
   hop. So when the last entry of that route ends in the copy's relay byte, that node sent us
   this copy, whatever the byte's resolution. Links, topology, link quality and
-  `meshmap_packet` attribute such a copy to that node (a link part made only of such copies,
-  and a packet copy's `relay`, carry method `traceroute_copy`); the byte's other copies follow
-  its resolution and split.
-  `our_byte` is true when the byte equals our own node's low byte; our radio does not hear
-  itself, so that is another node.
+  `meshmap_packet` attribute such a copy to that node; a packet copy's `relay` carries
+  method `traceroute_copy`, and its other copies follow the rules above, over every copy of
+  the byte in the database.
 - **Self**: frames, routes and hops of our own node (from the session table) carry
   `self`, `src_self` / `dst_self`, `sender_self` / `destination_self`, `origin_self` or
   `self_echo`, and our node is kind `self` in the topology, named from its nodedb row.

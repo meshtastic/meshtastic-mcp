@@ -103,10 +103,12 @@ def meshmap_links(
 
     `direct` links are senders heard with no hops taken. `relay` links name the last relay
     of a relayed frame by its one-byte relay byte; `src` is the node it resolves to and
-    `method` says how (traceroute, direct_sender, nodedb_direct, sole_candidate, snr_split,
+    `method` says how (traceroute, direct_sender, nodedb_direct, sole_candidate, snr_anchor,
     snr_split_by_elimination), or null with method ambiguous / no_candidate. A traceroute copy
-    whose last route entry ends in its relay byte names its own sender: a part made only of
-    such copies has method traceroute_copy. `possible_collision` flags a byte that looks
+    whose last route entry ends in its relay byte names its own sender; `anchor` is the
+    candidate whose own SNR matches the main cluster, and with `nearest_evidence` each other
+    copy goes to the candidate whose own SNR is nearest. A part made only of such copies has
+    method traceroute_copy or snr_nearest. `possible_collision` flags a byte that looks
     like two nodes, and `collision_proven` with `repeat_in_packet` a byte that relayed one
     packet twice; a byte split by SNR (`split`, `split_nodes`) gives one link per node.
     `traceroute` links are consecutive traceroute hops; each hop's SNR was measured by `dst`.

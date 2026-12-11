@@ -406,9 +406,10 @@ _RESOLUTION_METHOD = Literal[
     "direct_sender",
     "nodedb_direct",
     "sole_candidate",
-    "snr_split",
+    "snr_anchor",
     "snr_split_by_elimination",
     "traceroute_copy",
+    "snr_nearest",
     "ambiguous",
     "no_candidate",
 ]
@@ -431,6 +432,31 @@ class MeshmapSplitNode(TypedDict):
     copies: Annotated[int, Field(description="copies in its cluster")]
     snr: Annotated[dict[str, float], Field(description="its cluster's mean, min and max, dB")]
 
+
+class MeshmapOwnSnr(TypedDict):
+    nodenum: int
+    node_id: str
+    evidence: Annotated[
+        Literal["traceroute_copy", "direct_snr"],
+        Field(description="traceroute copies it sent us, else its direct frames"),
+    ]
+    evidence_snr: Annotated[float, Field(description="dB: how we hear this node ourselves")]
+
+
+_ANCHOR = Annotated[
+    MeshmapOwnSnr | None,
+    Field(
+        description="the candidate whose own SNR is within 3 dB of the main cluster's mean (of"
+        " every copy when unclustered): it sent that cluster; null when none"
+    ),
+]
+_NEAREST = Annotated[
+    list[MeshmapOwnSnr] | None,
+    Field(
+        description="each candidate's own SNR when at least two have one and all lie at least"
+        " 10 dB apart: a copy outside the anchored cluster goes to the nearest within 3 dB"
+    ),
+]
 
 _SPLIT = Annotated[
     str | None,
@@ -589,6 +615,8 @@ class MeshmapLink(TypedDict):
     collision_proven: NotRequired[_PROVEN]
     repeat_in_packet: NotRequired[_REPEAT]
     snr_clusters: NotRequired[list[MeshmapSnrCluster] | None]
+    anchor: NotRequired[_ANCHOR]
+    nearest_evidence: NotRequired[_NEAREST]
     split: NotRequired[_SPLIT]
     split_nodes: NotRequired[list[MeshmapSplitNode] | None]
     our_byte: NotRequired[bool]
@@ -621,6 +649,8 @@ class MeshmapRelay(TypedDict):
     repeat_in_packet: _REPEAT
     snr_clusters: list[MeshmapSnrCluster] | None
     main_cluster: Annotated[int | None, Field(description="index of the larger SNR cluster")]
+    anchor: _ANCHOR
+    nearest_evidence: _NEAREST
     split: _SPLIT
     split_nodes: list[MeshmapSplitNode] | None
     outlier_copies: Annotated[

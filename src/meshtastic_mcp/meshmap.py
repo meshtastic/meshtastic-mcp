@@ -23,7 +23,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from itertools import groupby
+from itertools import groupby, pairwise
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -57,6 +57,9 @@ TABLES = (
 )
 CLUSTER_GAP_DB = 10.0  # a gap this wide in one relay byte's SNRs suggests two nodes
 SPLIT_TOLERANCE_DB = 3.0  # a candidate's own SNR this close to a cluster's mean claims it
+# Two candidates' own SNRs at least this far apart tell their copies apart one by one: each copy
+# goes to the candidate whose own SNR is nearest, when within SPLIT_TOLERANCE_DB of it.
+SEPARATED_EVIDENCE_DB = 10.0
 SATURATION_DB = 5.0  # a median SNR above this no longer tracks signal strength: rank by RSSI
 STRONG_SNR_DB = 0.0  # a copy at least this strong makes later copies of its packet redundant
 NOISE_SNR_BELOW_DB = -3.0  # rssi - snr reads the noise floor only on copies this weak
@@ -381,6 +384,16 @@ def _in_window(col: str = "rx_time_ms") -> str:
     return f"(? IS NULL OR {col} >= ?) AND (? IS NULL OR {col} <= ?)"
 
 
+def _own(num: int, evidence: str, value: float | None) -> dict[str, Any]:
+    """A candidate with its own SNR and where it came from."""
+    return {
+        "nodenum": num,
+        "node_id": node_id(num),
+        "evidence": evidence,
+        "evidence_snr": None if value is None else round(value, 2),
+    }
+
+
 class _Resolver:
     """Names the node behind a one-byte relay byte from what the database holds.
 
@@ -388,6 +401,7 @@ class _Resolver:
     not change with the window."""
 
     def __init__(self, mm: MeshMap) -> None:
+        self.mm = mm
         self.our = mm.our_nodes
         self.our_bytes = frozenset(n & 0xFF for n in mm.our_nodes)
         self.info = mm.node_info()
@@ -428,6 +442,8 @@ class _Resolver:
                 if snr is not None:
                     self.copy_snr[node].append(snr)
         self._cache: dict[int, dict[str, Any]] = {}
+        self._whole: dict[int, dict[str, Any]] = {}  # resolved over every copy in the database
+        self._repeat_all: dict[int, dict[str, Any]] | None = None
         self.eliminated: set[int] = set()  # bytes split by elimination
 
     def notes(self) -> list[str]:
@@ -487,42 +503,43 @@ class _Resolver:
             return abs(float(info["snr"]) - mean)
         return math.inf
 
-    def _split(
-        self, cands: list[dict[str, Any]], clusters: list[dict[str, Any]]
-    ) -> list[dict[str, Any]] | None:
-        """Give each SNR cluster to the candidate whose own SNR lies within SPLIT_TOLERANCE_DB of
-        its mean, or None unless the two clusters go to two different candidates."""
-        parts = []
-        for index, cluster in enumerate(clusters):
-            hits = [
-                (
-                    abs(value - cluster["mean"]),
-                    self._nodedb_tiebreak(c["nodenum"], cluster["mean"]),
-                    c["nodenum"],
-                    source,
-                    value,
-                )
-                for c in cands
-                for source, value in self._evidence_snrs(c["nodenum"])
-                if abs(value - cluster["mean"]) <= SPLIT_TOLERANCE_DB
-            ]
-            if not hits:
-                return None
-            _, _, num, source, value = min(hits)
-            parts.append(
-                {
-                    "cluster": index,
-                    "nodenum": num,
-                    "node_id": node_id(num),
-                    "evidence": source,
-                    "evidence_snr": round(value, 2),
-                    "copies": cluster["count"],
-                    "snr": {k: cluster[k] for k in ("mean", "min", "max")},
-                }
-            )
-        if parts[0]["nodenum"] == parts[1]["nodenum"]:
+    def _nearest(self, cands: list[dict[str, Any]], mean: float) -> dict[str, Any] | None:
+        """The candidate whose own SNR lies nearest `mean`, within SPLIT_TOLERANCE_DB; on a tie
+        the one whose 0-hop NodeDB snr is nearer. None when no candidate's own SNR is that close."""
+        hits = [
+            (abs(value - mean), self._nodedb_tiebreak(c["nodenum"], mean), c["nodenum"], src, value)
+            for c in cands
+            for src, value in self._evidence_snrs(c["nodenum"])
+            if abs(value - mean) <= SPLIT_TOLERANCE_DB
+        ]
+        if not hits:
             return None
-        return parts
+        _, _, num, source, value = min(hits)
+        return _own(num, source, value)
+
+    def _separated(self, cands: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+        """Each candidate's own SNR (traceroute copies first, else direct frames) when at least
+        two candidates have one and every two lie at least SEPARATED_EVIDENCE_DB apart."""
+        own = []
+        for c in cands:
+            evidence = self._evidence_snrs(c["nodenum"])
+            if evidence:
+                own.append(_own(c["nodenum"], *evidence[0]))
+        if len(own) < 2:
+            return None
+        values = sorted(o["evidence_snr"] for o in own)
+        if any(b - a < SEPARATED_EVIDENCE_DB for a, b in pairwise(values)):
+            return None
+        return own
+
+    @staticmethod
+    def _part(index: int, cluster: dict[str, Any], own: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "cluster": index,
+            **own,
+            "copies": cluster["count"],
+            "snr": {k: cluster[k] for k in ("mean", "min", "max")},
+        }
 
     def _eliminate(
         self, cands: list[dict[str, Any]], clusters: list[dict[str, Any]]
@@ -543,21 +560,14 @@ class _Resolver:
             return None
         _, index, num, source, value = min(hits)
         other = next(c["nodenum"] for c in cands if c["nodenum"] != num)
-        parts = []
-        for i, cluster in enumerate(clusters):
-            mine = i == index
-            parts.append(
-                {
-                    "cluster": i,
-                    "nodenum": num if mine else other,
-                    "node_id": node_id(num if mine else other),
-                    "evidence": source if mine else "elimination",
-                    "evidence_snr": round(value, 2) if mine else None,
-                    "copies": cluster["count"],
-                    "snr": {k: cluster[k] for k in ("mean", "min", "max")},
-                }
+        return [
+            self._part(
+                i,
+                cluster,
+                _own(num, source, value) if i == index else _own(other, "elimination", None),
             )
-        return parts
+            for i, cluster in enumerate(clusters)
+        ]
 
     @staticmethod
     def cluster_of(res: dict[str, Any], snr: float | None) -> int | None:
@@ -572,20 +582,32 @@ class _Resolver:
 
     def attribute(
         self, res: dict[str, Any], snr: float | None, copy: tuple[int, int, int] | None = None
-    ) -> tuple[int | None, bool, bool]:
-        """`(node, outlier, by_copy)` for one copy via `res`'s byte, `copy` being its
-        (rx_time_ms, sender, packet_id): the node a traceroute copy names (`by_copy`), else the
-        split's node for its cluster, else the resolved node, with `outlier` set for a copy
-        outside the main cluster."""
+    ) -> tuple[int | None, bool, str | None]:
+        """`(node, outlier, how)` for one copy via `res`'s byte, `copy` being its
+        (rx_time_ms, sender, packet_id), first match wins:
+        - a traceroute copy names its own sender (`how` traceroute_copy);
+        - a split by elimination gives each cluster to its node;
+        - the anchor takes the main cluster (every copy when the SNRs form one cluster);
+        - with `nearest_evidence`, the candidate whose own SNR is nearest, within
+          SPLIT_TOLERANCE_DB (`how` snr_nearest);
+        - else the resolved node, with `outlier` set for a copy outside the main cluster."""
         node = None if copy is None else self.copy_tx.get(copy)
         if node is not None and node & 0xFF == res["relay_byte"]:
-            return node, False, True
+            return node, False, "traceroute_copy"
         index = self.cluster_of(res, snr)
-        if index is None:
-            return res["resolved"], False, False
-        if res["split_nodes"]:
-            return res["split_nodes"][index]["nodenum"], False, False
-        return res["resolved"], index != res["main_cluster"], False
+        main = index is None or index == res["main_cluster"]
+        parts = res["split_nodes"]
+        if parts and index is not None and "elimination" in res["split"]:
+            return parts[index]["nodenum"], False, None
+        if main and res["anchor"]:
+            return res["anchor"]["nodenum"], False, None
+        if res["nearest_evidence"] and snr is not None:
+            dist, num = min(
+                (abs(snr - o["evidence_snr"]), o["nodenum"]) for o in res["nearest_evidence"]
+            )
+            if dist <= SPLIT_TOLERANCE_DB:
+                return num, False, "snr_nearest"
+        return res["resolved"], not main, None
 
     def resolve(
         self,
@@ -635,36 +657,75 @@ class _Resolver:
         out["possible_collision"] = (
             clusters is not None or base["_evidenced"] >= 2 or repeats is not None
         )
+        cands = base["candidates"]
+        main = 0
         out["main_cluster"] = None
+        out["anchor"] = None
+        out["nearest_evidence"] = self._separated(cands)
         out["split"] = None
         out["split_nodes"] = None
+        if not snrs:
+            return out
         if clusters is not None:
             # The larger cluster is the main one; on a tie, the stronger.
-            out["main_cluster"] = 0 if clusters[0]["count"] > clusters[1]["count"] else 1
-            parts = self._split(base["candidates"], clusters)
-            eliminated = False
-            if parts is None and repeats is not None:
-                parts = self._eliminate(base["candidates"], clusters)
-                eliminated = parts is not None
+            out["main_cluster"] = main = 0 if clusters[0]["count"] > clusters[1]["count"] else 1
+        # The anchor: the candidate whose own SNR matches the main cluster (every copy when the
+        # SNRs form one cluster) sent it, proof of a collision or not.
+        anchor = out["anchor"] = self._nearest(
+            cands, clusters[main]["mean"] if clusters else statistics.fmean(snrs)
+        )
+        parts: list[dict[str, Any]] | None = None
+        if clusters is not None and anchor and out["nearest_evidence"]:
+            # Own SNRs far apart: the other cluster goes to the candidate nearest it, if another.
+            other = self._nearest(
+                [c for c in cands if c["nodenum"] != anchor["nodenum"]],
+                clusters[1 - main]["mean"],
+            )
+            mine = {o["nodenum"] for o in out["nearest_evidence"]}
+            if other and other["nodenum"] in mine and anchor["nodenum"] in mine:
+                owners = {main: anchor, 1 - main: other}
+                parts = [self._part(i, c, owners[i]) for i, c in enumerate(clusters)]
+        if parts is None and clusters is not None and repeats is not None:
+            parts = self._eliminate(cands, clusters)
             if parts is not None:
-                main = parts[out["main_cluster"]]["nodenum"]
-                out["split"] = "+".join(sorted({p["evidence"] for p in parts}))
-                out["split_nodes"] = parts
-                if eliminated:
-                    self.eliminated.add(byte)
-                if out["resolved"] != main:
-                    out["resolved"], out["resolved_id"] = main, node_id(main)
-                    out["method"] = "snr_split_by_elimination" if eliminated else "snr_split"
+                self.eliminated.add(byte)
+        if parts is not None:
+            out["split"] = "+".join(sorted({p["evidence"] for p in parts}))
+            out["split_nodes"] = parts
+        owner = parts[main] if parts is not None else anchor
+        if owner is not None and out["resolved"] != owner["nodenum"]:
+            out["resolved"], out["resolved_id"] = owner["nodenum"], owner["node_id"]
+            elim = owner["evidence"] == "elimination"
+            out["method"] = "snr_split_by_elimination" if elim else "snr_anchor"
         return out
 
-    def short(self, byte: int, copy: tuple[int, int, int] | None = None) -> dict[str, Any]:
-        """The resolution without candidates or SNR clusters, for per-copy rows; `copy`
-        (rx_time_ms, sender, packet_id) names a traceroute copy's own transmitter."""
-        r = self.resolve(byte)
+    def whole(self, byte: int) -> dict[str, Any]:
+        """`byte` resolved over every copy in the database, for a single copy's row."""
+        res = self._whole.get(byte)
+        if res is None:
+            snrs = [
+                r[0]
+                for r in self.mm._rows(
+                    f"SELECT snr FROM rx_frame WHERE {_RELAYED} AND relay_byte = ?"
+                    " AND snr IS NOT NULL",
+                    (byte,),
+                )
+            ]
+            if self._repeat_all is None:
+                self._repeat_all = self.mm._repeats(self.mm.window(None, None))
+            res = self._whole[byte] = self.resolve(byte, snrs, self._repeat_all.get(byte))
+        return res
+
+    def short(
+        self, byte: int, copy: tuple[int, int, int] | None = None, snr: float | None = None
+    ) -> dict[str, Any]:
+        """The resolution without candidates or SNR clusters, for one copy's row: `copy`
+        (rx_time_ms, sender, packet_id) and `snr` attribute it as links do."""
+        r = self.whole(byte)
         out = {k: r[k] for k in ("relay_byte", "resolved", "resolved_id", "method", "our_byte")}
-        node = None if copy is None else self.copy_tx.get(copy)
-        if node is not None and node & 0xFF == byte:
-            out.update(resolved=node, resolved_id=node_id(node), method="traceroute_copy")
+        node, _, how = self.attribute(r, snr, copy)
+        if node != r["resolved"] or how:
+            out.update(resolved=node, resolved_id=node_id(node), method=how or r["method"])
         return out
 
 
@@ -1236,6 +1297,8 @@ class MeshMap:
             "collision_proven",
             "repeat_in_packet",
             "snr_clusters",
+            "anchor",
+            "nearest_evidence",
             "split",
             "split_nodes",
             "our_byte",
@@ -1250,14 +1313,18 @@ class MeshMap:
             res = resolver.resolve(link["relay_byte"], snrs, repeats.get(link["relay_byte"]))
             # A split byte is two links, one per node, each with its own copies.
             # A traceroute copy names its own transmitter, so a part may be such copies alone.
-            parts: dict[int | None, list[tuple[float | None, int, bool]]] = defaultdict(list)
+            parts: dict[int | None, list[tuple[float | None, int, str | None]]] = defaultdict(list)
             for snr_db, at_ms, ref in copies:
-                src, _, by_copy = resolver.attribute(res, snr_db, ref)
-                parts[src].append((snr_db, at_ms, by_copy))
+                src, _, how = resolver.attribute(res, snr_db, ref)
+                parts[src].append((snr_db, at_ms, how))
             for src, mine in sorted(parts.items(), key=lambda kv: -len(kv[1])):
                 part = dict(link, **{k: res[k] for k in keys})
-                if all(by_copy for _, _, by_copy in mine):
-                    part["method"] = "traceroute_copy"
+                hows = {how for _, _, how in mine}
+                if None not in hows:
+                    # Only copies its own route or SNR named: say how, not how the byte resolved.
+                    part["method"] = (
+                        "traceroute_copy" if hows == {"traceroute_copy"} else "snr_nearest"
+                    )
                 part.update(
                     src=src,
                     src_id=node_id(src),
@@ -2005,7 +2072,7 @@ class MeshMap:
                     "hop_limit": hl,
                     "hops_used": None if hs is None or hl is None else hs - hl,
                     "direct": lora and hs is not None and hs == hl,
-                    "relay": resolver.short(r["relay_byte"], (r["rx_time_ms"], snd, pid))
+                    "relay": resolver.short(r["relay_byte"], (r["rx_time_ms"], snd, pid), r["snr"])
                     if relayed and r["relay_byte"]
                     else None,
                     "snr": r["snr"],

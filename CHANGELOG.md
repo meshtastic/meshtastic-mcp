@@ -31,11 +31,14 @@ All notable changes are documented here. Format loosely follows
   `sole_copies` and `redundant_after_strong` and take airtime from `rx_frame.airtime_ms` when
   set; `meshmap_nodes` flags `all_undecoded` senders (a channel or key we do not share). A
   traceroute copy whose last route entry ends in its relay byte is attributed to that node
-  (`traceroute_copy`) whatever the byte resolves to, and its SNR anchors the node's SNR
-  cluster; NodeDB's `snr` no longer splits a byte and only breaks ties, 0 hops away. A byte
-  with a proven collision, two candidates and only one whose own SNR matches a cluster is
-  split by elimination (`snr_split_by_elimination`), with a note that a third node missing
-  from NodeDB cannot be ruled out.
+  (`traceroute_copy`) whatever the byte resolves to, and its SNR is the node's own. A
+  candidate whose own SNR (traceroute copies, then direct frames) is within 3 dB of a byte's
+  main SNR cluster sent that cluster (`anchor`, `snr_anchor`), without needing proof; when
+  candidates' own SNRs lie at least 10 dB apart, each other copy goes to the nearest
+  (`nearest_evidence`, `snr_nearest`). NodeDB's `snr` no longer attributes copies and only
+  breaks ties, 0 hops away. A byte with a proven collision, two candidates and only one whose
+  own SNR matches a cluster is split by elimination (`snr_split_by_elimination`), with a note
+  that a third node missing from NodeDB cannot be ruled out.
 - **MeshMap CRC-failed frames** - `meshmap_corrupt` (`meshmap corrupt`) reads the frames
   meshtasticd logs to `rx_corrupt` when they fail the LoRa CRC. A frame is `matched` to its
   packet only when a good copy with an encrypted `payload` confirms it bit for bit, leaving out
