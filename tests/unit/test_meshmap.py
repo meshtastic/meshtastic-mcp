@@ -804,6 +804,361 @@ def test_topology_without_a_session_row_uses_a_placeholder_self_node(no_session_
     assert any("every self flag is false" in n for n in r["notes"])
 
 
+# ---------- SNR and link quality: the Pi's own capture ------------------------------
+
+# data/meshmap/pi_longfast.sql: 92 of the 214 rx_frame rows a meshtasticd Pi (our node US) heard
+# on LongFast over about 4 h, with its session, route_hop and nodedb rows. Its neighbours:
+# 3708 (0x08) and d8ac (0xf0) are strong, 1198 (0x98) is middling, base (0x7e) and bd54 (0x54)
+# are near the floor, 88f0 shares 0xf0 with d8ac, and 0x6c carried one copy at -20.75 dB.
+N1198, BASE, N3708, BD54, DARK = 0xDA621198, 0xF0CFE97E, 0x13333708, 0xF693BD54, 0x33959EC0
+
+
+@pytest.fixture
+def pi_capture_db(tmp_path) -> Path:
+    path = tmp_path / "pi-longfast.db"
+    conn = sqlite3.connect(path)
+    conn.executescript((SCHEMA_DIR / "schema_v1.sql").read_text())
+    conn.executescript((SCHEMA_DIR / "pi_longfast.sql").read_text())
+    conn.execute("PRAGMA user_version=1")
+    conn.commit()
+    conn.close()
+    return path
+
+
+def test_noise_floor_from_weak_copies_holds_near_minus_100_dbm_every_hour(pi_capture_db) -> None:
+    """Guards the noise floor: rssi - snr over copies below -3 dB reads -99 to -102 dBm in every
+    UTC hour of the Pi capture, and the strong copies, whose SNR is saturated, are left out."""
+    with meshmap.open_db(pi_capture_db) as db:
+        r = db.noise_floor()
+    assert (r["snr_below"], r["bucket_s"], r["copies"], r["strong_copies"]) == (-3.0, 3600, 52, 40)
+    assert (r["noise_dbm"]["median"], r["noise_dbm"]["min"], r["noise_dbm"]["max"]) == (
+        -100.0,
+        -102.0,
+        -97.75,
+    )
+    assert [b["start_iso"][11:16] for b in r["buckets"]] == [
+        "21:00",
+        "22:00",
+        "23:00",
+        "00:00",
+        "01:00",
+    ]
+    assert all(b["start_ms"] % 3_600_000 == 0 for b in r["buckets"])
+    assert all(-102 <= b["noise_dbm"]["median"] <= -99 for b in r["buckets"])
+    assert sum(b["noise_dbm"]["n"] for b in r["buckets"]) == r["copies"]
+
+
+def test_noise_floor_honours_the_window_the_threshold_and_the_bucket_width(pi_capture_db) -> None:
+    """Guards noise_floor's since, snr_below and bucket_s: only weak copies inside the window
+    count, buckets start on multiples of bucket_s, and a width outside 60-604800 s is refused."""
+    with meshmap.open_db(pi_capture_db) as db:
+        newest = db.newest_ms()
+        r = db.noise_floor(since="-3h", snr_below=-10.0, bucket_s=1800)
+        empty = db.noise_floor(snr_below=-30.0)
+        with pytest.raises(meshmap.MeshMapError, match="bucket_s must be between 60 and 604800"):
+            db.noise_floor(bucket_s=30)
+    assert r["window_start_ms"] == newest - 3 * 3_600_000
+    assert r["copies"] == 16
+    assert [(b["start_iso"][11:16], b["noise_dbm"]["n"]) for b in r["buckets"]] == [
+        ("22:30", 5),
+        ("23:00", 2),
+        ("00:00", 8),
+        ("01:00", 1),
+    ]
+    assert all(b["start_ms"] % 1_800_000 == 0 for b in r["buckets"])
+    assert (empty["copies"], empty["noise_dbm"], empty["buckets"]) == (0, None, [])
+    assert any("SNR saturates" in n for n in empty["notes"])
+
+
+def test_strong_links_saturate_so_link_quality_ranks_them_by_rssi(pi_capture_db) -> None:
+    """Guards SNR saturation: 3708 and d8ac stay between +5.5 and +7.75 dB while their RSSI
+    spans -26 to -47 dBm, so both are saturated, rank by RSSI (the louder first) and come
+    ahead of every link ranked by SNR."""
+    with meshmap.open_db(pi_capture_db) as db:
+        r = db.link_quality()
+    links = _by(r["links"], "id")
+    strong = [links["!13333708"], links["!0e807cf0"]]
+    assert r["saturation_db"] == meshmap.SATURATION_DB
+    assert all(k["saturated"] and k["rank_by"] == "rssi" for k in strong)
+    assert (min(k["snr"]["min"] for k in strong), max(k["snr"]["max"] for k in strong)) == (
+        5.5,
+        7.75,
+    )
+    assert (min(k["rssi"]["min"] for k in strong), max(k["rssi"]["max"] for k in strong)) == (
+        -47,
+        -26,
+    )
+    assert (links["!da621198"]["saturated"], links["!da621198"]["rank_by"]) == (False, "snr")
+    assert [k["id"] for k in r["links"]] == [
+        "!13333708",
+        "!0e807cf0",
+        "!da621198",
+        "!f693bd54",
+        "!f0cfe97e",
+        "!e66788f0",
+        "!a7a1586c",
+    ]
+
+
+def test_margin_uses_the_lowest_snr_heard_when_it_is_below_the_nominal_floor(
+    pi_capture_db,
+) -> None:
+    """Guards the decode floor: the Pi decoded a frame at -20.75 dB, below SF11's nominal
+    -17.5, so margins are taken against -20.75 (floor_source observed), and copies below
+    -17.5 are counted per link."""
+    with meshmap.open_db(pi_capture_db) as db:
+        r = db.link_quality()
+    assert (r["spread_factor"], r["nominal_floor_db"], r["observed_floor_db"]) == (
+        11,
+        -17.5,
+        -20.75,
+    )
+    assert (r["floor_db"], r["floor_source"]) == (-20.75, "observed")
+    links = _by(r["links"], "id")
+    base = links["!f0cfe97e"]
+    assert (base["snr"]["median"], base["margin_db"], base["below_nominal_floor"]) == (
+        -17.5,
+        3.25,
+        6,
+    )
+    assert (links["!a7a1586c"]["margin_db"], links["!a7a1586c"]["below_nominal_floor"]) == (0.0, 1)
+    assert links["!da621198"]["below_nominal_floor"] == 0
+    assert links["!da621198"]["snr_stddev"] == 1.61
+
+
+def test_margin_falls_back_to_the_nominal_floor_when_nothing_weaker_was_heard(
+    mm_db, no_session_db
+) -> None:
+    """Guards the fallback: the main capture's weakest copy is -7.5 dB, above SF11's -17.5,
+    so the nominal floor is used; with no session row there is no spreading factor, so the
+    observed floor is used and nothing counts as below the nominal floor."""
+    with meshmap.open_db(mm_db) as db:
+        r = db.link_quality()
+    assert (r["floor_db"], r["floor_source"], r["observed_floor_db"]) == (-17.5, "nominal", -7.5)
+    a = _by(r["links"], "id")["!11110001"]
+    assert (a["snr"]["median"], a["margin_db"]) == (5.5, 23.0)
+    with meshmap.open_db(no_session_db) as db:
+        bare = db.link_quality()
+    assert (bare["spread_factor"], bare["nominal_floor_db"]) == (None, None)
+    assert (bare["floor_db"], bare["floor_source"]) == (-7.5, "observed")
+    assert all(k["below_nominal_floor"] is None for k in bare["links"])
+
+
+def test_a_relay_byte_repeated_within_one_packet_proves_a_collision(pi_capture_db) -> None:
+    """Guards the repeat proof: 0xf0 relayed two packets twice each, 3.5 and 4.5 s apart, strong
+    then weak with a lower hop limit. One node relays a packet once, so relays, links and the
+    topology mark 0xf0 collision_proven with those examples, and no other byte."""
+    with meshmap.open_db(pi_capture_db) as db:
+        relays = _by(db.relays()["relays"], "relay_byte")
+        links = [k for k in db.links()["links"] if k["evidence"] == "relay"]
+        topo = {k["source"]: k for k in db.topology()["links"] if k["kind"] == "neighbour"}
+    f0 = relays[0xF0]
+    assert (f0["collision_proven"], f0["possible_collision"]) == (True, True)
+    assert f0["repeat_in_packet"] == {
+        "packets": 2,
+        "examples": [
+            {
+                "sender": 0x9BA910D2,
+                "sender_id": "!9ba910d2",
+                "packet_id": 0xF7480DE3,
+                "packet_id_hex": "0xf7480de3",
+                "snr": [7.0, -19.25],
+                "hop_limit": [3, 2],
+                "dt_ms": 3514,
+            },
+            {
+                "sender": 0x8EE24084,
+                "sender_id": "!8ee24084",
+                "packet_id": 0x3FADA26D,
+                "packet_id_hex": "0x3fada26d",
+                "snr": [6.25, -19.25],
+                "hop_limit": [2, 1],
+                "dt_ms": 4547,
+            },
+        ],
+    }
+    others = [e for b, e in relays.items() if b != 0xF0]
+    assert not any(e["collision_proven"] or e["repeat_in_packet"] for e in others)
+    assert {k["src"] for k in links if k["collision_proven"]} == {N1, N2}
+    assert all(k["collision_proven"] == (k["relay_byte"] == 0xF0) for k in links)
+    for node in ("!0e807cf0", "!e66788f0"):
+        assert topo[node]["collision_proven"] is True
+        assert topo[node]["repeat_in_packet"]["packets"] == 2
+    assert topo["!da621198"]["collision_proven"] is False
+
+
+@pytest.mark.parametrize(
+    ("hop_limits", "next_hop", "proven"),
+    [((2, 2), 0x77, False), ((2, 2), 0, True), ((2, 1), 0x77, True)],
+)
+def test_a_next_hop_retransmission_is_not_a_repeat(tmp_path, hop_limits, next_hop, proven) -> None:
+    """Guards the next-hop exception: a relay that is a packet's next hop retransmits its own
+    copy unchanged, so two copies via one byte with one hop limit and a next hop prove
+    nothing; with no next hop, or with different hop limits, they prove a collision."""
+    frames = [
+        (30000, A, R2, 500, 3, hop_limits[0], 0xA1, 2.0, -95, 90, 1, 1),
+        (34000, A, R2, 500, 3, hop_limits[1], 0xA1, 1.0, -96, 90, 1, 1),
+    ]
+    path = _build(tmp_path / "retx.db", frames=FRAMES + frames)
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE rx_frame SET next_hop_byte = ? WHERE packet_id = 500", (next_hop,))
+    conn.commit()
+    conn.close()
+    with meshmap.open_db(path) as db:
+        r1 = _by(db.relays()["relays"], "relay_byte")[0xA1]
+    assert r1["collision_proven"] is proven
+    assert r1["possible_collision"] is proven
+    assert (r1["repeat_in_packet"] is not None) is proven
+
+
+def test_link_quality_compares_how_we_hear_a_neighbour_with_how_it_hears_us(pi_capture_db) -> None:
+    """Guards asymmetry: the first hop of our own traceroute says 1198 heard us at -20 dB and
+    base at -8.25 dB, against medians of -9.5 and -17.5 dB the other way, so asymmetry_db is
+    inbound minus outbound, +10.5 and -9.25, each from one outbound sample."""
+    with meshmap.open_db(pi_capture_db) as db:
+        links = _by(db.link_quality()["links"], "id")
+    n1198, base = links["!da621198"], links["!f0cfe97e"]
+    assert (n1198["outbound_snr"]["n"], n1198["outbound_snr"]["median"]) == (1, -20.0)
+    assert (n1198["snr"]["n"], n1198["snr"]["median"], n1198["asymmetry_db"]) == (25, -9.5, 10.5)
+    assert (base["outbound_snr"]["n"], base["outbound_snr"]["median"]) == (1, -8.25)
+    assert (base["snr"]["n"], base["snr"]["median"], base["asymmetry_db"]) == (14, -17.5, -9.25)
+    assert links["!13333708"]["outbound_snr"]["median"] == 5.5
+    assert (links["!0e807cf0"]["outbound_snr"], links["!0e807cf0"]["asymmetry_db"]) == (None, None)
+
+
+def test_link_quality_takes_a_relayed_copy_with_no_snr(tmp_path) -> None:
+    """Guards link_quality against a relayed copy with no SNR and no repeat: its byte has no
+    SNRs to resolve over, so it is resolved on its own and the copy counts without SNR."""
+    frames = [(*f[:7], None, *f[8:]) if f[6] == 0xB2 else f for f in FRAMES]
+    with meshmap.open_db(_build(tmp_path / "nosnr.db", frames=frames)) as db:
+        r2 = _by(db.link_quality()["links"], "id")["!333300b2"]
+    assert (r2["frames"], r2["relayed_frames"], r2["snr"], r2["rssi"]["n"]) == (2, 2, None, 2)
+    assert (r2["saturated"], r2["rank_by"], r2["margin_db"]) == (False, "snr", None)
+
+
+def test_relays_count_first_sole_and_after_strong_copies(mm_db) -> None:
+    """Guards relay value on the main capture: R1 was first for three packets, the only copy of
+    two, and its one redundant copy came after A's 6 dB direct copy; R2's and 0xc3's redundant
+    copies also followed a copy at 0 dB or better."""
+    with meshmap.open_db(mm_db) as db:
+        relay = _by(db.relays()["relays"], "relay_byte")
+    r1, r2, c3 = relay[0xA1], relay[0xB2], relay[0xC3]
+    assert (r1["first_copies"], r1["sole_copies"]) == (3, 2)
+    assert (r1["redundant_copies"], r1["redundant_after_strong"]) == (1, 1)
+    assert (r2["first_copies"], r2["sole_copies"], r2["redundant_after_strong"]) == (0, 0, 1)
+    assert (c3["redundant_copies"], c3["redundant_after_strong"]) == (1, 1)
+
+
+def test_relay_value_on_the_pi_capture(pi_capture_db) -> None:
+    """Guards relay value on real copies: base (0x7e) was the only copy of five packets; a
+    redundant copy counts as after-strong only when an earlier copy reached 0 dB, so 0x54's
+    copies, which only ever followed weak ones, count none, and 0x08 counts 11 of 20."""
+    with meshmap.open_db(pi_capture_db) as db:
+        relay = _by(db.relays()["relays"], "relay_byte")
+    counts = {
+        b: (e["first_copies"], e["sole_copies"], e["redundant_copies"], e["redundant_after_strong"])
+        for b, e in relay.items()
+    }
+    assert counts == {
+        0x08: (0, 0, 20, 11),
+        0x98: (0, 0, 13, 12),
+        0xF0: (9, 0, 10, 6),
+        0x7E: (6, 5, 6, 5),
+        0x54: (2, 2, 3, 0),
+        0x6C: (1, 0, 0, 0),
+    }
+
+
+def test_relay_airtime_prefers_the_recorded_airtime_ms_column(tmp_path) -> None:
+    """Guards airtime: a copy with rx_frame.airtime_ms set counts that value and the rest are
+    computed from the session; with no session row only recorded copies count, and a note
+    says how many copies have no airtime."""
+    for session in (True, False):
+        path = _build(tmp_path / f"airtime-{session}.db", session=session)
+        conn = sqlite3.connect(path)
+        conn.execute(
+            "UPDATE rx_frame SET airtime_ms = 500 WHERE packet_id = 100 AND relay_byte = 0xA1"
+        )
+        conn.commit()
+        conn.close()
+        with meshmap.open_db(path) as db:
+            r = db.relays()
+        r1, r2 = _by(r["relays"], "relay_byte")[0xA1], _by(r["relays"], "relay_byte")[0xB2]
+        assert r["airtime_available"] is True
+        if session:
+            assert r1["airtime_ms"] == round(500 + 4 * LONGFAST_106_MS, 1)
+            assert r1["redundant_airtime_ms"] == 500.0
+        else:
+            assert (r1["airtime_ms"], r1["redundant_airtime_ms"]) == (500.0, 500.0)
+            assert (r2["airtime_ms"], r2["redundant_airtime_ms"]) == (None, None)
+            assert any("7 relayed copies have no airtime_ms" in n for n in r["notes"])
+
+
+def test_direct_delivery_counts_packets_also_heard_straight_from_their_origin(
+    pi_capture_db, tmp_path
+) -> None:
+    """Guards direct delivery: 1198's ten packets were all heard direct and base's two only
+    once, while 88f0 sent nothing; a copy with hop_start == hop_limit counts as direct only
+    when its relay byte is the sender's own low byte."""
+    with meshmap.open_db(pi_capture_db) as db:
+        links = _by(db.link_quality()["links"], "id")
+    assert links["!da621198"]["direct_delivery"] == {"packets": 10, "direct": 10, "ratio": 1.0}
+    assert links["!f0cfe97e"]["direct_delivery"] == {"packets": 2, "direct": 1, "ratio": 0.5}
+    assert links["!e66788f0"]["direct_delivery"] is None
+    # A's packets 100-103 and 400; 100 and 102 were heard direct, until 102's byte is unknown.
+    for byte, direct in ((0x01, 2), (0x00, 1)):
+        frames = [(*f[:6], byte, *f[7:]) if f[3] == 102 else f for f in FRAMES]
+        path = _build(tmp_path / f"direct-{byte}.db", frames=frames)
+        with meshmap.open_db(path) as db:
+            a = _by(db.link_quality()["links"], "id")["!11110001"]
+        assert a["direct_delivery"] == {"packets": 5, "direct": direct, "ratio": direct / 5}
+        assert a["direct_frames"] == 2
+
+
+def test_senders_with_no_copy_decoded_are_flagged_all_undecoded(pi_capture_db, mm_db) -> None:
+    """Guards the undecoded flag: no copy of bd54's three packets decoded through any relay, so
+    bd54 is all_undecoded and a note says why; on the main capture A's one failed packet among
+    five does not flag A."""
+    with meshmap.open_db(pi_capture_db) as db:
+        r = db.nodes(limit=1000)
+    nodes = _by(r["nodes"], "nodenum")
+    assert (nodes[BD54]["packets"], nodes[BD54]["undecoded_packets"]) == (3, 3)
+    assert nodes[BD54]["all_undecoded"] is True
+    assert nodes[DARK]["all_undecoded"] is True
+    assert (nodes[N1198]["undecoded_packets"], nodes[N1198]["all_undecoded"]) == (0, False)
+    assert sum(n["all_undecoded"] for n in r["nodes"]) == 4
+    assert any(n.startswith("all_undecoded for 4 of") for n in r["notes"])
+    with meshmap.open_db(mm_db) as db:
+        main = _by(db.nodes()["nodes"], "nodenum")
+    assert (main[A]["packets"], main[A]["undecoded_packets"], main[A]["all_undecoded"]) == (
+        5,
+        1,
+        False,
+    )
+    assert main[T]["all_undecoded"] is False
+
+
+@pytest.mark.parametrize(
+    ("cmd", "expect"),
+    [
+        ("link-quality", "!13333708    3708   frames    24"),
+        ("noise-floor", "2026-12-10T21:00:00.000Z  median -99.25 dBm"),
+        ("relays", "PROVEN: repeated in 2 packets"),
+    ],
+)
+def test_cli_prints_link_quality_noise_floor_and_proven_collisions(
+    pi_capture_db, capsys, cmd, expect
+) -> None:
+    """Guards the CLI: `meshmap link-quality` and `meshmap noise-floor` run their analyses, and
+    `meshmap relays` names a proven collision."""
+    from meshtastic_mcp import __main__ as cli
+
+    with pytest.raises(SystemExit) as exit_:
+        cli.main(["meshmap", cmd, "--db", str(pi_capture_db)])
+    assert exit_.value.code == 0
+    assert expect in capsys.readouterr().out
+
+
 # ---------- packet and redundancy -----------------------------------------------
 
 
@@ -1038,6 +1393,8 @@ def _call(server, name: str, args: dict):
         ("meshmap_summary", {}),
         ("meshmap_nodes", {"since": "-1h"}),
         ("meshmap_topology", {}),
+        ("meshmap_link_quality", {"since": "-1h"}),
+        ("meshmap_noise_floor", {"bucket_s": 600}),
         ("meshmap_packet", {"sender": "!11110001", "packet_id": 100}),
         ("meshmap_redundancy", {"until": T0 + 9000}),
         ("meshmap_links", {}),
@@ -1050,6 +1407,24 @@ def _call(server, name: str, args: dict):
 def test_tool_results_satisfy_their_schemas(server, tmp_path, name, args, session) -> None:
     db = _build(tmp_path / "meshmap.db", session=session, nodedb=NODEDB)
     result = _call(server, name, {**args, "db": str(db)})
+    assert result.is_error is False, result.content
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "meshmap_nodes",
+        "meshmap_links",
+        "meshmap_relays",
+        "meshmap_topology",
+        "meshmap_link_quality",
+        "meshmap_noise_floor",
+    ],
+)
+def test_tool_results_on_the_pi_capture_satisfy_their_schemas(server, pi_capture_db, name) -> None:
+    """Guards the output schemas against real data: repeat proofs, splits, floors and
+    direct-delivery ratios from the Pi capture validate against each tool's outputSchema."""
+    result = _call(server, name, {"db": str(pi_capture_db)})
     assert result.is_error is False, result.content
 
 

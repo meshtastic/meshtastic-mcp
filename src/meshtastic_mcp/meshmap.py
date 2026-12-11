@@ -19,9 +19,10 @@ import statistics
 import time
 from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -54,6 +55,13 @@ TABLES = (
 )
 CLUSTER_GAP_DB = 10.0  # a gap this wide in one relay byte's SNRs suggests two nodes
 SPLIT_TOLERANCE_DB = 3.0  # a candidate's own SNR this close to a cluster's mean claims it
+SATURATION_DB = 5.0  # a median SNR above this no longer tracks signal strength: rank by RSSI
+STRONG_SNR_DB = 0.0  # a copy at least this strong makes later copies of its packet redundant
+NOISE_SNR_BELOW_DB = -3.0  # rssi - snr reads the noise floor only on copies this weak
+NOISE_BUCKET_S = 3600
+REPEAT_EXAMPLES = 3
+# Nominal LoRa demodulation floor (SNR, dB) by spreading factor, from Semtech's datasheets.
+DECODE_FLOOR_DB = {7: -7.5, 8: -10.0, 9: -12.5, 10: -15.0, 11: -17.5, 12: -20.0}
 
 _NO_SESSION_NOTE = (
     "no session row yet, so our own node and the modem settings are unknown (every self flag "
@@ -491,10 +499,17 @@ class _Resolver:
             return res["split_nodes"][index]["nodenum"], False
         return res["resolved"], index != res["main_cluster"]
 
-    def resolve(self, byte: int, snrs: list[float] | None = None) -> dict[str, Any]:
+    def resolve(
+        self,
+        byte: int,
+        snrs: list[float] | None = None,
+        repeats: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """`{relay_byte, resolved, resolved_id, method, candidates, possible_collision,
-        snr_clusters, main_cluster, split, split_nodes, our_byte}` for one relay byte; `snrs`
-        (the copies' SNRs in the window) enables the cluster check and the split."""
+        collision_proven, repeat_in_packet, snr_clusters, main_cluster, split, split_nodes,
+        our_byte}` for one relay byte; `snrs` (the copies' SNRs in the window) enables the
+        cluster check and the split, and `repeats` (from `MeshMap._repeats`) proves a
+        collision."""
         base = self._cache.get(byte)
         if base is None:
             cands = self._candidates(byte)
@@ -527,7 +542,11 @@ class _Resolver:
         out = {k: v for k, v in base.items() if k != "_evidenced"}
         clusters = snr_clusters(snrs) if snrs else None
         out["snr_clusters"] = clusters
-        out["possible_collision"] = clusters is not None or base["_evidenced"] >= 2
+        out["repeat_in_packet"] = repeats
+        out["collision_proven"] = repeats is not None
+        out["possible_collision"] = (
+            clusters is not None or base["_evidenced"] >= 2 or repeats is not None
+        )
         out["main_cluster"] = None
         out["split"] = None
         out["split_nodes"] = None
@@ -623,6 +642,12 @@ class MeshMap:
             s["coding_rate"],
             s["preamble_symbols"],
         )
+
+    def copy_airtime_ms(self, rx_time_ms: int, size: int, recorded: int | None) -> float | None:
+        """A copy's airtime: `rx_frame.airtime_ms` when meshtasticd wrote it, else computed."""
+        if recorded is not None:
+            return float(recorded)
+        return self.frame_airtime_ms(rx_time_ms, size)
 
     def newest_ms(self) -> int | None:
         """The newest frame's rx time: relative window bounds count back from it."""
@@ -802,6 +827,9 @@ class MeshMap:
                 "frames_originated": r["originated"],
                 "direct": {"count": 0, "snr": None, "rssi": None},
                 "decode_failures": r["failures"],
+                "packets": 0,
+                "undecoded_packets": 0,
+                "all_undecoded": False,
                 "hop_starts": [],
                 "pre_2_3": False,
             }
@@ -814,6 +842,15 @@ class MeshMap:
             if n is not None:
                 n["hop_starts"].append(r["hop_start"])
                 n["pre_2_3"] = n["pre_2_3"] or r["hop_start"] is None
+        for r in self._rows(
+            "SELECT sender, MAX(decoded = 1) AS any_decoded FROM rx_frame"
+            f" WHERE {_in_window()} GROUP BY sender, packet_id",
+            w.params(),
+        ):
+            n = nodes.get(r["sender"])
+            if n is not None:
+                n["packets"] += 1
+                n["undecoded_packets"] += not r["any_decoded"]
         snr: dict[int, list[float]] = defaultdict(list)
         rssi: dict[int, list[float]] = defaultdict(list)
         count: dict[int, int] = defaultdict(int)
@@ -828,13 +865,22 @@ class MeshMap:
                 rssi[r["sender"]].append(r["rssi"])
         for num, n in nodes.items():
             n["direct"] = {"count": count[num], "snr": stats(snr[num]), "rssi": stats(rssi[num])}
+            n["all_undecoded"] = n["undecoded_packets"] == n["packets"]
         ranked = sorted(nodes.values(), key=lambda n: (-n["frames_originated"], n["nodenum"]))
+        notes = self._notes(w)
+        dark = sum(1 for n in ranked if n["all_undecoded"])
+        if dark:
+            notes.append(
+                f"all_undecoded for {dark} of {len(ranked)} senders: no copy of their packets"
+                " decoded through any relay, so a channel or key we do not share (or PKI direct"
+                " messages), not a weak link; the radio drops frames failing CRC before MeshMap"
+            )
         return {
             **self._header(w),
             "total": len(ranked),
             "truncated": len(ranked) > limit,
             "nodes": ranked[:limit],
-            "notes": self._notes(w),
+            "notes": notes,
         }
 
     def links(
@@ -843,6 +889,7 @@ class MeshMap:
         _check_limit(limit)
         w = self.window(since, until)
         resolver = _Resolver(self)
+        repeats = self._repeats(w)
         links: dict[tuple[Any, ...], dict[str, Any]] = {}
 
         def add(
@@ -914,6 +961,8 @@ class MeshMap:
             "method",
             "candidates",
             "possible_collision",
+            "collision_proven",
+            "repeat_in_packet",
             "snr_clusters",
             "split",
             "split_nodes",
@@ -926,7 +975,7 @@ class MeshMap:
                 link["snr"] = stats(snrs)
                 out.append(link)
                 continue
-            res = resolver.resolve(link["relay_byte"], snrs)
+            res = resolver.resolve(link["relay_byte"], snrs, repeats.get(link["relay_byte"]))
             # A split byte is two links, one per node, each with its own copies.
             parts: dict[int | None, list[tuple[float | None, int]]] = defaultdict(list)
             for copy in copies:
@@ -1008,14 +1057,70 @@ class MeshMap:
         if current is not None:
             yield current
 
+    def _outbound(self, w: Window) -> dict[tuple[int, int], list[float]]:
+        """How each neighbour heard us, from traceroutes: `{(neighbour, our node): [snr_db]}`.
+
+        A route hop's SNR was measured by that hop's node, so a hop right after our node is
+        the neighbour hearing us, as in our own request's first hop."""
+        out: dict[tuple[int, int], list[float]] = defaultdict(list)
+        for path in self._paths(w):
+            prev = path["origin"]
+            for hop in path["hops"]:
+                node = hop["nodenum"]
+                if prev in self.our_nodes and node is not None and hop["snr_db"] is not None:
+                    out[(node, prev)].append(hop["snr_db"])
+                prev = node
+        return out
+
+    def _repeats(self, w: Window) -> dict[int, dict[str, Any]]:
+        """`{relay_byte: {packets, examples}}` for each byte that relayed one packet twice.
+
+        A node relays a packet once, so two copies of one packet via one byte prove that two
+        nodes share it. A next-hop relay retransmits its own copy unchanged, so a repeat counts
+        only when the copies' hop limits differ or none of them names a next hop."""
+        groups: dict[tuple[int, int, int], list[sqlite3.Row]] = defaultdict(list)
+        for r in self._rows(
+            "WITH relayed AS (SELECT relay_byte, sender, packet_id, rx_time_ms, hop_limit,"
+            f" next_hop_byte, snr FROM rx_frame WHERE {_RELAYED} AND relay_byte != 0"
+            f" AND {_in_window()})"
+            " SELECT * FROM relayed WHERE (relay_byte, sender, packet_id) IN"
+            " (SELECT relay_byte, sender, packet_id FROM relayed"
+            "  GROUP BY relay_byte, sender, packet_id HAVING COUNT(*) > 1)"
+            " ORDER BY rx_time_ms",
+            w.params(),
+        ):
+            groups[(r["relay_byte"], r["sender"], r["packet_id"])].append(r)
+        out: dict[int, dict[str, Any]] = {}
+        for (byte, sender, pid), copies in groups.items():
+            if len({c["hop_limit"] for c in copies}) == 1 and any(
+                c["next_hop_byte"] for c in copies
+            ):
+                continue  # may be one next-hop relay retransmitting
+            e = out.setdefault(byte, {"packets": 0, "examples": []})
+            e["packets"] += 1
+            if len(e["examples"]) < REPEAT_EXAMPLES:
+                e["examples"].append(
+                    {
+                        "sender": sender,
+                        "sender_id": node_id(sender),
+                        "packet_id": pid,
+                        "packet_id_hex": f"0x{pid:08x}",
+                        "snr": [c["snr"] for c in copies],
+                        "hop_limit": [c["hop_limit"] for c in copies],
+                        "dt_ms": copies[-1]["rx_time_ms"] - copies[0]["rx_time_ms"],
+                    }
+                )
+        return out
+
     def relays(
         self, since: TimeArg = None, until: TimeArg = None, limit: int = DEFAULT_LIMIT
     ) -> dict[str, Any]:
         _check_limit(limit)
         w = self.window(since, until)
         resolver = _Resolver(self)
+        repeats = self._repeats(w)
         relays: dict[int, dict[str, Any]] = {}
-        unknown = 0
+        unknown = no_airtime = 0
         airtime_known = bool(self.sessions)
 
         def entry(byte: int) -> dict[str, Any]:
@@ -1025,58 +1130,69 @@ class MeshMap:
                     "relay_byte": byte,
                     "copies": 0,
                     "first_copies": 0,
+                    "sole_copies": 0,
                     "redundant_copies": 0,
+                    "redundant_after_strong": 0,
                     "self_echoes": 0,
                     "_delays": [],
                     "_snr": [],
                     "_hops": defaultdict(int),
-                    "airtime_ms": 0.0 if airtime_known else None,
-                    "redundant_airtime_ms": 0.0 if airtime_known else None,
+                    "_timed": False,
+                    "airtime_ms": None,
+                    "redundant_airtime_ms": None,
                 }
             return e
 
-        group: tuple[int, int] | None = None
-        first_ms = 0
-        for r in self._rows(
-            "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr, size"
-            f" FROM rx_frame WHERE transport IN {LORA_TRANSPORTS} AND via_mqtt = 0"
+        def spend(e: dict[str, Any], key: str, airtime: float | None) -> None:
+            if airtime is not None:
+                e[key] = (e[key] or 0.0) + airtime
+
+        rows = self._rows(
+            "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr, size,"
+            f" airtime_ms FROM rx_frame WHERE transport IN {LORA_TRANSPORTS} AND via_mqtt = 0"
             f" AND {_in_window()} ORDER BY sender, packet_id, rx_time_ms",
             w.params(),
-        ):
-            this = (r["sender"], r["packet_id"])
-            is_first = this != group
-            if is_first:
-                group, first_ms = this, r["rx_time_ms"]
-            hs, hl = r["hop_start"], r["hop_limit"]
-            if hs is None or hl is None or hs <= hl:
-                continue  # direct, or a pre-2.3 sender whose relay is unknown
-            if not r["relay_byte"]:
-                unknown += 1
-                continue
-            e = entry(r["relay_byte"])
-            e["copies"] += 1
-            airtime = self.frame_airtime_ms(r["rx_time_ms"], r["size"])
-            if airtime is not None:
-                e["airtime_ms"] += airtime
-            if r["snr"] is not None:
-                e["_snr"].append(r["snr"])
-            e["_hops"][str(hl)] += 1
-            if r["sender"] in self.our_nodes:
-                e["self_echoes"] += 1
-            elif is_first:
-                e["first_copies"] += 1
-            else:
-                e["redundant_copies"] += 1
-                e["_delays"].append(r["rx_time_ms"] - first_ms)
-                if airtime is not None:
-                    e["redundant_airtime_ms"] += airtime
+        )
+        for (sender, _), group in groupby(rows, key=lambda r: (r["sender"], r["packet_id"])):
+            copies = list(group)
+            first_ms = copies[0]["rx_time_ms"]
+            strong = False  # an earlier copy of this packet was at STRONG_SNR_DB or better
+            for i, r in enumerate(copies):
+                was_strong = strong
+                strong = strong or (r["snr"] is not None and r["snr"] >= STRONG_SNR_DB)
+                hs, hl = r["hop_start"], r["hop_limit"]
+                if hs is None or hl is None or hs <= hl:
+                    continue  # direct, or a pre-2.3 sender whose relay is unknown
+                if not r["relay_byte"]:
+                    unknown += 1
+                    continue
+                e = entry(r["relay_byte"])
+                e["copies"] += 1
+                airtime = self.copy_airtime_ms(r["rx_time_ms"], r["size"], r["airtime_ms"])
+                airtime_known = airtime_known or airtime is not None
+                no_airtime += airtime is None
+                e["_timed"] = e["_timed"] or airtime is not None
+                spend(e, "airtime_ms", airtime)
+                if r["snr"] is not None:
+                    e["_snr"].append(r["snr"])
+                e["_hops"][str(hl)] += 1
+                if sender in self.our_nodes:
+                    e["self_echoes"] += 1
+                elif i == 0:
+                    e["first_copies"] += 1
+                    e["sole_copies"] += len(copies) == 1
+                else:
+                    e["redundant_copies"] += 1
+                    e["redundant_after_strong"] += was_strong
+                    e["_delays"].append(r["rx_time_ms"] - first_ms)
+                    spend(e, "redundant_airtime_ms", airtime)
 
         out = []
         for e in relays.values():
             heard = e["first_copies"] + e["redundant_copies"]
             delays = e.pop("_delays")
             snrs = e.pop("_snr")
-            res = resolver.resolve(e["relay_byte"], snrs)
+            res = resolver.resolve(e["relay_byte"], snrs, repeats.get(e["relay_byte"]))
             e.update(res)
             e["outlier_copies"] = (
                 res["snr_clusters"][1 - res["main_cluster"]]["count"]
@@ -1087,9 +1203,12 @@ class MeshMap:
             e["median_delay_ms"] = statistics.median(delays) if delays else None
             e["snr"] = stats(snrs)
             e["hop_limit_left"] = dict(sorted(e.pop("_hops").items()))
+            timed = e.pop("_timed")
             for k in ("airtime_ms", "redundant_airtime_ms"):
                 if e[k] is not None:
                     e[k] = round(e[k], 1)
+                elif timed:
+                    e[k] = 0.0
             out.append(e)
         out.sort(
             key=lambda e: (
@@ -1104,6 +1223,11 @@ class MeshMap:
         ):
             notes.append(
                 "frames older than the first session row use its modem settings for airtime"
+            )
+        if airtime_known and no_airtime:
+            notes.append(
+                f"{no_airtime} relayed copies have no airtime_ms and no session row to compute"
+                " it from; airtime leaves them out"
             )
         return {
             **self._header(w),
@@ -1245,14 +1369,7 @@ class MeshMap:
                 w.params(),
             )
         )
-        # Each relay byte is resolved once over all its copies, so SNR clusters can split it.
-        byte_snrs: dict[int, list[float]] = defaultdict(list)
-        for r in rows:
-            hs, hl = r["hop_start"], r["hop_limit"]
-            relayed = hs is not None and hl is not None and hs > hl and r["relay_byte"]
-            if relayed and r["snr"] is not None:
-                byte_snrs[r["relay_byte"]].append(r["snr"])
-        resolved = {b: resolver.resolve(b, v) for b, v in byte_snrs.items()}
+        resolved = _resolve_bytes(rows, resolver, self._repeats(w))
 
         def via(byte: int, snr: float | None, target: str) -> tuple[dict[str, Any], str, bool]:
             res = resolved.get(byte) or resolver.resolve(byte)
@@ -1315,16 +1432,10 @@ class MeshMap:
             elif r["snr"] is not None:
                 link["_snr"].append(r["snr"])
 
-        # How each neighbour heard us: a traceroute hop at the neighbour right after our node.
-        for path in self._paths(w):
-            prev = path["origin"]
-            for hop in path["hops"]:
-                node = hop["nodenum"]
-                if prev in self.our_nodes and node is not None and hop["snr_db"] is not None:
-                    heard = links.get((node_id(node) or "", node_id(prev) or "", "neighbour"))
-                    if heard is not None:
-                        heard["_out"].append(hop["snr_db"])
-                prev = node
+        for (node, us_num), snrs in self._outbound(w).items():
+            heard = links.get((node_id(node) or "", node_id(us_num) or "", "neighbour"))
+            if heard is not None:
+                heard["_out"].extend(snrs)
 
         out_links = []
         for link in links.values():
@@ -1333,10 +1444,12 @@ class MeshMap:
                 link["outbound_snr"] = stats(link.pop("_out"))
                 flagged = link.pop("_bytes")
                 link["possible_collision"] = any(r["possible_collision"] for r in flagged.values())
+                link["collision_proven"] = any(r["collision_proven"] for r in flagged.values())
                 if flagged:
                     byte, res = min(flagged.items())
                     link["relay_byte"] = byte
                     link["candidates"] = [c["node_id"] for c in res["candidates"]]
+                    link["repeat_in_packet"] = res["repeat_in_packet"]
                     link["snr_clusters"] = res["snr_clusters"]
                     link["split"] = res["split"]
             else:
@@ -1379,6 +1492,192 @@ class MeshMap:
                 "candidates": [c["node_id"] for c in res["candidates"]],
             }
         return key
+
+    def link_quality(
+        self, since: TimeArg = None, until: TimeArg = None, limit: int = DEFAULT_LIMIT
+    ) -> dict[str, Any]:
+        """How well we hear each neighbour transmit, and how well it hears us, best first."""
+        _check_limit(limit)
+        w = self.window(since, until)
+        rows = list(
+            self._rows(
+                "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr, rssi"
+                f" FROM rx_frame WHERE transport IN {LORA_TRANSPORTS} AND via_mqtt = 0"
+                f" AND {_in_window()} ORDER BY rx_time_ms",
+                w.params(),
+            )
+        )
+        resolver = _Resolver(self)
+        resolved = _resolve_bytes(rows, resolver, self._repeats(w))
+        notes = self._notes(w)
+        sf = nominal = None
+        newest = self.session_at(rows[-1]["rx_time_ms"]) if rows else None
+        if newest is not None:
+            sf = newest["spread_factor"]
+            nominal = DECODE_FLOOR_DB.get(sf)
+            times = (r["rx_time_ms"] for r in rows)
+            sfs = {s["spread_factor"] for s in map(self.session_at, times) if s}
+            if len(sfs) > 1:
+                notes.append(
+                    f"the window spans spreading factors {sorted(sfs)}; the nominal floor is"
+                    f" SF{sf}'s, the newest"
+                )
+        # Every logged frame passed the radio's CRC, so each one demodulated.
+        observed = min((r["snr"] for r in rows if r["snr"] is not None), default=None)
+        floor, source = nominal, None if nominal is None else "nominal"
+        if observed is not None and (nominal is None or observed < nominal):
+            floor, source = observed, "observed"
+
+        links: dict[str, dict[str, Any]] = {}
+        sent: dict[int, set[int]] = defaultdict(set)
+        sent_direct: dict[int, set[int]] = defaultdict(set)
+
+        def entry(node: int | None, byte: int) -> dict[str, Any]:
+            key = node_id(node) or f"relay:0x{byte:02x}"
+            e = links.get(key)
+            if e is None:
+                e = links[key] = {
+                    "id": key,
+                    "nodenum": node,
+                    "node_id": node_id(node),
+                    "kind": "neighbour" if node is not None else "ambiguous_neighbour",
+                    **self._describe(-1 if node is None else node),
+                    "relay_byte": byte,
+                    "frames": 0,
+                    "direct_frames": 0,
+                    "relayed_frames": 0,
+                    "self_echoes": 0,
+                    "outlier_frames": 0,
+                    "possible_collision": False,
+                    "collision_proven": False,
+                    "_snr": [],
+                    "_rssi": [],
+                }
+            return e
+
+        for r in rows:
+            sender, hs, hl, byte = r["sender"], r["hop_start"], r["hop_limit"], r["relay_byte"]
+            ours = sender in self.our_nodes
+            if hs is None or hl is None:
+                continue  # a pre-2.3 sender: no hop or relay fields
+            if not ours:
+                sent[sender].add(r["packet_id"])
+            outlier = False
+            if hs == hl and not ours:
+                e = entry(sender, sender & 0xFF)
+                e["direct_frames"] += 1
+                if byte == sender & 0xFF:
+                    sent_direct[sender].add(r["packet_id"])
+            elif _relayed(r):
+                res = resolved.get(byte) or resolver.resolve(byte)
+                node, outlier = _Resolver.assign(res, r["snr"])
+                e = entry(node, byte)
+                e["relayed_frames"] += 1
+                e["self_echoes"] += ours
+                e["possible_collision"] = e["possible_collision"] or res["possible_collision"]
+                e["collision_proven"] = e["collision_proven"] or res["collision_proven"]
+            else:
+                continue
+            e["frames"] += 1
+            if outlier:
+                e["outlier_frames"] += 1
+                continue
+            if r["snr"] is not None:
+                e["_snr"].append(r["snr"])
+            if r["rssi"] is not None:
+                e["_rssi"].append(r["rssi"])
+
+        outbound: dict[int, list[float]] = defaultdict(list)
+        for (node, _), snrs in self._outbound(w).items():
+            outbound[node].extend(snrs)
+        out = []
+        for e in links.values():
+            snrs, num = e.pop("_snr"), e["nodenum"]
+            snr, rssi = stats(snrs), stats(e.pop("_rssi"))
+            out_snr = stats(outbound.get(num, [])) if num is not None else None
+            packets = sent.get(num, set()) if num is not None else set()
+            direct = len(packets & sent_direct.get(num, set())) if num is not None else 0
+            saturated = snr is not None and snr["median"] > SATURATION_DB
+            e.update(
+                snr=snr,
+                snr_stddev=round(statistics.pstdev(snrs), 2) if snrs else None,
+                rssi=rssi,
+                saturated=saturated,
+                rank_by="rssi" if saturated and rssi is not None else "snr",
+                margin_db=None if snr is None or floor is None else round(snr["median"] - floor, 2),
+                below_nominal_floor=None if nominal is None else sum(v < nominal for v in snrs),
+                direct_delivery={
+                    "packets": len(packets),
+                    "direct": direct,
+                    "ratio": round(direct / len(packets), 3),
+                }
+                if packets
+                else None,
+                outbound_snr=out_snr,
+                asymmetry_db=round(snr["median"] - out_snr["median"], 2)
+                if snr is not None and out_snr is not None
+                else None,
+            )
+            out.append(e)
+        out.sort(key=_quality_rank)
+        return {
+            **self._header(w),
+            "spread_factor": sf,
+            "nominal_floor_db": nominal,
+            "observed_floor_db": observed,
+            "floor_db": floor,
+            "floor_source": source,
+            "saturation_db": SATURATION_DB,
+            "total": len(out),
+            "truncated": len(out) > limit,
+            "links": out[:limit],
+            "notes": notes,
+        }
+
+    def noise_floor(
+        self,
+        since: TimeArg = None,
+        until: TimeArg = None,
+        snr_below: float = NOISE_SNR_BELOW_DB,
+        bucket_s: int = NOISE_BUCKET_S,
+    ) -> dict[str, Any]:
+        """RSSI - SNR over the weak copies, overall and per time bucket: the noise floor."""
+        if not 60 <= bucket_s <= 604_800:
+            raise MeshMapError(f"bucket_s must be between 60 and 604800, got {bucket_s}")
+        w = self.window(since, until)
+        span_ms = bucket_s * 1000
+        noise: list[float] = []
+        buckets: dict[int, list[float]] = defaultdict(list)
+        strong = 0
+        for r in self._rows(
+            "SELECT rx_time_ms, snr, rssi FROM rx_frame WHERE snr IS NOT NULL AND rssi IS NOT NULL"
+            f" AND transport IN {LORA_TRANSPORTS} AND via_mqtt = 0 AND {_in_window()}",
+            w.params(),
+        ):
+            if r["snr"] >= snr_below:
+                strong += 1
+                continue
+            noise.append(r["rssi"] - r["snr"])
+            buckets[r["rx_time_ms"] // span_ms * span_ms].append(noise[-1])
+        notes = self._notes(w)
+        if not noise:
+            notes.append(
+                f"no copy below {snr_below:g} dB SNR in the window; on stronger copies SNR"
+                " saturates, so rssi - snr does not read the noise floor"
+            )
+        return {
+            **self._header(w),
+            "snr_below": snr_below,
+            "bucket_s": bucket_s,
+            "copies": len(noise),
+            "strong_copies": strong,
+            "noise_dbm": stats(noise),
+            "buckets": [
+                {"start_ms": t, "start_iso": iso_ms(t), "noise_dbm": stats(v)}
+                for t, v in sorted(buckets.items())
+            ],
+            "notes": notes,
+        }
 
     def packet(self, sender: int | str, packet_id: int | str) -> dict[str, Any]:
         """Every copy of one packet our radio heard, first first."""
@@ -1564,6 +1863,35 @@ _RELAYED = (
     f"hop_start IS NOT NULL AND hop_start > hop_limit AND relay_byte IS NOT NULL"
     f" AND transport IN {LORA_TRANSPORTS} AND via_mqtt = 0"
 )
+
+
+def _quality_rank(e: dict[str, Any]) -> tuple[int, float, str]:
+    """Saturated links first by RSSI, then the rest by SNR, strongest first."""
+    if e["rank_by"] == "rssi":
+        return (0, -e["rssi"]["median"], e["id"])
+    if e["snr"] is not None:
+        return (1, -e["snr"]["median"], e["id"])
+    return (2, 0.0, e["id"])
+
+
+def _relayed(r: sqlite3.Row) -> bool:
+    hs, hl = r["hop_start"], r["hop_limit"]
+    return hs is not None and hl is not None and hs > hl and bool(r["relay_byte"])
+
+
+def _resolve_bytes(
+    rows: Iterable[sqlite3.Row], resolver: _Resolver, repeats: dict[int, dict[str, Any]]
+) -> dict[int, dict[str, Any]]:
+    """Each relay byte in `rows` resolved once over all its copies, so SNR clusters can split
+    it and a repeat in one packet proves a collision."""
+    byte_snrs: dict[int, list[float]] = defaultdict(list)
+    for r in rows:
+        if _relayed(r) and r["snr"] is not None:
+            byte_snrs[r["relay_byte"]].append(r["snr"])
+    return {
+        b: resolver.resolve(b, byte_snrs.get(b), repeats.get(b))
+        for b in byte_snrs.keys() | repeats.keys()
+    }
 
 
 def default_snapshot_path() -> Path:

@@ -16,8 +16,10 @@ from fastmcp.exceptions import ToolError
 
 from .. import meshmap as mm
 from ..schemas import (
+    MeshmapLinkQuality,
     MeshmapLinks,
     MeshmapNodes,
+    MeshmapNoiseFloor,
     MeshmapPacket,
     MeshmapQueryResult,
     MeshmapRedundancy,
@@ -68,12 +70,15 @@ def meshmap_nodes(
 
     `direct` counts frames heard straight from the node (no hops taken, over LoRa) with
     their SNR and RSSI at our radio. A null in `hop_starts` means a pre-2.3 sender. Names,
-    role and hardware come from the nodedb table ahead of NODEINFO.
+    role and hardware come from the nodedb table ahead of NODEINFO. `all_undecoded` marks a
+    sender none of whose packets decoded through any relay: a channel or key we do not share
+    (or PKI direct messages), not a weak link, since the radio drops frames failing CRC.
 
     Returns `{window_start_ms, window_end_ms, total, truncated, nodes: [{nodenum, node_id,
     role_name, hw_model_name, long_name, short_name, nodedb_last_heard_ms, first_heard_ms,
     last_heard_ms, frames_originated,
-    direct: {count, snr, rssi}, decode_failures, hop_starts, pre_2_3}], notes}`.
+    direct: {count, snr, rssi}, decode_failures, packets, undecoded_packets, all_undecoded,
+    hop_starts, pre_2_3}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
@@ -99,13 +104,14 @@ def meshmap_links(
     of a relayed frame by its one-byte relay byte; `src` is the node it resolves to and
     `method` says how (traceroute, direct_sender, nodedb_direct, sole_candidate, snr_split),
     or null with method ambiguous / no_candidate. `possible_collision` flags a byte that looks
-    like two nodes; a byte split by SNR (`split`, `split_nodes`) gives one link per node.
+    like two nodes, and `collision_proven` with `repeat_in_packet` a byte that relayed one
+    packet twice; a byte split by SNR (`split`, `split_nodes`) gives one link per node.
     `traceroute` links are consecutive traceroute hops; each hop's SNR was measured by `dst`.
     `src_self` / `dst_self` mark our own node.
 
     Returns `{total, truncated, links: [{evidence, src_id, src_self, dst_id, dst_self,
-    relay_byte, method, candidates, possible_collision, snr_clusters, split, split_nodes,
-    our_byte, samples,
+    relay_byte, method, candidates, possible_collision, collision_proven, repeat_in_packet,
+    snr_clusters, split, split_nodes, our_byte, samples,
     snr: {n, mean, median, min, max}, first_seen_ms, last_seen_ms}], notes}`.
 
     Args:
@@ -132,15 +138,19 @@ def meshmap_relays(
     `method`, ranked `candidates` with their evidence): the view for asking whether a ROUTER
     is harming the mesh. `possible_collision` with `snr_clusters` flags a byte shared by two
     nodes; `split_nodes` gives each its copies when their own SNRs tell them apart, else
-    `outlier_copies` counts the copies outside the larger cluster. A copy is first if it was
-    the first we heard of that packet, redundant otherwise; copies of our own packets count as
-    self echoes. Airtime needs a session row (the modem settings).
+    `outlier_copies` counts the copies outside the larger cluster. `collision_proven` means
+    the byte relayed one packet twice (`repeat_in_packet` gives examples): two nodes share it
+    for certain, though not which. A copy is first if it was the first we heard of that
+    packet (sole if the only one), redundant otherwise, and `redundant_after_strong` counts
+    redundant copies after one at 0 dB or better; copies of our own packets count as self
+    echoes. Airtime is rx_frame.airtime_ms, else computed from the session row.
 
     Returns `{airtime_available, unknown_relay_copies, total, truncated, relays: [{relay_byte,
-    resolved_id, method, candidates, possible_collision, snr_clusters, main_cluster, split,
-    split_nodes, outlier_copies, our_byte, copies,
-    first_copies, redundant_copies, self_echoes, redundant_fraction, median_delay_ms, snr,
-    hop_limit_left, airtime_ms, redundant_airtime_ms}], notes}`.
+    resolved_id, method, candidates, possible_collision, collision_proven, repeat_in_packet,
+    snr_clusters, main_cluster, split, split_nodes, outlier_copies, our_byte, copies,
+    first_copies, sole_copies, redundant_copies, redundant_after_strong, self_echoes,
+    redundant_fraction, median_delay_ms, snr, hop_limit_left, airtime_ms,
+    redundant_airtime_ms}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
@@ -201,16 +211,19 @@ def meshmap_topology(
     with `candidates`); origin (heard only through relays). `neighbour` links run
     neighbour -> self with inbound `snr`, `outbound_snr` (how it heard us, from
     traceroutes), `frames` (everything heard from it: its own direct frames plus relays),
-    `self_echoes`, and for a byte that may be two nodes `possible_collision`, `candidates`,
-    `snr_clusters`, `split` and `outlier_frames` (copies outside the main cluster, left out
-    of `snr`); `path` links run origin -> neighbour with `count` and the `hops_used` seen.
+    `self_echoes`, and for a byte that may be two nodes `possible_collision`,
+    `collision_proven` and `repeat_in_packet` (the byte relayed one packet twice),
+    `candidates`, `snr_clusters`, `split` and `outlier_frames` (copies outside the main
+    cluster, left out of `snr`); `path` links run origin -> neighbour with `count` and the
+    `hops_used` seen.
     Our node is named from its nodedb row.
 
     Returns `{window_start_ms, window_end_ms, node_counts, nodes: [{id, nodenum, kind, self,
     role_name, hw_model_name, long_name, short_name, nodedb_last_heard_ms, frames_originated,
     pre_2_3}], links: [{source, target, kind, frames, direct_frames, relayed_frames,
-    self_echoes, outlier_frames, possible_collision, relay_byte, candidates, snr_clusters,
-    split, snr, outbound_snr, count, hops_used}], notes}`.
+    self_echoes, outlier_frames, possible_collision, collision_proven, relay_byte,
+    candidates, repeat_in_packet, snr_clusters, split, snr, outbound_snr, count, hops_used}],
+    notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
@@ -220,6 +233,74 @@ def meshmap_topology(
             /var/lib/meshtasticd/meshmap.db.
     """
     return cast(MeshmapTopology, _run(lambda m: m.topology(since, until), db))
+
+
+@app.tool()
+def meshmap_link_quality(
+    since: str | int | None = None,
+    until: str | int | None = None,
+    limit: int = 50,
+    db: str | None = None,
+) -> MeshmapLinkQuality:
+    """Rate each neighbour our radio hears transmit, best first: SNR, RSSI, margin, asymmetry.
+
+    One entry per node heard with 0 hops used or behind a relay byte (resolved, split by SNR,
+    or `relay:0xNN` when ambiguous), over every copy it transmitted. SNR saturates on strong
+    links: a `saturated` link (median SNR above `saturation_db`) ranks by RSSI. `margin_db`
+    is the median SNR above `floor_db`, the lowest SNR heard in the window when that is below
+    the spreading factor's nominal floor, else the nominal one (`floor_source`).
+    `direct_delivery` is the share of its own packets also heard straight from it, a lower
+    bound: missing relay copies are cancelled rebroadcasts, not losses. `outbound_snr` is how
+    it heard us in traceroutes; `asymmetry_db` is inbound minus outbound median.
+
+    Returns `{spread_factor, nominal_floor_db, observed_floor_db, floor_db, floor_source,
+    saturation_db, total, truncated, links: [{id, node_id, kind, short_name, relay_byte,
+    frames, direct_frames, relayed_frames, self_echoes, outlier_frames, possible_collision,
+    collision_proven, snr, snr_stddev, rssi, saturated, rank_by, margin_db,
+    below_nominal_floor, direct_delivery: {packets, direct, ratio}, outbound_snr,
+    asymmetry_db}], notes}`.
+
+    Args:
+        since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
+            (no zone = UTC) or epoch ms; omit for the first frame.
+        until: Window end, in the same forms; omit for the newest frame.
+        limit: Most neighbours to return (1-1000).
+        db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
+            /var/lib/meshtasticd/meshmap.db.
+    """
+    return cast(MeshmapLinkQuality, _run(lambda m: m.link_quality(since, until, limit), db))
+
+
+@app.tool()
+def meshmap_noise_floor(
+    since: str | int | None = None,
+    until: str | int | None = None,
+    snr_below: float = -3.0,
+    bucket_s: int = 3600,
+    db: str | None = None,
+) -> MeshmapNoiseFloor:
+    """Estimate the noise floor at our radio: RSSI minus SNR over weak copies, per time bucket.
+
+    Only copies with SNR below `snr_below` count: on strong copies SNR saturates, so RSSI -
+    SNR there is not the noise. Buckets start on multiples of `bucket_s` since the epoch (UTC
+    hours by default). A floor that holds steady across buckets and relays is the local noise;
+    a step points at a new interferer.
+
+    Returns `{snr_below, bucket_s, copies, strong_copies, noise_dbm: {n, mean, median, min,
+    max}, buckets: [{start_ms, start_iso, noise_dbm}], notes}`.
+
+    Args:
+        since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
+            (no zone = UTC) or epoch ms; omit for the first frame.
+        until: Window end, in the same forms; omit for the newest frame.
+        snr_below: Use copies with SNR below this, in dB.
+        bucket_s: Bucket width in seconds (60-604800).
+        db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
+            /var/lib/meshtasticd/meshmap.db.
+    """
+    return cast(
+        MeshmapNoiseFloor, _run(lambda m: m.noise_floor(since, until, snr_below, bucket_s), db)
+    )
 
 
 @app.tool()

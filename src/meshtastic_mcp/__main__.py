@@ -20,8 +20,8 @@ Subcommands:
     boards get ENV                          show full metadata for one board env
   info PORT [--json]                        firmware version / region / node info
   nodes PORT [--json]                       mesh peers visible to this node
-  meshmap summary|nodes|links|relays|traceroutes|topology|packet|redundancy|query|snapshot
-          [--db PATH] [--since T] [--until T] [--json]
+  meshmap summary|nodes|links|relays|traceroutes|topology|link-quality|noise-floor|packet|
+          redundancy|query|snapshot [--db PATH] [--since T] [--until T] [--json]
                                             analyse meshtasticd's MeshMap database
 
 Examples:
@@ -667,9 +667,13 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 flag = f"  SPLIT by {e['split']}: {parts}"
             elif e["outlier_copies"]:
                 flag += f" ({e['outlier_copies']} outlier copies)"
+            if e["collision_proven"]:
+                flag += f"  PROVEN: repeated in {e['repeat_in_packet']['packets']} packets"
             print(
                 f"  0x{e['relay_byte']:02x} {who} ({e['method']})  copies {e['copies']}  "
-                f"redundant {e['redundant_copies']}  self {e['self_echoes']}  "
+                f"first {e['first_copies']} (sole {e['sole_copies']})  "
+                f"redundant {e['redundant_copies']} (after strong "
+                f"{e['redundant_after_strong']})  self {e['self_echoes']}  "
                 f"airtime {e['airtime_ms']} ms (redundant {e['redundant_airtime_ms']}){flag}"
             )
     elif cmd == "topology":
@@ -693,6 +697,28 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 print(
                     f"  {k['source']} => {k['target']}  count {k['count']}  hops {k['hops_used']}"
                 )
+    elif cmd == "link_quality":
+        print(f"  floor {r['floor_db']} dB ({r['floor_source']}), SF{r['spread_factor']}")
+        for k in r["links"]:
+            s, rssi, dd = k["snr"], k["rssi"], k["direct_delivery"]
+            med = "-" if s is None else f"{s['median']:+.2f} dB sd {k['snr_stddev']}"
+            direct = "-" if dd is None else f"{dd['direct']}/{dd['packets']}"
+            print(
+                f"  {k['id']:<12} {k['short_name'] or '':<6} frames {k['frames']:>5}  "
+                f"snr {med}  rssi {'-' if rssi is None else rssi['median']} dBm  "
+                f"{'SATURATED ' if k['saturated'] else ''}margin {k['margin_db']}  "
+                f"direct {direct}  "
+                f"out {_fmt_snr(k['outbound_snr'])}  asym {k['asymmetry_db']}"
+                f"{'  COLLISION PROVEN' if k['collision_proven'] else ''}"
+            )
+    elif cmd == "noise_floor":
+        print(f"  copies below {r['snr_below']:g} dB: {r['copies']}  overall {r['noise_dbm']}")
+        for b in r["buckets"]:
+            n = b["noise_dbm"]
+            print(
+                f"  {b['start_iso']}  median {n['median']} dBm  [{n['min']}, {n['max']}]"
+                f"  n={n['n']}"
+            )
     elif cmd == "packet":
         print(
             f"  {r['sender_id']} {r['packet_id_hex']}  copies {r['copy_count']}  "
@@ -735,7 +761,7 @@ def _meshmap_text(cmd: str, r: dict) -> None:
     else:
         _print_result(r, as_json=False)
     if r.get("truncated"):
-        listed = "packet_list" if cmd == "redundancy" else cmd
+        listed = {"redundancy": "packet_list", "link_quality": "links"}.get(cmd, cmd)
         shown = r.get("row_count") or len(r.get(listed, []))
         print(f"(showing {shown} of {r.get('total', 'more')}; raise --limit)")
 
@@ -744,7 +770,7 @@ def _cmd_meshmap(args) -> int:
     """Run one MeshMap analysis and print it."""
     from meshtastic_mcp import meshmap as mm
 
-    cmd = args.meshmap_cmd
+    cmd = args.meshmap_cmd.replace("-", "_")
     try:
         if cmd == "snapshot":
             result = mm.snapshot(args.db, args.dest)
@@ -761,6 +787,11 @@ def _cmd_meshmap(args) -> int:
             result = mm.run(lambda m: m.topology(args.since, args.until), args.db)
         elif cmd == "packet":
             result = mm.run(lambda m: m.packet(args.sender, args.packet_id), args.db)
+        elif cmd == "noise_floor":
+            result = mm.run(
+                lambda m: m.noise_floor(args.since, args.until, args.snr_below, args.bucket_s),
+                args.db,
+            )
         else:
             result = mm.run(lambda m: getattr(m, cmd)(args.since, args.until, args.limit), args.db)
     except mm.MeshMapError as exc:
@@ -997,6 +1028,8 @@ def main(argv=None) -> None:
         ("relays", "relays ranked by redundant airtime"),
         ("traceroutes", "traceroute copies with their routes"),
         ("topology", "graph of us, our neighbours and the origins they carry"),
+        ("link-quality", "each neighbour's SNR, RSSI, margin, delivery and asymmetry"),
+        ("noise-floor", "RSSI - SNR over weak copies, per time bucket"),
         ("packet", "every copy of one packet"),
         ("redundancy", "copies per packet: how much was repeats"),
         ("query", "run one SELECT"),
@@ -1007,15 +1040,29 @@ def main(argv=None) -> None:
             "--db", help="meshmap.db or its directory (default: $MESHTASTIC_MCP_MESHMAP_DB)"
         )
         m.add_argument("--json", action="store_true", help="emit JSON")
-        if name in ("nodes", "links", "relays", "traceroutes", "topology", "redundancy"):
+        if name in (
+            "nodes",
+            "links",
+            "relays",
+            "traceroutes",
+            "topology",
+            "link-quality",
+            "noise-floor",
+            "redundancy",
+        ):
             m.add_argument(
                 "--since",
                 help="window start: 2h / 30m / 1d back from the newest frame (or --since=-2h),"
                 " ISO 8601 (no zone = UTC), or epoch ms",
             )
             m.add_argument("--until", help="window end, same forms")
-        if name in ("nodes", "links", "relays", "traceroutes", "redundancy"):
+        if name in ("nodes", "links", "relays", "traceroutes", "link-quality", "redundancy"):
             m.add_argument("--limit", type=int, default=50, help="most entries (1-1000)")
+        if name == "noise-floor":
+            m.add_argument(
+                "--snr-below", type=float, default=-3.0, help="use copies below this SNR (dB)"
+            )
+            m.add_argument("--bucket-s", type=int, default=3600, help="bucket width in seconds")
         if name == "packet":
             m.add_argument("sender", help="!89abcdef, 0x89abcdef or a node number")
             m.add_argument("packet_id", help="a number or 0x...")

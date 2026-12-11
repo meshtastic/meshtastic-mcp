@@ -20,6 +20,16 @@ All notable changes are documented here. Format loosely follows
   pre-release meshtasticd build, is refused with how to recollect it. The `meshtastic-meshmap`
   skill holds the caveats and recipes, and `doctor` reports the database and its schema. See
   docs/meshmap.md.
+- **MeshMap link quality and noise floor** - `meshmap_link_quality` (`meshmap link-quality`)
+  rates each neighbour heard transmitting: SNR and RSSI statistics, `saturated` links ranked by
+  RSSI, margin over the decode floor (the lowest SNR heard when below the spreading factor's
+  nominal floor, `floor_source` says which), copies below the nominal floor, direct delivery of
+  its own packets, and outbound SNR from our traceroutes with the asymmetry.
+  `meshmap_noise_floor` (`meshmap noise-floor`) gives RSSI - SNR over weak copies per time
+  bucket. `meshmap_relays`, `meshmap_links` and `meshmap_topology` report `collision_proven`
+  with `repeat_in_packet` when one relay byte carried two copies of one packet; relays add
+  `sole_copies` and `redundant_after_strong` and take airtime from `rx_frame.airtime_ms` when
+  set; `meshmap_nodes` flags `all_undecoded` senders (a channel or key we do not share).
 
 ### Fixed
 - **`capture_display` on 480x320 TFTs** - a BaseUI mono frame may be up to 65535 bytes, the

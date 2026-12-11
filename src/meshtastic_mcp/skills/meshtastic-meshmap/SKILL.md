@@ -19,7 +19,7 @@ meshtastic-mcp.
 2. Not found or permission denied: pass `db=` (a file or its directory), set
    `MESHTASTIC_MCP_MESHMAP_DB`, or take a copy: `meshmap_snapshot()` (or
    `sudo sqlite3 /var/lib/meshtasticd/meshmap.db '.backup /tmp/meshmap.db'`) and pass its path.
-3. Prefer the CLI from a shell (no schema tokens): `meshtastic-mcp meshmap summary|nodes|links|relays|traceroutes|topology|packet|redundancy|query|snapshot [--db PATH] [--since T] [--until T] [--json]`.
+3. Prefer the CLI from a shell (no schema tokens): `meshtastic-mcp meshmap summary|nodes|links|relays|traceroutes|topology|link-quality|noise-floor|packet|redundancy|query|snapshot [--db PATH] [--since T] [--until T] [--json]`.
 
 Windows: `since` / `until` take `-2h`, `-30m`, `-1d` (counted back from the newest frame, not
 from now, so a copy analysed later still has a window; on the CLI write `--since=-2h` or
@@ -34,7 +34,7 @@ and ISO. Lists are capped by `limit`; check `truncated`.
   NEIGHBORINFO, TELEMETRY and ROUTING payloads in `remote_report`; traceroute routes in
   `route_hop`; a `session` row per start or radio change.
 - Not yet: positions (`position` is empty), the `link` table, `rx_frame.airtime_ms` and
-  `rx_frame.our_action`. Use the computed airtime from `meshmap_relays` instead.
+  `rx_frame.our_action`. `meshmap_relays` computes airtime, and uses `airtime_ms` once written.
 - `remote_report` stores a payload once per copy heard, so count distinct
   (sender, packet_id) when counting reports.
 
@@ -52,6 +52,12 @@ and ISO. Lists are capped by `limit`; check `truncated`.
   `outlier_copies` / `outlier_frames` count the copies left out of the link's SNR. Byte 0
   means unknown. Until NodeDB is first snapshotted, relays that never send a frame of their
   own rarely resolve.
+- **A repeat is proof.** One node relays a packet once, so `collision_proven` (one byte
+  carried two copies of one packet; `repeat_in_packet` shows them) means two nodes share the
+  byte for certain. It does not say which: the SNR split or candidates do.
+- **SNR saturates on strong links** (about +5.5 to +7.75 dB whatever the RSSI): rank those by
+  RSSI. `meshmap_link_quality` marks them `saturated`.
+- **NodeDB SNR is the last relay's** for a node more than 0 hops away, not its own link.
 - **Our own node.** Never read our node as a remote one: rows carry `self`, `*_self`,
   `self_echo` or kind `self`, from the session table. With no session row every flag is
   false; `notes` says so.
@@ -64,8 +70,9 @@ and ISO. Lists are capped by `limit`; check `truncated`.
 - **Pre-2.3 senders** send no hop start: their `hop_starts` holds null, their copies have no
   hop, relay or next-hop fields, and they never count as direct or relayed.
 - **Decode state**: `decoded` 0 = no channel of ours matched, 1 = decoded, 2 = channel hash
-  matched but decryption or decoding failed. Repeated 2s from one sender suggest a key or
-  channel mismatch, not a weak link.
+  matched but decryption or decoding failed. The radio drops CRC failures before MeshMap logs
+  them, so a sender with `all_undecoded` (no copy decoded via any relay) has a channel or key
+  we do not share, or sends PKI direct messages; it is not a weak link.
 - **Traceroute size varies by copy.** RouteDiscovery SNR lists are `int32`, so every
   negative SNR costs 10 bytes on the wire. Copies of one traceroute differ in size as hops
   are added; a size jump is not a payload change.
@@ -86,6 +93,14 @@ is set, and treat an edge with a handful of samples as unconfirmed.
 `meshmap_redundancy()` gives "N of M frames were extra copies" and the busiest packets;
 `meshmap_packet(sender, packet_id)` shows each copy of one packet with its delay and relay.
 
+### Link quality and noise
+- `meshmap_link_quality()` rates each neighbour: `margin_db` over `floor_db` (the lowest SNR
+  heard when below the nominal SF floor, else nominal; `floor_source`), `saturated` links
+  ranked by RSSI, `direct_delivery` (a lower bound: cancelled rebroadcasts are not losses)
+  and `asymmetry_db` (inbound minus how it heard us in our traceroutes; check `n`).
+- `meshmap_noise_floor()` gives RSSI − SNR over copies below -3 dB per hour; a steady value
+  (about -100 dBm on a quiet LongFast site) is the local noise, a step is new interference.
+
 ### Unreliable links
 - In `meshmap_nodes`, senders with many frames but few `direct` receptions are heard mostly
   through relays; a direct SNR mean below about -10 dB (LongFast) is near the noise floor.
@@ -100,7 +115,9 @@ is set, and treat an edge with a handful of samples as unconfirmed.
 ### Is a ROUTER harming the mesh?
 `meshmap_relays()` ranks relays by `redundant_airtime_ms`. Look for a candidate with
 `role_name` ROUTER (or ROUTER_LATE, REPEATER) and high `redundant_fraction`: it spends airtime
-repeating packets we, and likely its neighbours, already had. Low `median_delay_ms` with a high
+repeating packets we, and likely its neighbours, already had. `sole_copies` is its value (the
+only path a packet reached us by); `redundant_after_strong` is the clearest waste (a copy
+after we already had one at 0 dB or better). Low `median_delay_ms` with a high
 redundant fraction means it rebroadcasts on top of others; low `hop_limit_left` means it
 forwards packets that have already travelled far. Some redundancy is normal; compare against
 the other relays heard over the same window, and confirm an ambiguous relay byte before

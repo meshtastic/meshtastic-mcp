@@ -435,6 +435,33 @@ _LAST_HEARD_NODEDB = Annotated[
 ]
 
 
+class MeshmapRepeatExample(TypedDict):
+    sender: int
+    sender_id: str
+    packet_id: int
+    packet_id_hex: str
+    snr: Annotated[
+        list[float | None], Field(description="dB, each copy via the byte, oldest first")
+    ]
+    hop_limit: list[int]
+    dt_ms: Annotated[int, Field(description="last copy behind the first")]
+
+
+class MeshmapRepeat(TypedDict):
+    packets: Annotated[int, Field(description="packets this byte relayed more than once")]
+    examples: list[MeshmapRepeatExample]
+
+
+_REPEAT = Annotated[
+    MeshmapRepeat | None,
+    Field(
+        description="the byte relayed one packet twice: two nodes share it (proof, not who);"
+        " null when never seen"
+    ),
+]
+_PROVEN = Annotated[bool, Field(description="repeat_in_packet is set: a collision for certain")]
+
+
 class MeshmapRelayRef(TypedDict):
     relay_byte: int
     resolved: Annotated[int | None, Field(description="the node behind the byte; null unresolved")]
@@ -522,6 +549,11 @@ class MeshmapNode(TypedDict):
     frames_originated: Annotated[int, Field(description="frames it sent, every copy heard")]
     direct: Annotated[MeshmapDirect, Field(description="frames heard with no hops taken")]
     decode_failures: int
+    packets: Annotated[int, Field(description="distinct packets it sent")]
+    undecoded_packets: Annotated[int, Field(description="packets no copy of which decoded")]
+    all_undecoded: Annotated[
+        bool, Field(description="no packet decoded: a channel or key we lack, not a weak link")
+    ]
     hop_starts: Annotated[list[int | None], Field(description="null: a pre-2.3 sender")]
     pre_2_3: bool
 
@@ -544,6 +576,8 @@ class MeshmapLink(TypedDict):
     method: NotRequired[_RESOLUTION_METHOD]
     candidates: NotRequired[list[MeshmapCandidate]]
     possible_collision: NotRequired[bool]
+    collision_proven: NotRequired[_PROVEN]
+    repeat_in_packet: NotRequired[_REPEAT]
     snr_clusters: NotRequired[list[MeshmapSnrCluster] | None]
     split: NotRequired[_SPLIT]
     split_nodes: NotRequired[list[MeshmapSplitNode] | None]
@@ -568,8 +602,13 @@ class MeshmapRelay(TypedDict):
     candidates: list[MeshmapCandidate]
     possible_collision: Annotated[
         bool,
-        Field(description="two SNR clusters, or two candidates with direct/traceroute evidence"),
+        Field(
+            description="two SNR clusters, two candidates with direct/traceroute evidence, or"
+            " repeat_in_packet"
+        ),
     ]
+    collision_proven: _PROVEN
+    repeat_in_packet: _REPEAT
     snr_clusters: list[MeshmapSnrCluster] | None
     main_cluster: Annotated[int | None, Field(description="index of the larger SNR cluster")]
     split: _SPLIT
@@ -580,7 +619,11 @@ class MeshmapRelay(TypedDict):
     our_byte: bool
     copies: int
     first_copies: Annotated[int, Field(description="the first copy of a packet we heard")]
+    sole_copies: Annotated[int, Field(description="the only copy of a packet we heard")]
     redundant_copies: Annotated[int, Field(description="copies of a packet we already had")]
+    redundant_after_strong: Annotated[
+        int, Field(description="redundant copies after one at 0 dB SNR or better")
+    ]
     self_echoes: Annotated[int, Field(description="copies of our own packets")]
     redundant_fraction: float | None
     median_delay_ms: Annotated[
@@ -588,7 +631,10 @@ class MeshmapRelay(TypedDict):
     ]
     snr: MeshmapStats | None
     hop_limit_left: dict[str, int]
-    airtime_ms: float | None
+    airtime_ms: Annotated[
+        float | None,
+        Field(description="rx_frame.airtime_ms, else computed from the session; null unknown"),
+    ]
     redundant_airtime_ms: float | None
 
 
@@ -677,8 +723,10 @@ class MeshmapGraphLink(TypedDict):
         Annotated[int, Field(description="relayed frames outside the main SNR cluster")]
     ]
     possible_collision: NotRequired[bool]
+    collision_proven: NotRequired[_PROVEN]
     relay_byte: NotRequired[int]
     candidates: NotRequired[list[str]]
+    repeat_in_packet: NotRequired[_REPEAT]
     snr_clusters: NotRequired[list[MeshmapSnrCluster] | None]
     split: NotRequired[_SPLIT]
     snr: NotRequired[
@@ -700,6 +748,86 @@ class MeshmapTopology(_MeshmapHeader):
     node_counts: dict[str, int]
     nodes: list[MeshmapGraphNode]
     links: list[MeshmapGraphLink]
+
+
+class MeshmapDirectDelivery(TypedDict):
+    packets: Annotated[int, Field(description="its packets heard by any path")]
+    direct: Annotated[int, Field(description="of those, heard straight from it")]
+    ratio: Annotated[float, Field(description="a lower bound on the link's delivery")]
+
+
+class MeshmapLinkQualityEntry(TypedDict):
+    id: Annotated[str, Field(description="!xxxxxxxx, or relay:0xNN for an unresolved byte")]
+    nodenum: int | None
+    node_id: str | None
+    kind: Literal["neighbour", "ambiguous_neighbour"]
+    role: int | None
+    role_name: str | None
+    hw_model: int | None
+    hw_model_name: str | None
+    long_name: str | None
+    short_name: str | None
+    nodedb_last_heard_ms: _LAST_HEARD_NODEDB
+    relay_byte: int
+    frames: Annotated[int, Field(description="copies it transmitted: its own direct ones + relays")]
+    direct_frames: int
+    relayed_frames: int
+    self_echoes: int
+    outlier_frames: Annotated[int, Field(description="outside the main SNR cluster; left out")]
+    possible_collision: bool
+    collision_proven: bool
+    snr: Annotated[MeshmapStats | None, Field(description="dB at our radio, outliers left out")]
+    snr_stddev: float | None
+    rssi: Annotated[MeshmapStats | None, Field(description="dBm at our radio")]
+    saturated: Annotated[
+        bool, Field(description="median SNR above saturation_db: SNR stops tracking strength")
+    ]
+    rank_by: Literal["rssi", "snr"]
+    margin_db: Annotated[
+        float | None, Field(description="median SNR above floor_db; a lower bound if saturated")
+    ]
+    below_nominal_floor: Annotated[
+        int | None, Field(description="copies below nominal_floor_db; null without a session")
+    ]
+    direct_delivery: Annotated[
+        MeshmapDirectDelivery | None, Field(description="null unless it sent packets of its own")
+    ]
+    outbound_snr: Annotated[
+        MeshmapStats | None, Field(description="dB: how it heard us, from traceroutes")
+    ]
+    asymmetry_db: Annotated[float | None, Field(description="median snr - median outbound_snr")]
+
+
+class MeshmapLinkQuality(_MeshmapWindow):
+    """`meshmap_link_quality` result."""
+
+    spread_factor: Annotated[int | None, Field(description="from the newest session row")]
+    nominal_floor_db: Annotated[float | None, Field(description="datasheet floor for the SF")]
+    observed_floor_db: Annotated[float | None, Field(description="lowest SNR heard in the window")]
+    floor_db: float | None
+    floor_source: Annotated[
+        Literal["observed", "nominal"] | None,
+        Field(description="observed when below the nominal floor, else nominal"),
+    ]
+    saturation_db: float
+    links: list[MeshmapLinkQualityEntry]
+
+
+class MeshmapNoiseBucket(TypedDict):
+    start_ms: int
+    start_iso: str
+    noise_dbm: MeshmapStats
+
+
+class MeshmapNoiseFloor(_MeshmapHeader):
+    """`meshmap_noise_floor` result."""
+
+    snr_below: float
+    bucket_s: int
+    copies: Annotated[int, Field(description="weak copies used")]
+    strong_copies: Annotated[int, Field(description="copies at or above snr_below, left out")]
+    noise_dbm: Annotated[MeshmapStats | None, Field(description="rssi - snr; null without copies")]
+    buckets: list[MeshmapNoiseBucket]
 
 
 class MeshmapCopy(TypedDict):

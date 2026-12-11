@@ -47,17 +47,20 @@ authorizer that allows only SELECT; a live database in WAL mode reads while mesh
 | Tool | CLI | Result |
 | --- | --- | --- |
 | `meshmap_summary` | `meshmap summary` | Schema version, sessions (our node, firmware, region, modem settings), time span, row count per table, frames by decode state, distinct senders, our own echoes. |
-| `meshmap_nodes` | `meshmap nodes` | One entry per sender other than us: first and last heard, frames originated, direct receptions with SNR and RSSI, decode failures, role and hardware model, `hop_start` values (null: a pre-2.3 sender). |
+| `meshmap_nodes` | `meshmap nodes` | One entry per sender other than us: first and last heard, frames originated, direct receptions with SNR and RSSI, decode failures, packets and undecoded packets with `all_undecoded`, role and hardware model, `hop_start` values (null: a pre-2.3 sender). |
 | `meshmap_links` | `meshmap links` | Directed links with evidence `direct` (sender heard with no hops taken), `relay` (last relay of a relayed frame, named by its relay byte) or `traceroute` (consecutive route hops), each with sample count and SNR. |
-| `meshmap_relays` | `meshmap relays` | One entry per relay byte: candidate nodes and roles, copies split into first, redundant and self echoes, median delay behind the first copy, SNR, hop limit left, airtime of all and of redundant copies. |
+| `meshmap_relays` | `meshmap relays` | One entry per relay byte: candidate nodes and roles, collision evidence, copies split into first (and sole), redundant (and redundant after a strong copy) and self echoes, median delay behind the first copy, SNR, hop limit left, airtime of all and of redundant copies. |
 | `meshmap_traceroutes` | `meshmap traceroutes` | Each traceroute copy with its forward and return routes from their origin, unknown hops marked, per-hop SNR. |
-| `meshmap_topology` | `meshmap topology` | A graph: `nodes` (kind `self`, `neighbour`, `ambiguous_neighbour`, `origin`, with role, hardware and names) and `links` (`neighbour` → self with inbound SNR, outbound SNR, frame counts and self echoes; `path` origin → neighbour with count and hops used). |
+| `meshmap_topology` | `meshmap topology` | A graph: `nodes` (kind `self`, `neighbour`, `ambiguous_neighbour`, `origin`, with role, hardware and names) and `links` (`neighbour` → self with inbound SNR, outbound SNR, frame counts, self echoes and collision evidence; `path` origin → neighbour with count and hops used). |
+| `meshmap_link_quality` | `meshmap link-quality` | One entry per neighbour heard transmitting, best first: SNR and RSSI statistics, saturation, margin over the decode floor, copies below the nominal floor, direct delivery, outbound SNR and asymmetry. |
+| `meshmap_noise_floor` | `meshmap noise-floor` | RSSI − SNR over weak copies, overall and per time bucket. `snr_below` (default −3 dB, CLI `--snr-below`) and `bucket_s` (default 3600, 60-604800, CLI `--bucket-s`). |
 | `meshmap_packet` | `meshmap packet SENDER ID` | Every copy of one packet: time, delay behind the first, direct or the resolved relay, hops used, SNR, RSSI, MQTT, decode state, self echo. |
 | `meshmap_redundancy` | `meshmap redundancy` | Copies per packet over LoRa: extra copies of all frames from other nodes, echoes of our own apart, a copies histogram, busiest packets first. |
 | `meshmap_query` | `meshmap query SQL` | One SELECT or WITH ... SELECT, at most 1000 rows and 10 s. BLOBs come back as hex. |
 | `meshmap_snapshot` | `meshmap snapshot` | A consistent single-file copy via the SQLite backup API, by default under `<MCP data dir>/meshmap/`. Never overwrites. |
 
-`nodes`, `links`, `relays`, `traceroutes`, `topology` and `redundancy` take a window:
+`nodes`, `links`, `relays`, `traceroutes`, `topology`, `link_quality`, `noise_floor` and
+`redundancy` take a window:
 
 - `since` / `until` (CLI `--since` / `--until`), inclusive, each one of:
   - relative, `-2h`, `-30m`, `-1d`, `-45s` (the minus is optional; on the CLI write
@@ -90,8 +93,9 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   6. `ambiguous` (several, none settled) or `no_candidate`: `resolved` is null.
 
   `possible_collision` is true when the byte's SNRs split into two clusters at a gap of at
-  least 10 dB (`snr_clusters` gives count, mean, min and max of each), or when two candidates
-  each have traceroute or direct evidence: probably two nodes share the byte. When each of the
+  least 10 dB (`snr_clusters` gives count, mean, min and max of each), when two candidates
+  each have traceroute or direct evidence (probably two nodes share the byte), or when the
+  byte repeats in one packet (certainly two; see Repeat in packet). When each of the
   two clusters has a different candidate whose own SNR is within 3 dB of the cluster's mean
   (its nodedb `snr` if nodedb has it 0 hops away, or the mean of its direct frames; further
   out, nodedb's `snr` is the last relay's), the byte is split: `split` names the
@@ -119,10 +123,46 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   our own packet is an echo and counts apart. MQTT frames are left out.
 - **First / redundant copy**: per (sender, packet id), the earliest LoRa copy we heard is the
   first; every later one is redundant. Copies of our own packets are `self_echoes` instead.
-- **Airtime**: Semtech's LoRa formula with the session's spreading factor, bandwidth, coding
-  rate and preamble, payload = `size` + 16 header bytes, explicit header, CRC on, low data
-  rate optimization when a symbol exceeds 16 ms. Frames older than the first session use its
-  settings.
+  `sole_copies` counts first copies that were the packet's only one; `redundant_after_strong`
+  counts redundant copies heard after an earlier copy of the packet at 0 dB SNR or better.
+- **Repeat in packet**: one node relays a packet once, so a relay byte carrying two copies of
+  one packet proves two nodes share the byte. `collision_proven` is then true and
+  `repeat_in_packet` gives `packets` and up to three examples (`snr` and `hop_limit` per copy,
+  `dt_ms` from first to last). A next-hop relay retransmits its own copy unchanged, so copies
+  with one hop limit count only when none names a next hop. The proof outranks an SNR split
+  as evidence that a collision exists, but does not say which nodes.
+- **Airtime**: `rx_frame.airtime_ms` when meshtasticd wrote it, else Semtech's LoRa formula
+  with the session's spreading factor, bandwidth, coding rate and preamble, payload = `size` +
+  16 header bytes, explicit header, CRC on, low data rate optimization when a symbol exceeds
+  16 ms. Frames older than the first session use its settings.
+- **SNR saturation**: on strong links SNR stops tracking signal strength (on the Pi capture,
+  +5.5 to +7.75 dB at −26 to −47 dBm), so SNR ranks only weak links and RSSI ranks strong ones.
+- **NodeDB SNR**: for a node more than 0 hops away, nodedb's `snr` is the last relay's copy,
+  not that node's own link.
+- **Link quality**: per neighbour, over every copy it transmitted (its own direct frames and
+  its relays; a split byte's copies go to their cluster's node, outliers are left out).
+  - `snr` (with `snr_stddev`, population) and `rssi`: statistics at our radio.
+  - `saturated`: median SNR above `saturation_db` (+5 dB); `rank_by` is then `rssi`. Links
+    are listed saturated first by RSSI, then by median SNR.
+  - `floor_db` / `floor_source`: the lowest SNR of any copy in the window (`observed`; every
+    logged frame passed the radio's CRC) when that is below the nominal floor for the session's
+    spreading factor, else the nominal one (`nominal`: SF7 −7.5, SF8 −10, SF9 −12.5, SF10 −15,
+    SF11 −17.5, SF12 −20 dB). `margin_db` is the median SNR minus `floor_db`, a lower bound
+    when saturated. `below_nominal_floor` counts copies under the nominal floor.
+  - `direct_delivery`: of the neighbour's own packets heard by any path, how many were also
+    heard direct (`hop_start` = `hop_limit` and relay byte = its low byte). A lower bound on the
+    link's delivery: managed flooding cancels rebroadcasts, so missing relay copies are not
+    losses.
+  - `outbound_snr`: traceroute hops right after our node (the first hop of our own request):
+    how the neighbour heard us. `asymmetry_db` is median `snr` minus median `outbound_snr`;
+    sample counts are each statistic's `n`.
+- **Noise floor**: RSSI − SNR is the noise floor only on weak copies (SNR below `snr_below`);
+  on strong ones SNR is saturated and the difference means nothing. Buckets start on
+  multiples of `bucket_s` since the epoch.
+- **Undecoded**: `undecoded_packets` counts a sender's packets of which no copy decoded
+  (`decoded` 0 or 2); `all_undecoded` is true when that is all of them. The radio drops frames
+  that fail CRC before MeshMap logs them, so this is a channel or key we do not share (or PKI
+  direct messages), not a weak link.
 - **Traceroute origin**: a request's forward route starts at its sender; a reply's forward
   route at the reply's destination and its return route at the reply's sender. Each hop's
   SNR was measured by that hop's node. A null node is a relay that did not add itself and
@@ -132,7 +172,7 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
 
 | Table | Rows |
 | --- | --- |
-| `rx_frame` | One per copy heard: `rx_time_ms`, sender, destination, packet id, channel hash, `hop_start`, `hop_limit`, `relay_byte`, `next_hop_byte` (null for pre-2.3 senders), transport, `snr`, `rssi` (LoRa only), `size`, `portnum`, `decoded` (0 no channel, 1 decoded, 2 decode failed). `airtime_ms` and `our_action` are not written yet. |
+| `rx_frame` | One per copy heard: `rx_time_ms`, sender, destination, packet id, channel hash, `hop_start`, `hop_limit`, `relay_byte`, `next_hop_byte` (null for pre-2.3 senders), transport, `snr`, `rssi` (LoRa only), `size`, `portnum`, `decoded` (0 no channel, 1 decoded, 2 decode failed). `airtime_ms` (used ahead of the computed airtime when set) and `our_action` are not written yet. |
 | `node` | One per sender: first and last heard (epoch s), role and hardware model from NODEINFO. |
 | `remote_report` | TRACEROUTE, NEIGHBORINFO, TELEMETRY and ROUTING payloads, once per copy, with `request_id`. |
 | `route_hop` | Traceroute routes: `direction` (0 towards, 1 back), `idx`, `nodenum` (null unknown), `snr_q4` (SNR x 4, null unknown). |

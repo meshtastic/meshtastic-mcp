@@ -225,8 +225,10 @@ from .tools.local_model import local_model_status as local_model_status
 from .tools.local_model import summarize_window as summarize_window
 from .tools.local_model import triage_window as triage_window
 from .tools.local_model import vision_oracle as vision_oracle
+from .tools.meshmap import meshmap_link_quality as meshmap_link_quality
 from .tools.meshmap import meshmap_links as meshmap_links
 from .tools.meshmap import meshmap_nodes as meshmap_nodes
+from .tools.meshmap import meshmap_noise_floor as meshmap_noise_floor
 from .tools.meshmap import meshmap_packet as meshmap_packet
 from .tools.meshmap import meshmap_query as meshmap_query
 from .tools.meshmap import meshmap_redundancy as meshmap_redundancy
@@ -503,6 +505,8 @@ _READ_ONLY: set[str] = {
     "meshmap_relays",
     "meshmap_traceroutes",
     "meshmap_topology",
+    "meshmap_link_quality",
+    "meshmap_noise_floor",
     "meshmap_packet",
     "meshmap_redundancy",
     "meshmap_query",
@@ -645,6 +649,7 @@ _OPEN_WORLD = {
     "meshmap_query",  # can return mesh-sourced payload BLOBs (as hex)
     "meshmap_nodes",  # long/short names come from remote nodes (nodedb, schema v3)
     "meshmap_topology",
+    "meshmap_link_quality",
     "android_docs_search",  # queries the live Android Knowledge Base
     "android_docs_fetch",
     "android_version_lookup",  # queries live maven/Android version metadata
@@ -781,6 +786,8 @@ _TITLE_OVERRIDES: dict[str, str] = {
     "meshmap_relays": "MeshMap Relays",
     "meshmap_traceroutes": "MeshMap Traceroutes",
     "meshmap_topology": "MeshMap Topology",
+    "meshmap_link_quality": "MeshMap Link Quality",
+    "meshmap_noise_floor": "MeshMap Noise Floor",
     "meshmap_packet": "MeshMap Packet Copies",
     "meshmap_redundancy": "MeshMap Redundancy",
     "meshmap_query": "MeshMap SQL Query",
