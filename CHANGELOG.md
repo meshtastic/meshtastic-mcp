@@ -144,7 +144,10 @@ All notable changes are documented here. Format loosely follows
   `units` km or mi (`--units mi`), `bands` in those units (default 10 and 40 km, or 6 and 25
   mi; `--bands`, with `--bands-km` for km), `tz_offset_min` (default this machine's local
   time). Each sender's distance and band, unplaced senders apart and no coordinates: to show
-  long-range propagation at night.
+  long-range propagation at night. Reach reads several databases together (`db` a list,
+  `--db` repeated, or a directory meaning every meshmap*.db in it): each packet counts once,
+  from the database that heard it first, our position comes from the newest NodeDB row, and
+  `dbs` lists each database with its frame count and span.
 - **MeshMap observed links** - `meshmap_topology` adds `observed` links between other nodes
   from the traceroutes we overheard: each route hop's SNR as measured by that hop hearing the
   previous one, counted once per trip and direction however many copies repeat it, with SNR

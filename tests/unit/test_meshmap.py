@@ -1561,6 +1561,140 @@ def test_tools_pass_precise_distances_through(server, tmp_path) -> None:
         assert far["distance_uncertainty"] == (0.0 if precise else 0.5)
 
 
+def _later_reach_db(path: Path) -> Path:
+    """A second capture of the _reach_db node: NEAR's packet 1 heard twice, a second before
+    _reach_db's one copy; FAR's packet 4 again, half a second after _reach_db's; a new packet
+    50 from MID. Our NodeDB row is newer here and puts us 1 km north."""
+
+    def direct(dt, sender, pid):
+        return (dt, sender, 0xFFFFFFFF, pid, 3, 3, sender & 0xFF, 5.0, -90, 40, 1, 1)
+
+    db = _build(
+        path,
+        frames=[
+            direct(-1000, NEAR, 1),
+            direct(-900, NEAR, 1),
+            direct(3500, FAR, 4),
+            direct(8000, MID, 50),
+        ],
+        nodes=[(n, ROLE_CLIENT, 9) for n in (US, NEAR, MID, FAR)],
+        hops=[],
+        reports=[],
+        nodedb=[(n, None, f"R{n & 0xF}", 9, ROLE_CLIENT, 0, 1) for n in (US, NEAR, MID, FAR)],
+        nodedb_positions={
+            US: (L + _north(1), L, 0, T0 // 1000, 1, None),
+            NEAR: (L + _north(5), L, 0, T0 // 1000, 2, None),
+            MID: (L + _north(25), L, 0, T0 // 1000, 2, None),
+            FAR: (L, L, 0, T0 // 1000, 2, None),
+        },
+    )
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE nodedb SET updated_at = ? WHERE nodenum = ?", (T0 + 60_000, US))
+    conn.commit()
+    conn.close()
+    return db
+
+
+def test_reach_reads_several_databases_counting_each_packet_once(tmp_path) -> None:
+    """Guards reach over several databases: NEAR's packet 1, in both, counts once, with the
+    two copies of the database that heard it first (frames 2, not 1 or 3); FAR's packet 4
+    keeps _reach_db's one copy (FAR frames 3, not 4); MID's new packet 50 adds one. Our
+    position is the newest NodeDB row's, 1 km north, so NEAR is 4 km away, not 5. `dbs`
+    lists each database with its frames and span."""
+    a = _reach_db(tmp_path / "a.db")
+    b = _later_reach_db(tmp_path / "b.db")
+    with meshmap.open_db(a) as m:
+        alone = m.reach(tz_offset_min=0, mode="direct", precise_distances=True)
+    r = meshmap.run_merged(
+        lambda m: m.reach(tz_offset_min=0, mode="direct", precise_distances=True), [a, b]
+    )
+    assert (alone["packets_total"], r["packets_total"]) == (7, 8)
+    senders = {e["nodenum"]: e for e in r["senders"]}
+    assert (senders[NEAR]["packets"], senders[NEAR]["frames"]) == (1, 2)
+    assert (senders[FAR]["packets"], senders[FAR]["frames"]) == (3, 3)
+    assert (senders[MID]["packets"], senders[MID]["frames"]) == (2, 2)
+    assert senders[NEAR]["distance_m"] == pytest.approx(4000, abs=1)
+    assert {e["nodenum"]: e for e in alone["senders"]}[NEAR]["distance_m"] == pytest.approx(
+        5000, abs=1
+    )
+    assert r["dbs"] == [
+        {
+            "db": str(a),
+            "frames": 10,
+            "first_ms": T0,
+            "last_ms": T0 + 3 * 3_600_000 + 1000,
+            "first_iso": meshmap.iso_ms(T0),
+            "last_iso": meshmap.iso_ms(T0 + 3 * 3_600_000 + 1000),
+        },
+        {
+            "db": str(b),
+            "frames": 4,
+            "first_ms": T0 - 1000,
+            "last_ms": T0 + 8000,
+            "first_iso": meshmap.iso_ms(T0 - 1000),
+            "last_iso": meshmap.iso_ms(T0 + 8000),
+        },
+    ]
+    assert r["db"] == f"{a} + {b}"
+    assert alone["dbs"] == r["dbs"][:1]
+
+
+def test_a_directory_means_every_meshmap_database_in_it(tmp_path) -> None:
+    """Guards the directory form: every meshmap*.db in it, sorted, others ignored; an empty
+    one is refused by name; a path given twice is read once."""
+    d = tmp_path / "caps"
+    d.mkdir()
+    a = _reach_db(d / "meshmap-1.db")
+    b = _later_reach_db(d / "meshmap-2.db")
+    _reach_db(d / "other.db")
+    assert meshmap.resolve_dbs(d) == [a.resolve(), b.resolve()]
+    assert meshmap.resolve_dbs([str(a), a]) == [a.resolve()]
+    r = meshmap.run_merged(lambda m: m.reach(mode="direct"), str(d))
+    assert (r["packets_total"], len(r["dbs"])) == (8, 2)
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(meshmap.MeshMapError, match=r"no meshmap\*\.db in .*empty"):
+        meshmap.resolve_dbs(tmp_path / "empty")
+
+
+def test_a_merge_keeps_columns_an_older_database_lacks(tmp_path) -> None:
+    """Guards the merged columns: a database written before NodeDB positions were recorded
+    (no nodedb.precision_bits) read first, with a newer one, still places senders by the
+    newer one's NodeDB positions; the older one's rows read those columns as NULL."""
+    old = _reach_db(tmp_path / "a.db")
+    conn = sqlite3.connect(old)
+    conn.execute("ALTER TABLE nodedb DROP COLUMN precision_bits")
+    conn.commit()
+    conn.close()
+    with meshmap.open_db(old) as m:
+        assert m.reach(mode="direct")["unplaced_senders"] == 5
+    r = meshmap.run_merged(
+        lambda m: m.reach(mode="direct", precise_distances=True),
+        [old, _later_reach_db(tmp_path / "b.db")],
+    )
+    near = {e["nodenum"]: e for e in r["senders"]}[NEAR]
+    assert (near["band"], near["distance_m"]) == ("<10 km", pytest.approx(4000, abs=1))
+
+
+def test_reach_tool_and_cli_take_several_databases(server, tmp_path, capsys) -> None:
+    """Guards the interfaces: meshmap_reach takes a list as db and `meshmap reach` a repeated
+    --db, and the CLI names each database read with its span."""
+    from meshtastic_mcp import __main__ as cli
+
+    a, b = str(_reach_db(tmp_path / "a.db")), str(_later_reach_db(tmp_path / "b.db"))
+    result = _call(server, "meshmap_reach", {"db": [a, b], "mode": "direct"})
+    assert result.is_error is False, result.content
+    assert result.structured_content["packets_total"] == 8
+    assert [d["db"] for d in result.structured_content["dbs"]] == [a, b]
+    with pytest.raises(SystemExit) as exit_:
+        cli.main(["meshmap", "reach", "--db", a, "--db", b, "--direct", "--tz-offset-min", "0"])
+    assert exit_.value.code == 0
+    out = capsys.readouterr().out
+    first, last = meshmap.iso_ms(T0 - 1000), meshmap.iso_ms(T0 + 8000)
+    assert f"  db {b}: 4 frames, {first} to {last}\n" in out
+    assert f"  db {a}: 10 frames, " in out
+    assert "  senders 5  packets 8  unplaced 1" in out
+
+
 def test_cli_prints_reach_without_coordinates(tmp_path, capsys) -> None:
     """Guards `meshmap reach`: a row per hour with traffic (senders/frames per band, then
     unplaced) and a line per sender with its distance rounded to 0.5 km, at least +-0.5 (R2's

@@ -884,6 +884,9 @@ def _meshmap_text(cmd: str, r: dict) -> None:
         labels = [b["label"] for b in r["bands"]]
         origin = r["mode"] == "origin"
         print(f"  {r['mode_label']}")
+        if len(r["dbs"]) > 1:
+            for d in r["dbs"]:
+                print(f"  db {d['db']}: {d['frames']} frames, {d['first_iso']} to {d['last_iso']}")
         who = "origins" if origin else "senders"
         print(
             f"  {who} {r['senders_total']}  packets {r['packets_total']}  unplaced"
@@ -1098,7 +1101,7 @@ def _cmd_meshmap(args) -> int:
                 lambda m: m.mqtt(args.since, args.until, args.bucket_s, args.limit), args.db
             )
         elif cmd == "reach":
-            result = mm.run(
+            result = mm.run_merged(
                 lambda m: m.reach(
                     args.since,
                     args.until,
@@ -1377,9 +1380,17 @@ def main(argv=None) -> None:
         ("snapshot", "copy the database to a new file"),
     ):
         m = mmsub.add_parser(name, help=text)
-        m.add_argument(
-            "--db", help="meshmap.db or its directory (default: $MESHTASTIC_MCP_MESHMAP_DB)"
-        )
+        if name == "reach":
+            m.add_argument(
+                "--db",
+                action="append",
+                help="a meshmap database, or a directory of meshmap*.db; repeat to read several"
+                " together (default: $MESHTASTIC_MCP_MESHMAP_DB)",
+            )
+        else:
+            m.add_argument(
+                "--db", help="meshmap.db or its directory (default: $MESHTASTIC_MCP_MESHMAP_DB)"
+            )
         m.add_argument("--json", action="store_true", help="emit JSON")
         if name in (
             "nodes",

@@ -196,7 +196,9 @@ it arrives. `meshmap_nodes` and `meshmap_topology` carry `mqtt_gateways` per nod
   several hops. `mode="direct"` (CLI `--direct`) counts only frames heard straight from
   their sender; a far band empty there but full in origin mode means the far nodes reach us
   only through relays. Via-MQTT copies never count; `band_uncertain` marks a distance whose
-  uncertainty crosses a band edge.
+  uncertainty crosses a band edge. Pass `db` a list of databases, or a directory of
+  meshmap*.db, to read rotated captures together: each packet counts once, `dbs` lists each
+  database with its span.
 - `meshmap_noise_floor()` gives RSSI − SNR over copies below -3 dB per hour; a steady value
   (about -100 dBm on a quiet LongFast site) is the local noise, a step is new interference.
 

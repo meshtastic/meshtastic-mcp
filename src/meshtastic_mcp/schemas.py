@@ -2047,6 +2047,15 @@ class MeshmapReachSender(TypedDict):
     hops_median: float | None
 
 
+class MeshmapDbSpan(TypedDict):
+    db: str
+    frames: int
+    first_ms: int | None
+    last_ms: int | None
+    first_iso: str | None
+    last_iso: str | None
+
+
 class MeshmapReach(_MeshmapHeader):
     """`meshmap_reach` result."""
 
@@ -2057,6 +2066,10 @@ class MeshmapReach(_MeshmapHeader):
     mode_label: str
     units: Literal["km", "mi"]
     precise_distances: _PRECISE_DISTANCES
+    dbs: Annotated[
+        list[MeshmapDbSpan],
+        Field(description="each database read; several are read as one, each packet once"),
+    ]
     bands: list[MeshmapReachBand]
     tz_offset_min: Annotated[
         int | None, Field(description="hours are UTC plus this; null: this machine's local time")

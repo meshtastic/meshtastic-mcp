@@ -322,6 +322,113 @@ def open_db(db: str | os.PathLike[str] | None = None) -> MeshMap:
     return MeshMap(conn, path, version)
 
 
+def resolve_dbs(
+    dbs: str | os.PathLike[str] | Iterable[str | os.PathLike[str]] | None,
+) -> list[Path]:
+    """Databases to read together: each entry a file, or a directory meaning every
+    meshmap*.db in it; none, `resolve_db`'s one. Duplicates count once."""
+    if dbs is None or isinstance(dbs, str | os.PathLike):
+        entries: list[Any] = [] if dbs is None else [dbs]
+    else:
+        entries = list(dbs)
+    if not entries:
+        return [resolve_db(None)]
+    out: list[Path] = []
+    for entry in entries:
+        path = Path(entry).expanduser()
+        if path.is_dir():
+            found = sorted(p for p in path.glob(MERGE_GLOB) if p.is_file())
+            if not found:
+                raise MeshMapError(f"no {MERGE_GLOB} in {path}")
+            out.extend(found)
+        else:
+            out.append(path)
+    return list(dict.fromkeys(p.resolve() for p in out))
+
+
+# The tables a merge copies, and the columns of rx_frame it leaves out (reach needs neither
+# payloads nor CRC-failed frames, traceroutes or remote reports).
+MERGE_GLOB = "meshmap*.db"
+_MERGE_TABLES = ("session", "node", "nodedb", "position", "rx_frame")
+_MERGE_SKIP = {"rx_frame": {"payload"}}
+
+
+def open_merged(dbs: Iterable[str | os.PathLike[str]]) -> MeshMap:
+    """Several databases of one node read as one, in memory: each packet (sender, packet_id)
+    keeps the copies of the database that heard it first, NodeDB and node rows the newest
+    (`updated_at`, `last_heard`), positions and sessions every distinct one. `sources` gives
+    each database's span. Only `reach` reads a merge."""
+    paths = list(dbs)
+    opened = [open_db(p) for p in paths]
+    try:
+        first: dict[tuple[int, int], tuple[int, int]] = {}
+        for i, m in enumerate(opened):
+            for r in m._rows(
+                "SELECT sender, packet_id, MIN(rx_time_ms) FROM rx_frame GROUP BY sender, packet_id"
+            ):
+                key = (r[0], r[1])
+                if key not in first or r[2] < first[key][0]:
+                    first[key] = (r[2], i)
+        mem = sqlite3.connect(":memory:", check_same_thread=False)
+        for r in opened[0]._rows("SELECT name, sql FROM sqlite_master WHERE type = 'table'"):
+            if r[0] not in _MERGE_TABLES:
+                mem.execute(r[1])  # left empty
+        for table in _MERGE_TABLES:
+            have = [(m, [c[1] for c in m._rows(f"PRAGMA table_info({table})")]) for m in opened]
+            have = [
+                (m, [c for c in cols if c not in _MERGE_SKIP.get(table, ())]) for m, cols in have
+            ]
+            widest = max((cols for _, cols in have), key=len)
+            if not widest:
+                continue
+            mem.execute(f"CREATE TABLE {table}({', '.join(widest)})")
+            rows: dict[Any, tuple[Any, ...]] = {}
+            for i, (m, cols) in enumerate(have):
+                if not cols:
+                    continue
+                pick = [c if c in cols else "NULL" for c in widest]
+                for r in m._rows(f"SELECT {', '.join(pick)} FROM {table}"):
+                    row = tuple(r)
+                    if table == "rx_frame":
+                        sender, pid = row[widest.index("sender")], row[widest.index("packet_id")]
+                        if first[(sender, pid)][1] == i:
+                            rows[len(rows)] = row
+                    elif table in ("nodedb", "node"):
+                        num = row[widest.index("nodenum")]
+                        newest = widest.index("updated_at" if table == "nodedb" else "last_heard")
+                        old = rows.get(num)
+                        if old is None or (row[newest] or 0) >= (old[newest] or 0):
+                            rows[num] = row
+                    elif table == "position":
+                        rows.setdefault((row[0], row[1]), row)
+                    else:
+                        rows.setdefault(row, row)
+            marks = ", ".join("?" * len(widest))
+            mem.executemany(f"INSERT INTO {table} VALUES ({marks})", rows.values())
+        mem.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        mem.commit()
+        mem.execute("PRAGMA query_only=ON")
+        mem.set_authorizer(_authorize)
+        mem.row_factory = sqlite3.Row
+        merged = MeshMap(mem, opened[0].path, SCHEMA_VERSION)
+        merged.label = " + ".join(str(m.path) for m in opened)
+        merged.sources = [m.span() for m in opened]
+    finally:
+        for m in opened:
+            m.close()
+    return merged
+
+
+def run_merged(
+    fn: Callable[[MeshMap], dict[str, Any]],
+    dbs: str | os.PathLike[str] | Iterable[str | os.PathLike[str]] | None = None,
+) -> dict[str, Any]:
+    """Run one analysis on `dbs` read together (`resolve_dbs`); one database is opened as is."""
+    paths = resolve_dbs(dbs)
+    with open_db(paths[0]) if len(paths) == 1 else open_merged(paths) as mm:
+        return fn(mm)
+
+
 # ---------- helpers ---------------------------------------------------------
 
 
@@ -1092,6 +1199,8 @@ class MeshMap:
     def __init__(self, conn: sqlite3.Connection, path: Path, version: int) -> None:
         self.conn = conn
         self.path = path
+        self.label = str(path)  # the `db` results name: this path, or a merge's paths
+        self.sources: list[dict[str, Any]] | None = None  # the databases a merge read
         self.version = version
         self.sessions: list[dict[str, Any]] = self._load_sessions()
         self.our_nodes: frozenset[int] = frozenset(s["our_nodenum"] for s in self.sessions)
@@ -1195,6 +1304,18 @@ class MeshMap:
             self._newest_read = True
         return self._newest
 
+    def span(self) -> dict[str, Any]:
+        """This database's path, frame count and first and last frame times."""
+        r = self._one("SELECT COUNT(*), MIN(rx_time_ms), MAX(rx_time_ms) FROM rx_frame")
+        return {
+            "db": str(self.path),
+            "frames": r[0],
+            "first_ms": r[1],
+            "last_ms": r[2],
+            "first_iso": iso_ms(r[1]),
+            "last_iso": iso_ms(r[2]),
+        }
+
     def _time_ms(self, value: TimeArg, name: str, notes: list[str]) -> int | None:
         if value is None:
             return None
@@ -1241,7 +1362,7 @@ class MeshMap:
 
     def _header(self, w: Window) -> dict[str, Any]:
         return {
-            "db": str(self.path),
+            "db": self.label,
             "schema_version": self.version,
             "since": w.since,
             "until": w.until,
@@ -3799,6 +3920,7 @@ class MeshMap:
             "mode_label": REACH_MODE_LABELS[mode],
             "units": units,
             "precise_distances": precise_distances,
+            "dbs": self.sources or [self.span()],
             "bands": bands_out,
             "tz_offset_min": tz_offset_min,
             "our_position_known": ours is not None,

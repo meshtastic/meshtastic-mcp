@@ -551,7 +551,7 @@ def meshmap_reach(
     tz_offset_min: int | None = None,
     bands_km: list[float] | None = None,
     precise_distances: bool = False,
-    db: str | None = None,
+    db: str | list[str] | None = None,
 ) -> MeshmapReach:
     """Count what reaches us from how far, by local hour and distance band: shows when far
     nodes come in, such as long-range propagation at night.
@@ -572,7 +572,13 @@ def meshmap_reach(
     band, packets, frames and hops, furthest first; no coordinates are returned. Distances
     are rounded to 0.5 `units`, uncertainty at least that, unless `precise_distances`.
 
-    Returns `{mode, mode_label, units, bands: [{label, min, max, min_km, max_km}],
+    `db` may list several databases of our node, or name a directory meaning every
+    meshmap*.db in it: they are read together, each packet (sender, packet id) once, from the
+    database that heard it first, and our position from the newest NodeDB row among them.
+    `dbs` gives each database read with its frame count and first and last frame times.
+
+    Returns `{db, mode, mode_label, units, precise_distances, dbs: [{db, frames, first_ms,
+    last_ms, first_iso, last_iso}], bands: [{label, min, max, min_km, max_km}],
     tz_offset_min, our_position_known, senders_total, packets_total, unplaced_senders, hours:
     [{hour, bands: [{senders, packets, frames, hops_min, hops_median}], unplaced}], senders:
     [{id, short_name, distance_m, distance_uncertainty_m, distance, distance_uncertainty,
@@ -593,18 +599,19 @@ def meshmap_reach(
         precise_distances: Full-precision distances; default False rounds each distance from
             us to 0.5 km (0.5 mi in miles) with an uncertainty of at least that, so several
             of them cannot locate our node.
-        db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
-            /var/lib/meshtasticd/meshmap.db.
+        db: A meshmap database, a directory of meshmap*.db, or a list of them read together;
+            default `$MESHTASTIC_MCP_MESHMAP_DB`, then /var/lib/meshtasticd/meshmap.db.
     """
-    return cast(
-        MeshmapReach,
-        _run(
+    try:
+        result = mm.run_merged(
             lambda m: m.reach(
                 since, until, bands, tz_offset_min, mode, units, bands_km, precise_distances
             ),
             db,
-        ),
-    )
+        )
+    except mm.MeshMapError as exc:
+        raise ToolError(str(exc)) from exc
+    return cast(MeshmapReach, result)
 
 
 @app.tool()

@@ -434,6 +434,16 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   sender with no position, or every sender when our node has none, is `unplaced`. `hours`
   holds all 24 local hours, each per band and unplaced. Hours are this machine's local time (DST included), or UTC plus
   `tz_offset_min` (-720 to 840). No coordinates are returned or printed.
+
+  Reach reads several databases of our node together: `db` a list (CLI `--db a.db --db
+  b.db`), or a directory meaning every `meshmap*.db` in it (sorted; a path given twice counts
+  once). They are merged in memory: each packet (sender, packet id) keeps only the copies of
+  the database that heard it first, NodeDB and `node` rows the newest (`updated_at`,
+  `last_heard`), so our position is the newest NodeDB row's, and positions and sessions every
+  distinct one. A database lacking columns another has reads them as NULL. `dbs` lists each
+  database read (`{db, frames, first_ms, last_ms, first_iso, last_iso}`, one entry for one
+  database), `db` names them joined by " + ", and the CLI prints a "db ...: N frames, first
+  to last" line for each when there are several. Only reach reads several.
 - **Position**: a node's latest position is its newest `position` row in the window, else
   NodeDB's stored one (`source` `position` or `nodedb`); ours is always our NodeDB row.
   `nodes` and `topology` nodes carry it as `position`: degrees, `altitude`, `precision_bits`,
