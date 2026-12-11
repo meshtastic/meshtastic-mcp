@@ -206,9 +206,11 @@ collision and `colliders` lists the copies heard that started near the first err
 collider. `near_misses_by_relay_byte` counts copies
 from relays whose transmission of that packet never arrived intact. `buckets` gives the
 corrupt-to-good ratio per hour; a rising ratio is congestion or interference.
-`relay_snr_implausible: true` means the relay byte as read names a node whose own frames reach
-us 10 dB or more from this frame's SNR (`relay_own_snr_db` vs `snr`): treat that relay as
-doubtful (misread byte or an overlap), though the tool leaves it as read.
+`relay_snr_implausible: true` means no node on the relay byte as read has own frames within
+10 dB of this frame's SNR (`relay_candidate_snrs` vs `snr`; a split byte's nodes each on
+their own cluster): treat that relay as doubtful (misread byte or an overlap), though the
+tool leaves it as read. `relay_snr_note` "fits <id>, the other node on 0x<byte>" means the
+frame came from the other node sharing the byte, not a misread.
 
 ### Unknown hops and old firmware
 - `meshmap_traceroutes(unknown_only=True)` lists the trips with unknown hops; the node on

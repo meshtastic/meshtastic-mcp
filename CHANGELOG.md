@@ -86,8 +86,9 @@ All notable changes are documented here. Format loosely follows
   against the threshold and the runner-up's distance ratio, and count nowhere else; header errors and rows with no bytes (a failed
   radio read) are only counted. `header_valid` means only that the LoRa PHY header passed its
   CRC (the length is right), never that the 16-byte mesh header is; the CLI says "PHY header
-  ok". `relay_snr_implausible` flags a frame whose relay byte as read names a node that
-  reaches us 10 dB or more away from the frame's SNR, a misread byte or an overlap; the
+  ok". `relay_snr_implausible` flags a frame whose SNR lies 10 dB or more from the own SNR
+  of every node on its relay byte as read (each node of a split byte on its own cluster), a
+  misread byte or an overlap; `relay_snr_note` names another node on the byte that fits. The
   attribution is left as read.
   `meshmap_relays` adds `corrupt_copies` per relay byte. Databases without `rx_corrupt` or
   `rx_frame.payload` still read.

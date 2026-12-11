@@ -435,9 +435,13 @@ Parameters: `match_window_s` (default 60, CLI `--match-window-s`), `max_error_fr
 - **Relay SNR** (matched, and unverified with a header as read): `relay_resolved_id` is the
   node the relay byte as read resolves to, as in `meshmap_relays`; `relay_own_snr_db` the
   median SNR of the good frames that node transmitted in the window (null when it sent none
-  we heard). `relay_snr_implausible` is true when the frame's SNR lies at least 10 dB from it:
-  the byte is misread, or a stronger signal overlapped. Null without both. A hint only; the
-  relay attribution is left as read.
+  we heard). `relay_candidate_snrs` lists every node on the byte with such an own SNR, that
+  node first; on a split byte each node's frames are its own cluster's. `relay_snr_implausible`
+  is true when the frame's SNR lies at least 10 dB from every one of them: the byte is
+  misread, or a stronger signal overlapped. Null without the frame's SNR or any candidate's.
+  When the resolved node does not fit but another does, the frame is not flagged and
+  `relay_snr_note` says "fits <id>, the other node on 0x<byte>" (CLI: "relay SNR fits ...").
+  A hint only; the relay attribution is left as read.
 - **Blocks**: from the session's spreading factor (SF), bandwidth, coding rate (CR) and
   preamble, in LoRa explicit-header framing. A symbol lasts Ts = 2^SF / BW; low data rate
   optimisation (DE) is on when Ts > 16 ms. The preamble lasts (preamble + 4.25) Ts. Block 0

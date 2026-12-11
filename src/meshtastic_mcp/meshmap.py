@@ -56,8 +56,8 @@ TABLES = (
 )
 CLUSTER_GAP_DB = 10.0  # a gap this wide in one relay byte's SNRs suggests two nodes
 SPLIT_TOLERANCE_DB = 3.0  # a candidate's own SNR this close to a cluster's mean claims it
-# A CRC-failed frame whose relay byte as read names a node whose own median SNR lies this far
-# from the frame's SNR: the byte is wrong, or something stronger overlapped.
+# A CRC-failed frame whose SNR lies this far from the own median SNR of every node on its relay
+# byte as read: the byte is wrong, or something stronger overlapped.
 RELAY_SNR_IMPLAUSIBLE_DB = 10.0
 # Two candidates' own SNRs at least this far apart tell their copies apart one by one: each copy
 # goes to the candidate whose own SNR is nearest, when within SPLIT_TOLERANCE_DB of it.
@@ -3737,22 +3737,42 @@ class MeshMap:
     def _relay_snr_check(
         e: dict[str, Any], resolver: _Resolver, own: dict[int, list[float]]
     ) -> dict[str, Any]:
-        """Whether a corrupt frame's SNR fits the node its relay byte as read resolves to: its
-        own median SNR (frames it transmitted in the window) at least RELAY_SNR_IMPLAUSIBLE_DB
-        away means the byte is wrong or something stronger overlapped. Attribution is unchanged."""
+        """Whether a corrupt frame's SNR fits a node on its relay byte as read. Each candidate
+        on the byte is tested on its own median SNR (frames attributed to it in the window, so
+        a split byte's clusters stay apart): within RELAY_SNR_IMPLAUSIBLE_DB of the frame's
+        fits. Implausible only when no candidate with an own SNR fits: the byte is wrong or
+        something stronger overlapped. Attribution is unchanged."""
         if e["tier"] == "matched":
             byte = e["relay_byte"]
         else:
             byte = None if e["maybe"] is None else e["maybe"]["relay_byte"]
-        node = None if byte is None else resolver.resolve(byte)["resolved"]
-        snrs = own.get(node, []) if node is not None else []
-        median = round(statistics.median(snrs), 2) if snrs else None
+        res = None if byte is None else resolver.resolve(byte)
+        node = None if res is None else res["resolved"]
+        tested: list[tuple[int, float]] = []
+        if res is not None:
+            others = [c["nodenum"] for c in res["candidates"] if c["nodenum"] != node]
+            for num in ([node] if node is not None else []) + others:
+                if own.get(num):
+                    tested.append((num, round(statistics.median(own[num]), 2)))
+        median = next((m for num, m in tested if num == node), None)
+        implausible: bool | None = None
+        note: str | None = None
+        if e["snr"] is not None and tested:
+            fits = sorted(
+                (abs(e["snr"] - m), num)
+                for num, m in tested
+                if abs(e["snr"] - m) < RELAY_SNR_IMPLAUSIBLE_DB
+            )
+            implausible = not fits
+            if fits and all(num != node for _, num in fits):
+                other = "the other node" if node is not None else "a node"
+                note = f"fits {node_id(fits[0][1])}, {other} on 0x{byte:02x}"
         return {
             "relay_resolved_id": node_id(node),
             "relay_own_snr_db": median,
-            "relay_snr_implausible": None
-            if median is None or e["snr"] is None
-            else abs(e["snr"] - median) >= RELAY_SNR_IMPLAUSIBLE_DB,
+            "relay_candidate_snrs": [{"id": node_id(n), "own_snr_db": m} for n, m in tested],
+            "relay_snr_implausible": implausible,
+            "relay_snr_note": note,
         }
 
     def _colliders(

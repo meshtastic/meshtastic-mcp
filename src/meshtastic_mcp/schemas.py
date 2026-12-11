@@ -1401,6 +1401,11 @@ MeshmapHeaderAsRead = TypedDict(
 )
 
 
+class MeshmapRelayCandidateSnr(TypedDict):
+    id: str
+    own_snr_db: Annotated[float, Field(description="its median SNR over its own frames")]
+
+
 class MeshmapCorruptFrame(TypedDict):
     tier: Literal["matched", "unverified"]
     rx_time_ms: int
@@ -1484,12 +1489,26 @@ class MeshmapCorruptFrame(TypedDict):
         float | None,
         Field(description="that node's median SNR over frames it transmitted in the window"),
     ]
+    relay_candidate_snrs: Annotated[
+        list[MeshmapRelayCandidateSnr],
+        Field(
+            description="every node on the relay byte with an own SNR, relay_resolved_id first:"
+            " its median over frames attributed to it (a split byte's clusters apart)"
+        ),
+    ]
     relay_snr_implausible: Annotated[
         bool | None,
         Field(
-            description="the frame's snr is at least 10 dB from relay_own_snr_db: the byte is"
-            " wrong, or something stronger overlapped; attribution is unchanged. Null without"
-            " both values"
+            description="the frame's snr is at least 10 dB from every relay_candidate_snrs"
+            " entry: the byte is wrong, or something stronger overlapped; attribution is"
+            " unchanged. Null without the frame's snr or any candidate's"
+        ),
+    ]
+    relay_snr_note: Annotated[
+        str | None,
+        Field(
+            description="when relay_resolved_id does not fit but another node on the byte"
+            ' does: "fits <id>, the other node on 0x<byte>"'
         ),
     ]
     best_error_fraction: NotRequired[

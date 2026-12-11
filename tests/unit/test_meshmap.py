@@ -4078,8 +4078,74 @@ def test_a_relay_byte_whose_node_never_sounds_like_the_frame_is_flagged(
     assert f["relay_snr_implausible"] is implausible
     if implausible is not None:
         assert (f["relay_resolved_id"], f["relay_own_snr_db"]) == ("!222200a1", -5.0)
+        assert f["relay_candidate_snrs"] == [{"id": "!222200a1", "own_snr_db": -5.0}]
+    assert f["relay_snr_note"] is None
     if f["tier"] == "matched" and dt == 130_000:
         assert (f["relay_byte"], f["relay_byte_seen"]) == (0xA1, True)
+
+
+def _f0_corrupt_db(path: Path, snr: float, proof: bool = True) -> Path:
+    """The field 0xf0 byte (`_field_f0_db`, 88f0's reply copy unnamed so d8ac resolves the
+    byte by traceroute) plus one CRC-failed frame read as relayed by 0xf0 at `snr`."""
+    _field_f0_db(path, n2_traced=False, proof=proof)
+    conn = sqlite3.connect(path)
+    raw = _frame(ORIG, 0x77, 3, 1, 0xF0, _payload(5))
+    conn.execute(
+        "INSERT INTO rx_corrupt VALUES (?, ?, ?, -125, NULL, -7, 1, ?)",
+        (T0 + 250, len(raw), snr, raw),
+    )
+    conn.commit()
+    conn.close()
+    return path
+
+
+F0_FITS_88F0 = "fits !e66788f0, the other node on 0xf0"
+
+
+@pytest.mark.parametrize(
+    ("proof", "snr", "implausible", "note"),
+    [
+        (True, -20.75, False, F0_FITS_88F0),  # the field near miss: 88f0's -19.5 fits
+        (True, -9.75, False, F0_FITS_88F0),  # 9.75 dB from 88f0
+        (True, -9.5, True, None),  # 10 dB from 88f0, 15.75 dB from d8ac: neither fits
+        (True, -6.5, True, None),
+        (True, 6.0, False, None),  # d8ac, the node the byte resolves to, fits
+        (False, -20.75, True, None),  # no proven split: the weak copies are not 88f0's
+    ],
+)
+def test_a_split_relay_byte_tests_the_frame_against_each_node_on_it(
+    tmp_path, proof, snr, implausible, note
+) -> None:
+    """Guards the relay SNR hint on a proven split byte, the field case: 0xf0 resolves to d8ac
+    (own median +6.25 dB), but its weak cluster is 88f0's (-19.5 dB). A corrupt frame via 0xf0
+    at -20.75 dB fits 88f0: not flagged, and the hint names it. Flagged only when it is 10 dB
+    or more from both. Without the proof the byte is not split, 88f0 has no own SNR, and the
+    frame is tested against d8ac alone."""
+    _, frames = _corrupt_frames(_f0_corrupt_db(tmp_path / "f0.db", snr, proof))
+    [f] = frames.values()
+    assert (f["relay_resolved_id"], f["relay_own_snr_db"]) == ("!0e807cf0", 6.25)
+    assert (f["relay_snr_implausible"], f["relay_snr_note"]) == (implausible, note)
+    split = [{"id": "!0e807cf0", "own_snr_db": 6.25}, {"id": "!e66788f0", "own_snr_db": -19.5}]
+    assert f["relay_candidate_snrs"] == (split if proof else split[:1])
+
+
+def test_cli_says_which_node_on_a_split_byte_fits(tmp_path, capsys) -> None:
+    """Guards `meshmap corrupt` on a split byte: a frame that fits the other node says so and
+    is not flagged; one that fits neither is flagged with both nodes' own SNRs."""
+    from meshtastic_mcp import __main__ as cli
+
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "corrupt", "--db", str(_f0_corrupt_db(tmp_path / "a.db", -20.75))])
+    out = capsys.readouterr().out
+    assert "  relay SNR fits !e66788f0, the other node on 0xf0" in out
+    assert "IMPLAUSIBLE" not in out
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "corrupt", "--db", str(_f0_corrupt_db(tmp_path / "b.db", -6.5))])
+    out = capsys.readouterr().out
+    assert (
+        "RELAY SNR IMPLAUSIBLE: !0e807cf0 reaches us at +6.25 dB, this frame -6.5 dB,"
+        " !e66788f0 at -19.5 dB" in out
+    )
 
 
 def test_cli_flags_an_implausible_relay_snr(tmp_path, capsys) -> None:

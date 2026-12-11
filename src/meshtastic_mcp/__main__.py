@@ -671,12 +671,18 @@ def _fmt_fspl(k: dict) -> str:
 
 
 def _relay_snr_flag(f: dict) -> str:
+    if f["relay_snr_note"]:
+        return f"  relay SNR {f['relay_snr_note']}"
     if not f["relay_snr_implausible"]:
         return ""
-    return (
-        f"  RELAY SNR IMPLAUSIBLE: {f['relay_resolved_id']} reaches us at"
-        f" {f['relay_own_snr_db']:+g} dB, this frame {f['snr']:+g} dB"
+    heard = [c for c in f["relay_candidate_snrs"] if c["id"] != f["relay_resolved_id"]]
+    others = "".join(f", {c['id']} at {c['own_snr_db']:+g} dB" for c in heard)
+    named = (
+        f"{f['relay_resolved_id']} reaches us at {f['relay_own_snr_db']:+g} dB"
+        if f["relay_own_snr_db"] is not None
+        else "no node on its byte fits"
     )
+    return f"  RELAY SNR IMPLAUSIBLE: {named}, this frame {f['snr']:+g} dB{others}"
 
 
 def _meshmap_text(cmd: str, r: dict) -> None:
