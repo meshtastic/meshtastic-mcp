@@ -1676,14 +1676,19 @@ class MeshMap:
         until: TimeArg = None,
         limit: int = DEFAULT_LIMIT,
         unknown_only: bool = False,
+        per_copy: bool = False,
     ) -> dict[str, Any]:
+        """Traceroutes grouped by trip (one request and its replies), newest first; with
+        `per_copy`, each copy heard as well."""
         _check_limit(limit)
         w = self.window(since, until)
         ours = self.our_nodes
         copies: dict[tuple[int, int, int], dict[str, Any]] = {}
+        trips: dict[tuple[int, int], dict[str, Any]] = {}
         for path in self._paths(w):
             row = path["_row"]
             key = (row["rx_time_ms"], row["sender"], row["packet_id"])
+            self._trip(trips, path, key)
             tr = copies.get(key)
             if tr is None:
                 tr = copies[key] = {
@@ -1720,16 +1725,90 @@ class MeshMap:
                 "origin_self": path["origin"] in ours,
                 "hops": hops,
             }
-        out = [t for t in copies.values() if t["unknown_hops"] or not unknown_only]
-        out.reverse()
-        return {
+        trip_list = []
+        for t in trips.values():
+            t.pop("_copies")
+            ranks = t.pop("_rank")
+            for way in ("forward", "back"):
+                t[way] = ranks[way][1] if way in ranks else None
+            t["unknown_hops"] = sum(
+                h["unknown"] for way in ("forward", "back") for h in t[way] or []
+            )
+            if t["unknown_hops"] or not unknown_only:
+                trip_list.append(t)
+        trip_list.sort(key=lambda t: -t["last_ms"])
+        out = {
             **self._header(w),
             "unknown_only": unknown_only,
-            "total": len(out),
-            "truncated": len(out) > limit,
-            "traceroutes": out[:limit],
+            "total": len(trip_list),
+            "truncated": len(trip_list) > limit,
+            "trips": trip_list[:limit],
             "notes": self._notes(w),
         }
+        if per_copy:
+            each = [t for t in copies.values() if t["unknown_hops"] or not unknown_only]
+            each.reverse()
+            out["copies_total"] = len(each)
+            out["copies"] = each[:limit]
+        return out
+
+    def _trip(
+        self,
+        trips: dict[tuple[int, int], dict[str, Any]],
+        path: dict[str, Any],
+        copy: tuple[int, int, int],
+    ) -> None:
+        """Fold one direction of one traceroute copy into its trip: the requester and the
+        request's packet id, shared by the request's copies and its replies'. Each route kept
+        is the fullest seen: the forward route from a reply (which carries it complete) over a
+        request copy, then the most hops, then the most known."""
+        row, ours = path["_row"], self.our_nodes
+        reply = row["request_id"] != 0
+        origin, target = (
+            (row["destination"], row["sender"]) if reply else (row["sender"], row["destination"])
+        )
+        request_id = row["request_id"] if reply else row["packet_id"]
+        t = trips.get((origin, request_id))
+        if t is None:
+            t = trips[(origin, request_id)] = {
+                "origin": origin,
+                "origin_id": node_id(origin),
+                "origin_self": origin in ours,
+                "destination": target,
+                "destination_id": node_id(target),
+                "destination_self": target in ours,
+                "request_id": request_id,
+                "answered": False,
+                "copies": 0,
+                "request_copies": 0,
+                "reply_copies": 0,
+                "first_ms": row["rx_time_ms"],
+                "last_ms": row["rx_time_ms"],
+                "_copies": set(),
+                "_rank": {},
+            }
+        if copy not in t["_copies"]:
+            t["_copies"].add(copy)
+            t["copies"] += 1
+            t["reply_copies" if reply else "request_copies"] += 1
+            t["answered"] = t["answered"] or reply
+            t["last_ms"] = row["rx_time_ms"]  # paths come oldest first
+        if path["direction"] is None:
+            return
+        hops = [
+            {
+                "nodenum": h["nodenum"],
+                "node_id": node_id(h["nodenum"]),
+                "snr_db": h["snr_db"],
+                "unknown": h["nodenum"] is None,
+                "self": h["nodenum"] in ours,
+            }
+            for h in path["hops"]
+        ]
+        way = "forward" if path["direction"] == 0 else "back"
+        rank = (reply, len(hops), sum(not h["unknown"] for h in hops))
+        if way not in t["_rank"] or rank > t["_rank"][way][0]:
+            t["_rank"][way] = (rank, hops)
 
     def topology(self, since: TimeArg = None, until: TimeArg = None) -> dict[str, Any]:
         """Our node, the neighbours we hear transmit, and the origins they carry, as a graph."""

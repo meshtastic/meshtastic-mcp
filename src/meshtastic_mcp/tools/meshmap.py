@@ -181,32 +181,38 @@ def meshmap_traceroutes(
     until: str | int | None = None,
     limit: int = 50,
     unknown_only: bool = False,
+    per_copy: bool = False,
     db: str | None = None,
 ) -> MeshmapTraceroutes:
-    """List the traceroute copies a MeshMap database heard, newest first, with their routes.
+    """List the traceroutes a MeshMap database heard, one per trip, newest first.
 
-    Each copy carries its forward route (`towards`) and, for a reply, its return route
-    (`back`), each starting at its origin node. An `unknown` hop is a relay that forwarded
-    without adding itself, usually firmware too old to; `snr_db` was measured by that hop.
-    `*_self` and a hop's `self` mark our own node.
+    A trip is one request (its origin and packet id) and the replies to it. Each gives
+    `answered`, how many request and reply copies we heard, and the fullest `forward` route
+    (origin -> destination: a reply's, which carries it complete, else a request copy's) and
+    `back` route (destination -> origin, from the replies). An `unknown` hop is a relay that
+    forwarded without adding itself, usually firmware too old to; `snr_db` was measured by
+    that hop. `*_self` and a hop's `self` mark our own node. `per_copy` adds every copy heard,
+    each with its own `towards` and `back` routes.
 
-    Returns `{total, truncated, traceroutes: [{rx_time_ms, sender_id, sender_self,
-    destination_id, destination_self, packet_id, request_id, is_reply, towards: {origin_id,
-    origin_self, hops: [{nodenum, node_id, snr_db, unknown, self}]}, back, unknown_hops}],
-    notes}`.
+    Returns `{total, truncated, trips: [{origin_id, origin_self, destination_id,
+    destination_self, request_id, answered, copies, request_copies, reply_copies, first_ms,
+    last_ms, forward: [{nodenum, node_id, snr_db, unknown, self}], back, unknown_hops}],
+    copies_total, copies: [{rx_time_ms, sender_id, packet_id, request_id, is_reply, towards:
+    {origin_id, hops}, back, unknown_hops}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
             (no zone = UTC) or epoch ms; omit for the first frame.
         until: Window end, in the same forms; omit for the newest frame.
-        limit: Most copies to return (1-1000).
-        unknown_only: Only copies with at least one unknown hop.
+        limit: Most trips (and copies) to return (1-1000).
+        unknown_only: Only trips (and copies) with at least one unknown hop.
+        per_copy: Also list every traceroute copy heard.
         db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
             /var/lib/meshtasticd/meshmap.db.
     """
     return cast(
         MeshmapTraceroutes,
-        _run(lambda m: m.traceroutes(since, until, limit, unknown_only), db),
+        _run(lambda m: m.traceroutes(since, until, limit, unknown_only, per_copy), db),
     )
 
 

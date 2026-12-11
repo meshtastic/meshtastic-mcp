@@ -50,7 +50,7 @@ authorizer that allows only SELECT; a live database in WAL mode reads while mesh
 | `meshmap_nodes` | `meshmap nodes` | One entry per sender other than us: first and last heard, frames originated, direct receptions with SNR and RSSI, decode failures, packets and undecoded packets with `all_undecoded`, role and hardware model, `hop_start` values (null: a pre-2.3 sender), `neighbour` with the frames it `transmitted` to us by how we know, `relayed_copies` and `origin_hops`. Relays whose own packets never reach us are listed too. |
 | `meshmap_links` | `meshmap links` | Directed links with evidence `direct` (sender heard with no hops taken), `relay` (last relay of a relayed frame, named by its relay byte) or `traceroute` (consecutive route hops), each with sample count and SNR. |
 | `meshmap_relays` | `meshmap relays` | One entry per relay byte: candidate nodes and roles, collision evidence, copies split into first (and sole), redundant (and redundant after a strong copy) and self echoes, matched CRC-failed copies (`corrupt_copies`), median delay behind the first copy, SNR, hop limit left, airtime of all and of redundant copies. |
-| `meshmap_traceroutes` | `meshmap traceroutes` | Each traceroute copy with its forward and return routes from their origin, unknown hops marked, per-hop SNR. |
+| `meshmap_traceroutes` | `meshmap traceroutes` | Traceroutes grouped by trip (requester and request id): answered or not, copies heard, forward and return routes with the SNR at each hop, unknown hops marked. `per_copy` (`--per-copy`) adds every copy. |
 | `meshmap_topology` | `meshmap topology` | A graph: `nodes` (kind `self`, `neighbour`, `ambiguous_neighbour`, `origin`, with role, hardware and names) and `links` (`neighbour` → self with inbound SNR, outbound SNR, frame counts, self echoes and collision evidence; `path` origin → neighbour with count and hops used). |
 | `meshmap_link_quality` | `meshmap link-quality` | One entry per neighbour heard transmitting, best first: SNR and RSSI statistics, saturation, margin over the decode floor, copies below the nominal floor, direct delivery, outbound SNR and asymmetry. |
 | `meshmap_noise_floor` | `meshmap noise-floor` | RSSI − SNR over weak copies, overall and per time bucket. `snr_below` (default −3 dB, CLI `--snr-below`) and `bucket_s` (default 3600, 60-604800, CLI `--bucket-s`). |
@@ -160,6 +160,13 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   that never relayed a copy attributed to it. A neighbour link's `outbound_snr` is the SNR a traceroute hop recorded
   at that neighbour right after our node: how it heard us. Without a session row our node is
   the placeholder `self`.
+- **Trip**: one traceroute request (its requester and packet id) and the replies to it, which
+  carry that id as `request_id`. `answered` is true when we heard a reply copy. `forward` is
+  the fullest route seen from the requester to the destination: a reply's, which carries the
+  forward route complete, over a request copy's, then the most hops, then the most known hops.
+  `back` is the fullest return route from the replies. Each hop's `snr_db` is what that hop's
+  node measured from the one before; null for an unknown hop. `unknown_only` keeps trips
+  with an unknown hop on either route.
 - **Extra copies**: per (sender, packet id), every LoRa copy after the first; every copy of
   our own packet is an echo and counts apart. MQTT frames are left out.
 - **First / redundant copy**: per (sender, packet id), the earliest LoRa copy we heard is the

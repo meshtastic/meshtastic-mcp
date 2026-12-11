@@ -150,8 +150,10 @@ from relays whose transmission of that packet never arrived intact. `buckets` gi
 corrupt-to-good ratio per hour; a rising ratio is congestion or interference.
 
 ### Unknown hops and old firmware
-- `meshmap_traceroutes(unknown_only=True)` lists the routes with unknown hops; the node on
-  each side of the null brackets the old relay.
+- `meshmap_traceroutes(unknown_only=True)` lists the trips with unknown hops; the node on
+  each side of the null brackets the old relay. A trip groups a request and its replies:
+  `answered`, copies heard, and the fullest forward and return routes with the SNR at each
+  hop. `per_copy=True` adds each copy's own routes.
 - `meshmap_nodes()` entries with `pre_2_3: true` are pre-2.3 senders.
 - Which relay bytes carried the copies whose routes have unknown hops:
   ```sql

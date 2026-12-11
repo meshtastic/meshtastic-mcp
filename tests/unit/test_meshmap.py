@@ -374,8 +374,9 @@ def test_relays_without_a_session_row_have_no_airtime_or_self_echoes(no_session_
 
 def test_traceroutes_decode_both_directions_and_mark_unknown_hops(mm_db) -> None:
     with meshmap.open_db(mm_db) as db:
-        r = db.traceroutes()
-    reply, request = r["traceroutes"]
+        r = db.traceroutes(per_copy=True)
+    reply, request = r["copies"]
+    assert r["copies_total"] == 2
     assert (request["packet_id"], request["is_reply"], request["back"]) == (400, False, None)
     assert request["towards"]["origin"] == A
     assert [h["nodenum"] for h in request["towards"]["hops"]] == [R2, R1]
@@ -398,8 +399,72 @@ def test_traceroutes_decode_both_directions_and_mark_unknown_hops(mm_db) -> None
 
 def test_traceroutes_unknown_only_keeps_copies_with_unknown_hops(mm_db) -> None:
     with meshmap.open_db(mm_db) as db:
-        r = db.traceroutes(unknown_only=True)
-    assert [t["packet_id"] for t in r["traceroutes"]] == [401]
+        r = db.traceroutes(unknown_only=True, per_copy=True)
+        assert "copies" not in db.traceroutes()
+    assert [t["packet_id"] for t in r["copies"]] == [401]
+    assert [(t["origin"], t["request_id"]) for t in r["trips"]] == [(A, 400)]
+
+
+# A second copy of A's request 400, heard after it went on through X2 (route R2, R1, X2), and
+# X1's own request to T that also has packet id 400, never answered.
+TRIP_HOPS = [
+    *HOPS,
+    (20500, A, 400, 0, 0, R2, 20),
+    (20500, A, 400, 0, 1, R1, -8),
+    (20500, A, 400, 0, 2, X2, 0),
+    (30000, X1, 400, 0, 0, R1, 4),
+]
+TRIP_REPORTS = [*REPORTS, (20500, A, T, 400, 0), (30000, X1, T, 400, 0)]
+
+
+def test_traceroutes_group_copies_by_requester_and_request_id(tmp_path) -> None:
+    """Guards trip grouping: A's two request copies and T's reply share one trip (origin A,
+    request 400), and X1's request with the same packet id is a trip of its own. The forward
+    route is the reply's, which carries it complete, over an equally long request copy's; the
+    return route comes from the reply, and the SNR at each hop is kept."""
+    db = _build(tmp_path / "trips.db", hops=TRIP_HOPS, reports=TRIP_REPORTS)
+    with meshmap.open_db(db) as m:
+        r = m.traceroutes()
+        unknown = m.traceroutes(unknown_only=True)
+    assert (r["total"], r["truncated"]) == (2, False)
+    other, trip = r["trips"]
+    assert (other["origin"], other["destination"], other["request_id"]) == (X1, T, 400)
+    assert (other["answered"], other["copies"], other["back"]) == (False, 1, None)
+    assert [(h["nodenum"], h["snr_db"]) for h in other["forward"]] == [(R1, 1.0)]
+
+    assert (trip["origin"], trip["destination"], trip["request_id"]) == (A, T, 400)
+    assert (trip["origin_id"], trip["destination_id"]) == ("!11110001", "!77770077")
+    assert (trip["answered"], trip["copies"]) == (True, 3)
+    assert (trip["request_copies"], trip["reply_copies"]) == (2, 1)
+    assert (trip["first_ms"], trip["last_ms"]) == (T0 + 20000, T0 + 21000)
+    assert [(h["nodenum"], h["snr_db"]) for h in trip["forward"]] == [
+        (R2, 5.0),
+        (R1, -2.0),
+        (T, 3.0),
+    ]
+    assert [(h["nodenum"], h["snr_db"]) for h in trip["back"]] == [(None, None), (R1, 4.0)]
+    assert trip["unknown_hops"] == 1
+    assert [t["origin"] for t in unknown["trips"]] == [A]
+
+
+def test_cli_prints_one_block_per_trip(tmp_path, capsys) -> None:
+    """Guards the CLI: `meshmap traceroutes` prints each trip's header, then its forward and
+    return routes with the SNR each hop measured; `--per-copy` adds each copy."""
+    from meshtastic_mcp import __main__ as cli
+
+    db = _build(tmp_path / "trips.db", hops=TRIP_HOPS, reports=TRIP_REPORTS)
+    with pytest.raises(SystemExit) as exit_:
+        cli.main(["meshmap", "traceroutes", "--db", str(db)])
+    assert exit_.value.code == 0
+    out = capsys.readouterr().out
+    assert "!11110001 -> !77770077  request 400  answered  copies 3 (request 2, reply 1)" in out
+    assert "forward !11110001 > !333300b2 (+5.0 dB) > !222200a1 (-2.0 dB) > !77770077" in out
+    assert "back    !77770077 > ? (?) > !222200a1 (+4.0 dB)" in out
+    assert "!444400c3 -> !77770077  request 400  unanswered  copies 1" in out
+    assert "copy " not in out
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "traceroutes", "--per-copy", "--db", str(db)])
+    assert "copy 401 back    !77770077 ? !222200a1" in capsys.readouterr().out
 
 
 # ---------- time windows -----------------------------------------------------
@@ -1759,7 +1824,7 @@ def test_redundancy_counts_extra_copies_apart_from_our_echoes(mm_db) -> None:
 
 def test_traceroute_rows_mark_our_own_node(bytes_db) -> None:
     with meshmap.open_db(bytes_db) as db:
-        tr = db.traceroutes()["traceroutes"]
+        tr = db.traceroutes(per_copy=True)["copies"]
         links = db.links()["links"]
     reply = next(t for t in tr if t["packet_id"] == 501)
     assert (reply["sender_self"], reply["destination_self"]) == (False, True)
@@ -2333,6 +2398,7 @@ def _call(server, name: str, args: dict):
         ("meshmap_links", {}),
         ("meshmap_relays", {}),
         ("meshmap_traceroutes", {"unknown_only": True}),
+        ("meshmap_traceroutes", {"per_copy": True}),
         ("meshmap_query", {"sql": "SELECT * FROM remote_report"}),
     ],
 )

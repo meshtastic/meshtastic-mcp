@@ -743,11 +743,43 @@ class MeshmapTraceroute(TypedDict):
     unknown_hops: int
 
 
+class MeshmapTrip(TypedDict):
+    origin: Annotated[int, Field(description="the requester")]
+    origin_id: str
+    origin_self: bool
+    destination: Annotated[int, Field(description="the node traced")]
+    destination_id: str
+    destination_self: bool
+    request_id: Annotated[int, Field(description="the request's packet id")]
+    answered: Annotated[bool, Field(description="a reply copy was heard")]
+    copies: Annotated[int, Field(description="copies heard: request_copies + reply_copies")]
+    request_copies: int
+    reply_copies: int
+    first_ms: int
+    last_ms: int
+    forward: Annotated[
+        list[MeshmapHop] | None,
+        Field(
+            description="origin -> destination, the fullest seen (a reply's, else a request"
+            " copy's); each hop's snr_db was measured by that hop; null when none recorded"
+        ),
+    ]
+    back: Annotated[
+        list[MeshmapHop] | None,
+        Field(description="destination -> origin, from the replies; null when none recorded"),
+    ]
+    unknown_hops: Annotated[int, Field(description="unknown hops in forward and back")]
+
+
 class MeshmapTraceroutes(_MeshmapWindow):
     """`meshmap_traceroutes` result."""
 
     unknown_only: bool
-    traceroutes: list[MeshmapTraceroute]
+    trips: list[MeshmapTrip]
+    copies_total: NotRequired[Annotated[int, Field(description="with per_copy")]]
+    copies: NotRequired[
+        Annotated[list[MeshmapTraceroute], Field(description="with per_copy: each copy heard")]
+    ]
 
 
 class MeshmapGraphNode(TypedDict):

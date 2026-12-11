@@ -625,6 +625,10 @@ def _fmt_snr(stats: dict | None) -> str:
     return "-" if not stats else f"{stats['mean']:+.1f} dB (n={stats['n']})"
 
 
+def _fmt_hop_snr(snr: float | None) -> str:
+    return "?" if snr is None else f"{snr:+.1f} dB"
+
+
 def _meshmap_text(cmd: str, r: dict) -> None:
     for note in r.get("notes", []):
         print(f"note: {note}")
@@ -750,13 +754,27 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 f"direct {p['direct_copies']}  relays {relays}{'  (ours)' if p['self'] else ''}"
             )
     elif cmd == "traceroutes":
-        for t in r["traceroutes"]:
+        from meshtastic_mcp.meshmap import iso_ms
+
+        for t in r["trips"]:
+            print(
+                f"  {t['origin_id']} -> {t['destination_id']}  request {t['request_id']}  "
+                f"{'answered' if t['answered'] else 'unanswered'}  copies {t['copies']} "
+                f"(request {t['request_copies']}, reply {t['reply_copies']})  "
+                f"{iso_ms(t['last_ms'])}"
+            )
+            for way, start in (("forward", t["origin_id"]), ("back", t["destination_id"])):
+                if t[way] is not None:
+                    hops = " > ".join(
+                        f"{h['node_id'] or '?'} ({_fmt_hop_snr(h['snr_db'])})" for h in t[way]
+                    )
+                    print(f"    {way:<7} {start} > {hops}")
+        for c in r.get("copies", []):
             for way in ("towards", "back"):
-                route = t[way]
-                if route is None:
-                    continue
-                hops = " ".join(h["node_id"] or "?" for h in route["hops"])
-                print(f"  {t['packet_id']} {way:<7} {route['origin_id']} {hops}")
+                route = c[way]
+                if route is not None:
+                    hops = " ".join(h["node_id"] or "?" for h in route["hops"])
+                    print(f"  copy {c['packet_id']} {way:<7} {route['origin_id']} {hops}")
     elif cmd == "corrupt":
         t, p = r["tiers"], r["patterns"]
         print(
@@ -819,7 +837,9 @@ def _cmd_meshmap(args) -> int:
             result = mm.run(lambda m: m.query(args.sql, args.limit), args.db)
         elif cmd == "traceroutes":
             result = mm.run(
-                lambda m: m.traceroutes(args.since, args.until, args.limit, args.unknown_only),
+                lambda m: m.traceroutes(
+                    args.since, args.until, args.limit, args.unknown_only, args.per_copy
+                ),
                 args.db,
             )
         elif cmd == "topology":
@@ -1143,7 +1163,10 @@ def main(argv=None) -> None:
             m.add_argument("packet_id", help="a number or 0x...")
         if name == "traceroutes":
             m.add_argument(
-                "--unknown-only", action="store_true", help="only copies with unknown hops"
+                "--unknown-only", action="store_true", help="only trips with unknown hops"
+            )
+            m.add_argument(
+                "--per-copy", action="store_true", help="also list every traceroute copy heard"
             )
         if name == "query":
             m.add_argument("sql", help="one SELECT or WITH ... SELECT statement")
