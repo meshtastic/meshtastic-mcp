@@ -427,8 +427,9 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   and 40 km, or 6 and 25 mi; `bands_km` gives them in km, with units km only): `label`
   "<10 km", "10-40 km", ">=40 km" with `min` inclusive and `max` exclusive, and `min_km` /
   `max_km` the same in km. A sender carries `distance_m` / `distance_uncertainty_m` in metres
-  and `distance` / `distance_uncertainty` in `units`; the CLI prints it in `units`, rounded to
-  its uncertainty as in topology. `band_uncertain` is true when `distance` ±
+  and `distance` / `distance_uncertainty` in `units`, rounded to 0.5 `units` unless
+  `precise_distances` (Distance privacy below); the CLI prints it in `units`, rounded to its
+  uncertainty as in topology. `band_uncertain` is true when `distance` ±
   `distance_uncertainty` crosses an edge. A
   sender with no position, or every sender when our node has none, is `unplaced`. `hours`
   holds all 24 local hours, each per band and unplaced. Hours are this machine's local time (DST included), or UTC plus
@@ -453,9 +454,18 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   `distance_note` reads "same or adjacent precision cell": the two are only known to be within
   the uncertainty of each other (at 13 bits, four nodes can share one cell's centre). The CLI
   then prints "within ~4 km", and otherwise rounds the distance to the uncertainty's first
-  significant figure ("1.1 km ±0.5"); the JSON keeps the raw numbers. `link_quality` measures
-  from our position to each neighbour's, `topology` along each link with both ends placed;
-  `position_source` names each end's source.
+  significant figure ("1.1 km ±0.5"). `link_quality` measures from our position to each
+  neighbour's, `topology` along each link with both ends placed; `position_source` names each
+  end's source.
+- **Distance privacy**: several precise distances from us to placed nodes locate our node, so
+  `link_quality`, `topology` and `reach` round every distance by default: `distance_m` to
+  0.5 km (0.5 mi in reach's miles), `distance_uncertainty_m` up to a multiple of that and at
+  least it ("2.0 km ±0.5"). Path loss is computed from the rounded figures. `distance_note`
+  still says what the precise figures do, and reach places bands from them.
+  `precise_distances: true` (CLI `--precise`) gives the full figures; each result's
+  `precise_distances` says which it holds. `mobility`'s `moved_m` and `allowed_m` are between
+  one node's own fixes, not from us, and stay precise. Node `position` fields (topology and
+  nodes, ours included) are not rounded.
 - **Path loss**: `fspl_db` = 20 log10(4π d f / c), the free-space loss over `distance_m` at the
   session's `frequency_mhz`, given only when `distance_uncertainty_m` is under half of
   `distance_m`. From half the distance up to (not including) the distance, `fspl_db` is null

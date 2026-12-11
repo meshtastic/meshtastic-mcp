@@ -1053,10 +1053,20 @@ class MeshmapGraphLink(TypedDict):
     ]
 
 
+_PRECISE_DISTANCES = Annotated[
+    bool,
+    Field(
+        description="false: distances from us rounded to 0.5 km or mi, uncertainty at least"
+        " that (fspl from those); true: full precision"
+    ),
+]
+
+
 class MeshmapTopology(_MeshmapHeader):
     """`meshmap_topology` result."""
 
     node_counts: dict[str, int]
+    precise_distances: _PRECISE_DISTANCES
     nodes: list[MeshmapGraphNode]
     links: list[MeshmapGraphLink]
 
@@ -1181,6 +1191,7 @@ class MeshmapLinkQuality(_MeshmapWindow):
         Field(description="observed when below the nominal floor, else nominal"),
     ]
     saturation_db: float
+    precise_distances: _PRECISE_DISTANCES
     links: list[MeshmapLinkQualityEntry]
 
 
@@ -2045,6 +2056,7 @@ class MeshmapReach(_MeshmapHeader):
     ]
     mode_label: str
     units: Literal["km", "mi"]
+    precise_distances: _PRECISE_DISTANCES
     bands: list[MeshmapReachBand]
     tz_offset_min: Annotated[
         int | None, Field(description="hours are UTC plus this; null: this machine's local time")

@@ -244,6 +244,7 @@ def meshmap_traceroutes(
 def meshmap_topology(
     since: str | int | None = None,
     until: str | int | None = None,
+    precise_distances: bool = False,
     db: str | None = None,
 ) -> MeshmapTopology:
     """Build the mesh graph our radio sees: us, the neighbours we hear transmit, their origins.
@@ -268,7 +269,8 @@ def meshmap_topology(
     `last_seen_ms`. Each node has `position` (its latest, else null; ours is our NodeDB
     row's) to place it on a map; each link has `distance_m` and `distance_uncertainty_m`
     between its ends where both have one, `distance_note` "same or adjacent precision cell"
-    when the uncertainty is at least the distance, and `position_source` per end.
+    when the uncertainty is at least the distance, and `position_source` per end; distances
+    are rounded to 0.5 km, uncertainty at least that, unless `precise_distances`.
     Our node is named from its nodedb row. Neighbour and ambiguous_neighbour nodes carry
     `neighbour_evidence`, why it is a neighbour as counts: {own_packets, own_packets_direct
     (no hops used, its own relay byte), relayed_copies, traceroute_copies (in the window,
@@ -288,10 +290,13 @@ def meshmap_topology(
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
             (no zone = UTC) or epoch ms; omit for the first frame.
         until: Window end, in the same forms; omit for the newest frame.
+        precise_distances: Full-precision distances; default False rounds each distance from
+            us to 0.5 km (0.5 mi in miles) with an uncertainty of at least that, so several
+            of them cannot locate our node.
         db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
             /var/lib/meshtasticd/meshmap.db.
     """
-    return cast(MeshmapTopology, _run(lambda m: m.topology(since, until), db))
+    return cast(MeshmapTopology, _run(lambda m: m.topology(since, until, precise_distances), db))
 
 
 @app.tool()
@@ -299,6 +304,7 @@ def meshmap_link_quality(
     since: str | int | None = None,
     until: str | int | None = None,
     limit: int = 50,
+    precise_distances: bool = False,
     db: str | None = None,
 ) -> MeshmapLinkQuality:
     """Rate each neighbour our radio hears transmit, best first: SNR, RSSI, margin, asymmetry.
@@ -325,7 +331,9 @@ def meshmap_link_quality(
     `fspl_db_range` gives the loss at max(distance - uncertainty, 1 m) and at distance +
     uncertainty, until the uncertainty reaches the distance: then both are null and
     `fspl_note` reads "distance within its uncertainty". Set beside `rssi_median` it is for
-    comparing, not a link budget: no transmit power or antenna gain is assumed.
+    comparing, not a link budget: no transmit power or antenna gain is assumed. Distances are
+    rounded to 0.5 km with at least ±0.5 km, and path loss computed from them, unless
+    `precise_distances`.
     `neighbour_evidence` gives why it is a neighbour as counts, as in meshmap_topology.
 
     Returns `{spread_factor, nominal_floor_db, observed_floor_db, floor_db, floor_source,
@@ -344,10 +352,16 @@ def meshmap_link_quality(
             (no zone = UTC) or epoch ms; omit for the first frame.
         until: Window end, in the same forms; omit for the newest frame.
         limit: Most neighbours to return (1-1000).
+        precise_distances: Full-precision distances; default False rounds each distance from
+            us to 0.5 km (0.5 mi in miles) with an uncertainty of at least that, so several
+            of them cannot locate our node.
         db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
             /var/lib/meshtasticd/meshmap.db.
     """
-    return cast(MeshmapLinkQuality, _run(lambda m: m.link_quality(since, until, limit), db))
+    return cast(
+        MeshmapLinkQuality,
+        _run(lambda m: m.link_quality(since, until, limit, precise_distances), db),
+    )
 
 
 @app.tool()
@@ -536,6 +550,7 @@ def meshmap_reach(
     bands: list[float] | None = None,
     tz_offset_min: int | None = None,
     bands_km: list[float] | None = None,
+    precise_distances: bool = False,
     db: str | None = None,
 ) -> MeshmapReach:
     """Count what reaches us from how far, by local hour and distance band: shows when far
@@ -554,7 +569,8 @@ def meshmap_reach(
     local hour 0-23, the distinct senders (origins in origin mode), packets, frames and hops
     per band and unplaced. Hours are this machine's local time, or UTC plus `tz_offset_min`.
     `senders` lists each sender's distance (`distance_m` in metres, `distance` in `units`),
-    band, packets, frames and hops, furthest first; no coordinates are returned.
+    band, packets, frames and hops, furthest first; no coordinates are returned. Distances
+    are rounded to 0.5 `units`, uncertainty at least that, unless `precise_distances`.
 
     Returns `{mode, mode_label, units, bands: [{label, min, max, min_km, max_km}],
     tz_offset_min, our_position_known, senders_total, packets_total, unplaced_senders, hours:
@@ -574,13 +590,18 @@ def meshmap_reach(
         tz_offset_min: Minutes east of UTC for the hours (-720 to 840); omit for this
             machine's local time.
         bands_km: Band edges in km, as `bands` (units km only).
+        precise_distances: Full-precision distances; default False rounds each distance from
+            us to 0.5 km (0.5 mi in miles) with an uncertainty of at least that, so several
+            of them cannot locate our node.
         db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
             /var/lib/meshtasticd/meshmap.db.
     """
     return cast(
         MeshmapReach,
         _run(
-            lambda m: m.reach(since, until, bands, tz_offset_min, mode, units, bands_km),
+            lambda m: m.reach(
+                since, until, bands, tz_offset_min, mode, units, bands_km, precise_distances
+            ),
             db,
         ),
     )

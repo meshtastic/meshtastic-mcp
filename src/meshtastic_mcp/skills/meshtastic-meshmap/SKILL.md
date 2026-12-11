@@ -154,7 +154,9 @@ it arrives. `meshmap_nodes` and `meshmap_topology` carry `mqtt_gateways` per nod
   degrees, with `uncertainty_m` from `precision_bits` and `age_s`) for a map; `clock_ahead:
   true` means the sender's fix time ran over 10 min past our receive time, so trust `age_s`
   (from the receive or snapshot time), not `fix_time_ms`;
-  `meshmap_link_quality()` gives `distance_m` ± `distance_uncertainty_m` from us (with
+  `meshmap_link_quality()` gives `distance_m` ± `distance_uncertainty_m` from us, rounded to
+  0.5 km with at least ±0.5 km so several of them cannot locate us (`precise_distances=true`
+  only when the user asks for exact figures; reach and topology do the same) (with
   `distance_note: "same or adjacent precision cell"` once the uncertainty reaches the distance:
   report "within ~N km", never the bare distance) and
   `fspl_db` beside `rssi_median` (only when the uncertainty is under half the distance;

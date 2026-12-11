@@ -72,7 +72,11 @@ All notable changes are documented here. Format loosely follows
   our receive or snapshot time, whose age then counts from that time), `meshmap_link_quality` and topology links give `distance_m` ±
   `distance_uncertainty_m` (and `distance_note` "same or adjacent precision cell" once the
   uncertainty reaches the distance; the CLI prints "within ~N km" then, and otherwise rounds
-  the distance to the uncertainty), link quality adds `fspl_db` beside `rssi_median` (a
+  the distance to the uncertainty), rounded by default to 0.5 km (0.5 mi in reach's miles)
+  with an uncertainty of at least that, in link quality, topology and reach alike, so several
+  distances cannot locate our node (`precise_distances`, CLI `--precise`, for the full
+  figures; path loss comes from the rounded ones), link quality adds `fspl_db` beside
+  `rssi_median` (a
   `fspl_db_range` instead once the uncertainty reaches half the distance, and neither, with
   `fspl_note` "distance within its uncertainty", once it reaches the distance), and
   `meshmap_mobility` lets positions overrule the signal: fixes apart beyond their precision

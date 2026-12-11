@@ -1536,10 +1536,36 @@ def test_reach_tool_result_satisfies_its_schema(server, tmp_path) -> None:
     assert (r["mode"], r["units"], r["bands"][0]["label"]) == ("direct", "mi", "<6 mi")
 
 
+def test_tools_pass_precise_distances_through(server, tmp_path) -> None:
+    """Guards the tool parameter: meshmap_link_quality, meshmap_topology and meshmap_reach
+    round distances by default and give them in full with precise_distances, and the result
+    says which."""
+    db = str(_pos_db(tmp_path / "pos.db"))
+    for name, rows, key in (
+        ("meshmap_link_quality", "links", "id"),
+        ("meshmap_topology", "links", "source"),
+    ):
+        for precise, metres in ((False, 2000.0), (True, 2223.9)):
+            result = _call(server, name, {"db": db, "precise_distances": precise})
+            r = result.structured_content
+            assert (result.is_error, r["precise_distances"]) == (False, precise)
+            r1 = next(k for k in r[rows] if k[key] == "!222200a1" and k.get("kind") != "path")
+            assert r1["distance_m"] == metres, (name, precise)
+    reach = str(_reach_db(tmp_path / "r.db"))
+    for precise, km in ((False, 60.0), (True, 60.0)):
+        r = _call(
+            server, "meshmap_reach", {"db": reach, "mode": "direct", "precise_distances": precise}
+        ).structured_content
+        far = {e["nodenum"]: e for e in r["senders"]}[FAR]
+        assert (r["precise_distances"], far["distance"]) == (precise, km)
+        assert far["distance_uncertainty"] == (0.0 if precise else 0.5)
+
+
 def test_cli_prints_reach_without_coordinates(tmp_path, capsys) -> None:
     """Guards `meshmap reach`: a row per hour with traffic (senders/frames per band, then
-    unplaced) and a line per sender with its distance rounded to its uncertainty; --bands-km
-    sets the bands."""
+    unplaced) and a line per sender with its distance rounded to 0.5 km, at least +-0.5 (R2's
+    9.9 km +-0.515 reads 10 km +-1), or with --precise to its uncertainty; --bands-km sets the
+    bands."""
     from meshtastic_mcp import __main__ as cli
 
     db = _reach_db(tmp_path / "r.db")
@@ -1564,9 +1590,15 @@ def test_cli_prints_reach_without_coordinates(tmp_path, capsys) -> None:
     assert "  22             2/2         1/1         1/1         1/1" in out
     assert "  01             0/0         0/0         1/2         0/0" in out
     assert "  00 " not in out
-    assert "  !0c0c0002    R2     9.9 km ±0.5          <10 km     frames 1  (near an edge)" in out
+    assert "  !0c0c0002    R2     10 km ±1             <10 km     frames 1  (near an edge)" in out
+    assert "  !0c0c0001    R1     5.0 km ±0.5          <10 km     frames 1" in out
     assert "  !0c0c0005    R5     -" in out
     assert "0.5096" not in out and "500000" not in out
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "reach", "--db", str(db), "--direct", "--precise"])
+    out = capsys.readouterr().out
+    assert "  !0c0c0002    R2     9.9 km ±0.5          <10 km     frames 1  (near an edge)" in out
+    assert "  !0c0c0001    R1     5.00 km " in out
     with pytest.raises(SystemExit):
         cli.main(
             [
@@ -1679,12 +1711,20 @@ def test_reach_in_miles_converts_bands_distances_and_edges(tmp_path) -> None:
     """Guards units mi: the default bands are 6 and 25 mi, each band also given in km, and a
     sender's distance and uncertainty are converted (FAR 60 km = 37.282 mi). EDGE's 9.9 km
     +- 0.515 is 6.152 mi +- 0.32, so it sits above the 6 mi edge and crosses it. A distance
-    on an edge falls in the band above."""
+    on an edge falls in the band above. By default the distances are 0.5 mi steps instead:
+    FAR 37.5 +- 0.5 mi, EDGE 6.0 +- 0.5 mi, still placed by the precise figures."""
     db = _reach_db(tmp_path / "r.db")
     with meshmap.open_db(db) as m:
-        mi = m.reach(tz_offset_min=0, mode="direct", units="mi")
-        at = m.reach(tz_offset_min=0, mode="direct", bands=[25])
+        mi = m.reach(tz_offset_min=0, mode="direct", units="mi", precise_distances=True)
+        at = m.reach(tz_offset_min=0, mode="direct", bands=[25], precise_distances=True)
         km = m.reach(tz_offset_min=0, mode="direct", bands_km=[25])
+        coarse = m.reach(tz_offset_min=0, mode="direct", units="mi")
+    assert (mi["precise_distances"], coarse["precise_distances"]) == (True, False)
+    rough = {e["nodenum"]: e for e in coarse["senders"]}
+    assert (rough[FAR]["distance"], rough[FAR]["distance_uncertainty"]) == (37.5, 0.5)
+    assert (rough[FAR]["distance_m"], rough[FAR]["distance_uncertainty_m"]) == (60350.4, 804.7)
+    assert (rough[EDGE]["distance"], rough[EDGE]["distance_uncertainty"]) == (6.0, 0.5)
+    assert (rough[EDGE]["band"], rough[EDGE]["band_uncertain"]) == ("6-25 mi", True)
     assert [b["label"] for b in mi["bands"]] == ["<6 mi", "6-25 mi", ">=25 mi"]
     assert [(b["min"], b["max"], b["min_km"], b["max_km"]) for b in mi["bands"]] == [
         (None, 6.0, None, 9.656),
@@ -1724,7 +1764,7 @@ def test_reach_refuses_bad_modes_and_units(tmp_path, kw, message) -> None:
 def test_cli_prints_origin_reach_and_miles(tmp_path, capsys) -> None:
     """Guards `meshmap reach` in its default origin mode and --units mi: the mode is named,
     cells give origins/packets with the fewest and median hops, and distances print in miles
-    with the uncertainty rounded as in km."""
+    rounded as in km, to 0.5 mi at least +-0.5 (N1's 5 km, 3.11 mi, reads 3.0 +-0.5)."""
     from meshtastic_mcp import __main__ as cli
 
     db = str(_night_db(tmp_path / "n.db"))
@@ -1741,7 +1781,7 @@ def test_cli_prints_origin_reach_and_miles(tmp_path, capsys) -> None:
     assert "  22             1/1 0-0             0/0         3/3 2-2             0/0" in out
     assert "  00             1/1 0-0             0/0       2/2 2-2.5             0/0" in out
     assert (
-        "  !0d0d0001    N1     62.00 km             >=40 km    packets 4  frames 5  hops 2-2" in out
+        "  !0d0d0001    N1     62.0 km ±0.5         >=40 km    packets 4  frames 5  hops 2-2" in out
     )
     with pytest.raises(SystemExit):
         cli.main(
@@ -1751,7 +1791,7 @@ def test_cli_prints_origin_reach_and_miles(tmp_path, capsys) -> None:
     assert "  direct reach: frames heard straight from their sender, by its distance" in out
     assert "  senders 1  packets 4  unplaced 0  hours: UTC+0h" in out
     assert "  hour         <6 mi     6-25 mi     >=25 mi    unplaced   senders/frames" in out
-    assert "  !0c0c0001    N1     3.11 mi              <6 mi      frames 4" in out
+    assert "  !0c0c0001    N1     3.0 mi ±0.5          <6 mi      frames 4" in out
 
 
 # ---------- observed links ------------------------------------------------------
@@ -2578,8 +2618,8 @@ def test_link_quality_gives_each_neighbours_distance_and_free_space_loss(tmp_pat
     A's uncertainty exceeds its distance, so it gets no path loss at all, only fspl_note."""
     db = _pos_db(tmp_path / "pos.db")
     with meshmap.open_db(db) as m:
-        lq = _by(m.link_quality()["links"], "id")
-        early = _by(m.link_quality(until=T0 + 500)["links"], "id")
+        lq = _by(m.link_quality(precise_distances=True)["links"], "id")
+        early = _by(m.link_quality(until=T0 + 500, precise_distances=True)["links"], "id")
     r1 = lq["!222200a1"]
     assert (r1["distance_m"], r1["distance_uncertainty_m"]) == (2223.9, 0.0)
     assert r1["position_source"] == {"ours": "nodedb", "theirs": "position"}
@@ -2609,7 +2649,7 @@ def test_nodes_and_topology_place_each_node_by_its_latest_position(tmp_path) -> 
     db = _pos_db(tmp_path / "pos.db")
     with meshmap.open_db(db) as m:
         nodes = _by(m.nodes()["nodes"], "nodenum")
-        top = m.topology()
+        top = m.topology(precise_distances=True)
     r1 = nodes[R1]["position"]
     assert (r1["source"], r1["latitude"], r1["longitude"], r1["precision_bits"]) == (
         "position",
@@ -2639,13 +2679,50 @@ def test_nodes_and_topology_place_each_node_by_its_latest_position(tmp_path) -> 
     assert graph["!333300b2"]["position"] is None
     # Before R1's second fix, both ends of A -> R1 are uncertain (13 and 16 bits): they add.
     with meshmap.open_db(db) as m:
-        early = {(k["source"], k["target"]): k for k in m.topology(until=T0 + 500)["links"]}
+        early = {
+            (k["source"], k["target"]): k
+            for k in m.topology(until=T0 + 500, precise_distances=True)["links"]
+        }
     assert early[("!11110001", "!222200a1")]["distance_uncertainty_m"] == 4637.5
+
+
+def test_distances_are_coarse_unless_asked_for_precisely(tmp_path) -> None:
+    """Guards distance privacy: by default each distance is rounded to 0.5 km with an
+    uncertainty of at least 0.5 km, rounded up to it, so several cannot locate us. R1's 2223.9
+    m (full precision) reads 2000 +- 500, its path loss is the 2 km figure (97.6 dB, not
+    98.5), and A's 3335.7 +- 4122.2 m reads 3500 +- 4500. distance_note still says what the
+    precise figures do. Topology links are rounded the same way."""
+    db = _pos_db(tmp_path / "pos.db")
+    with meshmap.open_db(db) as m:
+        lq = m.link_quality()
+        top = m.topology()
+        early = _by(m.link_quality(until=T0 + 500)["links"], "id")
+    assert (lq["precise_distances"], top["precise_distances"]) == (False, False)
+    links = _by(lq["links"], "id")
+    r1, a = links["!222200a1"], links["!11110001"]
+    assert (r1["distance_m"], r1["distance_uncertainty_m"], r1["fspl_db"]) == (2000.0, 500.0, 97.6)
+    assert r1["distance_note"] is None
+    assert (a["distance_m"], a["distance_uncertainty_m"], a["fspl_db"]) == (3500.0, 4500.0, None)
+    assert a["fspl_note"] == "distance within its uncertainty"
+    # R1's 1112.0 +- 515.3 m: 1000 +- 1000, now within its uncertainty, so no path loss.
+    assert (early["!222200a1"]["distance_m"], early["!222200a1"]["distance_uncertainty_m"]) == (
+        1000.0,
+        1000.0,
+    )
+    assert early["!222200a1"]["fspl_note"] == "distance within its uncertainty"
+    path = {(k["source"], k["target"]): k for k in top["links"]}[("!11110001", "!222200a1")]
+    assert (path["distance_m"], path["distance_uncertainty_m"]) == (4000.0, 4500.0)
+    for result in (lq["links"], top["links"]):
+        for k in result:
+            if k["distance_m"] is not None:
+                assert k["distance_m"] % 500 == 0 and k["distance_uncertainty_m"] % 500 == 0
+                assert k["distance_uncertainty_m"] >= 500
 
 
 def test_cli_prints_positions_and_distances(tmp_path, capsys) -> None:
     """Guards the CLI: `meshmap nodes` and `topology` place each node, `link-quality` gives
-    each neighbour's distance and free-space loss."""
+    each neighbour's distance and free-space loss, to 0.5 km by default and with --precise to
+    its uncertainty."""
     from meshtastic_mcp import __main__ as cli
 
     db = _pos_db(tmp_path / "pos.db")
@@ -2657,9 +2734,20 @@ def test_cli_prints_positions_and_distances(tmp_path, capsys) -> None:
         out[cmd] = capsys.readouterr().out
     assert "at 0.50000,0.53000 ±4122.2 m (nodedb, 0 min old)" in out["nodes"]
     assert "at 0.52000,0.50000 (position, 0 min old)" in out["topology"]
-    assert "dist 2.22 km  fspl 98.5 dB" in out["link-quality"]
+    assert "dist 2.0 km ±0.5  fspl 97.6 dB" in out["link-quality"]
     assert "dist within ~4 km  fspl -" in out["link-quality"]
     assert "!11110001 => !222200a1  count 3  hops [1, 2]  within ~4 km" in out["topology"]
+    assert "echoes 1  2.0 km ±0.5\n" in out["topology"]
+    assert "2.22" not in out["link-quality"] + out["topology"]
+    for cmd in ("topology", "link-quality"):
+        with pytest.raises(SystemExit):
+            cli.main(["meshmap", cmd, "--db", str(db), "--precise"])
+        out[cmd] = capsys.readouterr().out
+    assert "dist 2.22 km  fspl 98.5 dB" in out["link-quality"]
+    assert (
+        "!222200a1 -> !cd9e2dda  heard 5  in +3.0 dB (n=5)  out -  echoes 1  2.22 km\n"
+        in (out["topology"])
+    )
 
 
 @pytest.mark.parametrize(

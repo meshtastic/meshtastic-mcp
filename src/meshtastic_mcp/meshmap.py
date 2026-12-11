@@ -169,6 +169,10 @@ REACH_MAX_BANDS = 8
 # uncertainties plus POSITION_SLACK_M, the wander of a still GPS receiver's fixes.
 POSITION_SLACK_M = 30.0
 SAME_CELL_NOTE = "same or adjacent precision cell"  # distance_uncertainty_m >= distance_m
+# Distances from us, unless precise_distances, are rounded to DISTANCE_STEP units (km or mi)
+# with an uncertainty of at least that, rounded up to it: enough to place a node in a band,
+# too coarse to locate our node from several distances. fspl comes from the coarse figures.
+DISTANCE_STEP = 0.5
 FSPL_WITHIN_NOTE = "distance within its uncertainty"  # then no fspl at all
 LOC_MANUAL = 1  # meshtastic_Position_LocSource LOC_MANUAL: set by hand
 # A fix time this far after we received it (or after the NodeDB snapshot) is a sender clock
@@ -2269,8 +2273,11 @@ class MeshMap:
         if way not in t["_rank"] or rank > t["_rank"][way][0]:
             t["_rank"][way] = (rank, hops, copy)
 
-    def topology(self, since: TimeArg = None, until: TimeArg = None) -> dict[str, Any]:
-        """Our node, the neighbours we hear transmit, and the origins they carry, as a graph."""
+    def topology(
+        self, since: TimeArg = None, until: TimeArg = None, precise_distances: bool = False
+    ) -> dict[str, Any]:
+        """Our node, the neighbours we hear transmit, and the origins they carry, as a graph.
+        Link distances are coarse (DISTANCE_STEP km) unless `precise_distances`."""
         w = self.window(since, until)
         resolver = _Resolver(self)
         nodes: dict[str, dict[str, Any]] = {}
@@ -2487,7 +2494,7 @@ class MeshMap:
             n["position"] = self._position(n["nodenum"], fixes, ref)
         for link in out_links:
             a, b = nodes[link["source"]]["position"], nodes[link["target"]]["position"]
-            link.update(self._distance(a, b))
+            link.update(_coarse(self._distance(a, b), precise_distances))
             link["position_source"] = {
                 "source": None if a is None else a["source"],
                 "target": None if b is None else b["source"],
@@ -2497,6 +2504,7 @@ class MeshMap:
         return {
             **self._header(w),
             "node_counts": counts,
+            "precise_distances": precise_distances,
             "nodes": out_nodes,
             "links": out_links,
             "notes": self._notes(w)
@@ -2533,9 +2541,14 @@ class MeshMap:
         return key
 
     def link_quality(
-        self, since: TimeArg = None, until: TimeArg = None, limit: int = DEFAULT_LIMIT
+        self,
+        since: TimeArg = None,
+        until: TimeArg = None,
+        limit: int = DEFAULT_LIMIT,
+        precise_distances: bool = False,
     ) -> dict[str, Any]:
-        """How well we hear each neighbour transmit, and how well it hears us, best first."""
+        """How well we hear each neighbour transmit, and how well it hears us, best first.
+        Distances, and the path loss over them, are coarse unless `precise_distances`."""
         _check_limit(limit)
         w = self.window(since, until)
         rows = list(
@@ -2683,7 +2696,7 @@ class MeshMap:
                 origin_hops=[] if num is None else hops.get(num, []),
             )
             theirs = self._position(num, fixes, ref)
-            span = self._distance(our_pos, theirs)
+            span = _coarse(self._distance(our_pos, theirs), precise_distances)
             e.update(
                 position=theirs,
                 **span,
@@ -2710,6 +2723,7 @@ class MeshMap:
             "floor_db": floor,
             "floor_source": source,
             "saturation_db": SATURATION_DB,
+            "precise_distances": precise_distances,
             "total": len(out),
             "truncated": len(out) > limit,
             "links": out[:limit],
@@ -3633,12 +3647,15 @@ class MeshMap:
         mode: str = "origin",
         units: str = "km",
         bands_km: Iterable[float] | None = None,
+        precise_distances: bool = False,
     ) -> dict[str, Any]:
         """By local hour and by distance band from us, when we hear how far. `origin` mode
         counts the packets that reached us over the mesh (any hops, not via MQTT) by their
         origin's distance; `direct` mode the frames heard straight from their sender. `bands`
         are edges in `units` (km or mi; default REACH_BANDS); `bands_km` the same in km, with
-        units km only. Hours are this machine's local time, or UTC plus `tz_offset_min`."""
+        units km only. Hours are this machine's local time, or UTC plus `tz_offset_min`.
+        Distances are coarse (DISTANCE_STEP `units`) unless `precise_distances`; bands are
+        placed from the precise ones."""
         if mode not in REACH_MODES:
             raise MeshMapError(f"mode must be one of {', '.join(REACH_MODES)}, got {mode!r}")
         if units not in METRES_PER_UNIT:
@@ -3719,6 +3736,9 @@ class MeshMap:
                     uncertain = bisect_right(edges, max(value - err, 0)) != bisect_right(
                         edges, value + err
                     )
+                    d = _coarse(d, precise_distances, units)
+                    value = d["distance_m"] / scale
+                    err = d["distance_uncertainty_m"] / scale
                 e = senders[num] = {
                     "id": node_id(num),
                     "nodenum": num,
@@ -3778,6 +3798,7 @@ class MeshMap:
             "mode": mode,
             "mode_label": REACH_MODE_LABELS[mode],
             "units": units,
+            "precise_distances": precise_distances,
             "bands": bands_out,
             "tz_offset_min": tz_offset_min,
             "our_position_known": ours is not None,
@@ -4517,6 +4538,18 @@ def _mqtt_only_note(count: int) -> list[str]:
         " each mqtt link runs to the entry point it came through (the gateway, or the relay"
         " nearest us on its side when the link's direct is false), not over RF"
     ]
+
+
+def _coarse(d: dict[str, Any], precise: bool, units: str = "km") -> dict[str, Any]:
+    """`d`'s distance_m rounded to DISTANCE_STEP `units`, and its uncertainty raised to at least
+    that and rounded up to it; `d` itself when `precise` or without a distance. distance_note
+    still says what the precise figures do."""
+    if precise or d["distance_m"] is None:
+        return d
+    step = DISTANCE_STEP * METRES_PER_UNIT[units]
+    near = round(d["distance_m"] / step) * step
+    up = max(1, math.ceil(round((d["distance_uncertainty_m"] or 0) / step, 6))) * step
+    return {**d, "distance_m": round(near, 1), "distance_uncertainty_m": round(up, 1)}
 
 
 def _own_packets(rows: Iterable[sqlite3.Row]) -> tuple[dict[int, set[int]], dict[int, set[int]]]:

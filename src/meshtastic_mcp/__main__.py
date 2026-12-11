@@ -1079,7 +1079,11 @@ def _cmd_meshmap(args) -> int:
                 args.db,
             )
         elif cmd == "topology":
-            result = mm.run(lambda m: m.topology(args.since, args.until), args.db)
+            result = mm.run(lambda m: m.topology(args.since, args.until, args.precise), args.db)
+        elif cmd == "link_quality":
+            result = mm.run(
+                lambda m: m.link_quality(args.since, args.until, args.limit, args.precise), args.db
+            )
         elif cmd == "packet":
             result = mm.run(lambda m: m.packet(args.sender, args.packet_id), args.db)
         elif cmd == "mobility":
@@ -1103,6 +1107,7 @@ def _cmd_meshmap(args) -> int:
                     "direct" if args.direct else "origin",
                     args.units,
                     args.bands_km,
+                    args.precise,
                 ),
                 args.db,
             )
@@ -1408,6 +1413,13 @@ def main(argv=None) -> None:
             "corrupt",
         ):
             m.add_argument("--limit", type=int, default=50, help="most entries (1-1000)")
+        if name in ("topology", "link-quality", "reach"):
+            m.add_argument(
+                "--precise",
+                action="store_true",
+                help="full-precision distances (default: rounded to 0.5 km or mi, at least"
+                " ±0.5, so several of them cannot locate us)",
+            )
         if name == "noise-floor":
             m.add_argument(
                 "--snr-below", type=float, default=-3.0, help="use copies below this SNR (dB)"
