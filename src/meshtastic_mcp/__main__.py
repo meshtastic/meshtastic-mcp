@@ -21,7 +21,7 @@ Subcommands:
   info PORT [--json]                        firmware version / region / node info
   nodes PORT [--json]                       mesh peers visible to this node
   meshmap summary|nodes|links|relays|traceroutes|topology|link-quality|noise-floor|mobility|
-          packet|redundancy|corrupt|query|snapshot [--db PATH] [--since T] [--until T] [--json]
+          mqtt|packet|redundancy|corrupt|query|snapshot [--db PATH] [--since T] [--until T] [--json]
                                             analyse meshtasticd's MeshMap database
 
 Examples:
@@ -759,6 +759,9 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                     f"echoes {k['self_echoes']}"
                     f"  {_fmt_km(k['distance_m'], k['distance_uncertainty_m'])}{flag}"
                 )
+            elif k["kind"] == "mqtt":
+                via = "the gateway" if k["direct"] else "the gateway, or upstream of it"
+                print(f"  {k['source']} ~> {k['target']}  mqtt  count {k['count']}  ({via})")
             else:
                 print(
                     f"  {k['source']} => {k['target']}  count {k['count']}  hops {k['hops_used']}"
@@ -794,6 +797,38 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 f"  {b['start_iso']}  median {n['median']} dBm  [{n['min']}, {n['max']}]"
                 f"  n={n['n']}"
             )
+    elif cmd == "mqtt":
+        print(
+            f"  via-MQTT copies {r['copies']}  packets {r['packets']}  mqtt-only origins"
+            f" {r['mqtt_only_origins']}  also over RF {r['also_rf_origins']}"
+        )
+        for g in r["gateways"]:
+            name = f" {g['short_name']}" if g["short_name"] else ""
+            print(
+                f"  gateway {g['id']}{name} (0x{g['relay_byte']:02x} {g['method']})"
+                f"  {g['confidence'].upper()}  packets {g['packets']} ({g['share']:.0%})"
+                f"  origins {g['origins']}  hops {g['hops_from_gateway']}: {g['note']}"
+            )
+            if g["reinjections"]["packets"]:
+                n = g["reinjections"]["packets"]
+                print(f"    reinjections: {n} packet{'s' if n != 1 else ''}")
+            for o in g["mqtt_only"]:
+                print(f"    mqtt-only {o['id']} {o['short_name'] or ''}  packets {o['packets']}")
+            for o in g["also_rf"]:
+                print(
+                    f"    also RF   {o['id']} {o['short_name'] or ''}  packets {o['packets']}"
+                    f"  ({o['rf']})"
+                )
+        for a in r["airtime"]:
+            share = "-" if a["airtime_share"] is None else f"{a['airtime_share']:.0%}"
+            print(
+                f"  relay 0x{a['relay_byte']:02x} {a['resolved_id'] or '?'}  via mqtt"
+                f" {a['via_mqtt_copies']}/{a['copies']} copies  airtime"
+                f" {a['via_mqtt_airtime_ms']}/{a['airtime_ms']} ms ({share})"
+            )
+        for b in r["buckets"]:
+            gws = ", ".join(f"{x['id']} {x['packets']}" for x in b["by_gateway"])
+            print(f"  {b['start_iso']}  copies {b['copies']}  packets {b['packets']}  via {gws}")
     elif cmd == "mobility":
         for e in r["nodes"]:
             spread = "-" if e["spread_db"] is None else f"{e['spread_db']:g} dB"
@@ -950,6 +985,10 @@ def _cmd_meshmap(args) -> int:
         elif cmd == "mobility":
             result = mm.run(
                 lambda m: m.mobility(args.since, args.until, args.limit, args.bucket_s), args.db
+            )
+        elif cmd == "mqtt":
+            result = mm.run(
+                lambda m: m.mqtt(args.since, args.until, args.bucket_s, args.limit), args.db
             )
         elif cmd == "noise_floor":
             result = mm.run(
@@ -1207,6 +1246,7 @@ def main(argv=None) -> None:
         ("link-quality", "each neighbour's SNR, RSSI, margin, delivery and asymmetry"),
         ("noise-floor", "RSSI - SNR over weak copies, per time bucket"),
         ("mobility", "whether each neighbour is stationary, drifting or mobile"),
+        ("mqtt", "via-MQTT traffic: its gateways, the nodes behind them, airtime share"),
         ("packet", "every copy of one packet"),
         ("redundancy", "copies per packet: how much was repeats"),
         ("corrupt", "CRC-failed frames: matched packet, error bits and blocks, colliders"),
@@ -1227,6 +1267,7 @@ def main(argv=None) -> None:
             "link-quality",
             "noise-floor",
             "mobility",
+            "mqtt",
             "redundancy",
             "corrupt",
         ):
@@ -1243,6 +1284,7 @@ def main(argv=None) -> None:
             "traceroutes",
             "link-quality",
             "mobility",
+            "mqtt",
             "redundancy",
             "corrupt",
         ):
@@ -1251,7 +1293,7 @@ def main(argv=None) -> None:
             m.add_argument(
                 "--snr-below", type=float, default=-3.0, help="use copies below this SNR (dB)"
             )
-        if name in ("noise-floor", "mobility"):
+        if name in ("noise-floor", "mobility", "mqtt"):
             m.add_argument("--bucket-s", type=int, default=3600, help="bucket width in seconds")
         if name == "corrupt":
             m.add_argument(

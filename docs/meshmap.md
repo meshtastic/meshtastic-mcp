@@ -55,6 +55,7 @@ authorizer that allows only SELECT; a live database in WAL mode reads while mesh
 | `meshmap_link_quality` | `meshmap link-quality` | One entry per neighbour heard transmitting, best first: SNR and RSSI statistics, saturation, margin over the decode floor, copies below the nominal floor, direct delivery, outbound SNR and asymmetry, distance from us and free-space path loss beside the median RSSI. |
 | `meshmap_noise_floor` | `meshmap noise-floor` | RSSI − SNR over weak copies, overall and per time bucket. `snr_below` (default −3 dB, CLI `--snr-below`) and `bucket_s` (default 3600, 60-604800, CLI `--bucket-s`). |
 | `meshmap_mobility` | `meshmap mobility` | Per neighbour heard transmitting, a verdict `stationary`, `drifting`, `mobile` or `unknown` with its evidence, caveat and the window it covers: bucket median SNR (RSSI when saturated), spread, trend and drift, the verdict's confidence, the hops and relays its own packets took, and its role. `bucket_s` (default 3600, CLI `--bucket-s`). See Mobility. |
+| `meshmap_mqtt` | `meshmap mqtt` | Via-MQTT traffic on our LoRa channel: each packet's entry copy, the gateway entry points ranked by packets with confidence and evidence, re-injections, the origins behind each (`mqtt_only` or `also_rf`), each relay's share of copies and airtime on via-MQTT traffic, and copies and packets per `bucket_s` (default 3600, 60-604800, CLI `--bucket-s`) by origin and gateway. See Via-MQTT gateway. |
 | `meshmap_packet` | `meshmap packet SENDER ID` | Every copy of one packet: time, delay behind the first, direct or the resolved relay, hops used, SNR, RSSI, MQTT, decode state, self echo. |
 | `meshmap_redundancy` | `meshmap redundancy` | Copies per packet over LoRa: extra copies of all frames from other nodes, echoes of our own apart, a copies histogram, busiest packets first. |
 | `meshmap_corrupt` | `meshmap corrupt` | CRC-failed frames: each matched to its packet where a good copy confirms it, with its error bits, the LoRa blocks and times they fell in, burst / scattered / mixed, and the copies heard that may have collided; the rest unverified with plausibility checks. Totals by tier and pattern, near misses per relay byte, corrupt-to-good ratio per `bucket_s`. See CRC-failed frames. |
@@ -62,7 +63,7 @@ authorizer that allows only SELECT; a live database in WAL mode reads while mesh
 | `meshmap_snapshot` | `meshmap snapshot` | A consistent single-file copy via the SQLite backup API, by default under `<MCP data dir>/meshmap/`. Never overwrites. |
 
 `nodes`, `links`, `relays`, `traceroutes`, `topology`, `link_quality`, `noise_floor`,
-`mobility`, `redundancy` and `corrupt` take a window:
+`mobility`, `mqtt`, `redundancy` and `corrupt` take a window:
 
 - `since` / `until` (CLI `--since` / `--until`), inclusive, each one of:
   - relative, `-2h`, `-30m`, `-1d`, `-45s` (the minus is optional; on the CLI write
@@ -91,8 +92,34 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   first relay. One exception: a via-MQTT copy with `hop_start` = `hop_limit` was transmitted
   by the gateway itself, so it makes the node its relay byte names a neighbour (as a relayed
   copy), never the origin. `meshmap_nodes` counts a node's via-MQTT frames in
-  `via_mqtt_frames`; `mqtt_only` is true for a node that is no neighbour and whose every frame
-  in the window came via MQTT.
+  `via_mqtt_frames`. `mqtt_only` is true for a node heard via MQTT that sent no LoRa frame of
+  its own without `via_mqtt` in the window, transmitted nothing to us (no neighbour) and has no
+  nodedb row with `heard_rf` 1; `mqtt_gateways` lists the entry points (see Via-MQTT gateway)
+  its via-MQTT packets came through, most packets first, then the busier entry point.
+- **Via-MQTT gateway**: a gateway puts a packet it downlinked from MQTT on air under its own
+  relay byte with `hop_limit` = `hop_start`, and each relay after it lowers `hop_limit`. A
+  packet's entry copy is its earliest via-MQTT copy with the most hops left; its relay byte,
+  attributed as links do, is the packet's entry point (`id` the node, or `relay:0xNN`
+  unresolved). With no hops used it is the gateway (`direct`, note "the gateway"); otherwise the
+  gateway, or the relay nearest us on its side (note "the gateway, or upstream of it").
+  `hops_from_gateway` is `hop_start` − `hop_limit` of the entry copy. Packets with no hop fields
+  or relay byte 0 have no entry point (`unknown_entry_packets`). `meshmap_mqtt` aggregates
+  entry points over packets: `packets`, `share` of the packets with an entry point, distinct
+  `origins`, and `confidence`:
+
+  | Confidence | When |
+  | --- | --- |
+  | `high` | some packet entered with no hops used and the byte resolves to a node |
+  | `medium` | no hops used but the byte is unresolved, or packets from at least `min_origins` (2) origins |
+  | `low` | otherwise: one origin's packets could be its own route |
+
+  `evidence` says which. `reinjections` counts packets in which one relay byte carried two or
+  more copies at one hop limit, none naming a next hop: MQTT delivering the packet twice, never
+  proof of a relay-byte collision. Each entry point lists its origins as `mqtt_only` (as above)
+  or `also_rf` with `rf`: `rf_frames` (its own LoRa frames without `via_mqtt`), `neighbour` or
+  `nodedb_heard_rf`. `airtime` gives each relay byte with via-MQTT copies its `copy_share` and
+  `airtime_share` of those copies. Buckets count each copy at its time and each packet at its
+  entry copy's.
 - **Relay byte**: the low byte of the last relay's node number. Byte 0 means unknown and is
   counted as `unknown_relay_copies`. Candidates are the known nodes with that low byte (the
   `node` and `nodedb` tables and traceroute hops, never our own node, even though nodedb has a
@@ -170,7 +197,9 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   apart, `origin_hops`: the hop counts its own packets took to reach us over LoRa (0 is
   direct). Topology nodes and link quality entries carry `origin_hops` too.
 - **Topology**: a neighbour (above) is kind `neighbour`; an unresolved byte is an
-  `ambiguous_neighbour` with id `relay:0xNN`. An origin is a node heard only through relays
+  `ambiguous_neighbour` with id `relay:0xNN`. An `mqtt_only` node is kind `mqtt_only`, with an
+  `mqtt` link (`count` packets, `direct` as the entry point's) to each entry point it came
+  through; every node carries `mqtt_gateways`. An origin is a node heard only through relays
   that never relayed a copy attributed to it. A neighbour link's `outbound_snr` is the SNR a traceroute hop recorded
   at that neighbour right after our node: how it heard us. Without a session row our node is
   the placeholder `self`.

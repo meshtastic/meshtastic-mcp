@@ -74,8 +74,15 @@ and ISO. Lists are capped by `limit`; check `truncated`.
   copies" in `notes`); its hops count from the gateway, so origin hops, `hops_used`, direct
   reception, `direct_delivery` and `frames_originated` leave it out. A via-MQTT copy with no
   hops used makes the gateway a neighbour, not the origin. `mqtt_only` marks a node heard
-  only via MQTT. Two via-MQTT copies via one byte never prove a collision: MQTT can deliver
-  a packet twice.
+  only via MQTT (no RF frame of its own, nothing transmitted to us, NodeDB never heard it
+  over RF); never place one on the RF map: topology draws it behind its gateway with an
+  `mqtt` link. Two via-MQTT copies via one byte never prove a collision: MQTT can deliver a
+  packet twice (`meshmap_mqtt` reports them as `reinjections`).
+- **A gateway entry point may be upstream of the gateway.** `meshmap_mqtt` names each via-MQTT
+  packet's entry point from its earliest copy with the most hops left. Only `direct` (a copy
+  with no hops used) proves that node is the gateway; otherwise it is "the gateway, or
+  upstream of it". Read `confidence` with its `evidence`: one origin's packets entering at one
+  byte (`low`) can be that origin's own route.
 - **NodeDB SNR and hops_away are the last packet's.** They flip with routing: a neighbour
   whose NodeInfo came through another node reads 1 hop away at that relay's SNR.
 - **Our own node.** Never read our node as a remote one: rows carry `self`, `*_self`,
@@ -115,6 +122,13 @@ asymmetric links; draw `path` links origin → neighbour weighted by `count`. Sh
 `ambiguous_neighbour` nodes as unconfirmed, with their `candidates`. For the full set of
 directed links with evidence, `meshmap_links(limit=1000)`; draw `relay` links only when `src`
 is set, and treat an edge with a handful of samples as unconfirmed.
+
+### Who is gatewaying MQTT onto our channel?
+`meshmap_mqtt()`: `gateways` ranks entry points by packets, with `share`, `origins`,
+`confidence` and `direct`. Each lists the nodes reachable only through it (`mqtt_only`, with
+NodeDB names and first/last heard) and those also heard over RF (`also_rf`, with `rf`).
+`airtime` shows how much of each relay's airtime goes on via-MQTT traffic; `buckets` shows when
+it arrives. `meshmap_nodes` and `meshmap_topology` carry `mqtt_gateways` per node.
 
 ### Redundancy
 `meshmap_redundancy()` gives "N of M frames were extra copies" and the busiest packets;

@@ -20,6 +20,7 @@ from ..schemas import (
     MeshmapLinkQuality,
     MeshmapLinks,
     MeshmapMobility,
+    MeshmapMqtt,
     MeshmapNodes,
     MeshmapNoiseFloor,
     MeshmapPacket,
@@ -81,7 +82,9 @@ def meshmap_nodes(
     frames_originated 0. `origin_hops` is the hops its own packets took, apart from that.
     Via-MQTT copies (a gateway put the packet on air from MQTT) count as relayed copies of
     their relay, never as the origin's: `via_mqtt_frames` counts them per origin, and
-    `mqtt_only` marks a node heard only that way.
+    `mqtt_only` marks a node heard only that way (nothing of its own over RF, nothing it
+    transmitted to us, NodeDB never heard it over RF); `mqtt_gateways` names the entry points
+    its via-MQTT packets came through (see meshmap_mqtt).
     `position` is its latest
     position: its newest position packet in the window, else NodeDB's stored one (`source`),
     as degrees with `precision_bits`, `uncertainty_m` (how far the truncated position can lie
@@ -91,7 +94,7 @@ def meshmap_nodes(
 
     Returns `{window_start_ms, window_end_ms, total, truncated, nodes: [{nodenum, node_id,
     role_name, hw_model_name, long_name, short_name, nodedb_last_heard_ms, first_heard_ms,
-    last_heard_ms, frames_originated, via_mqtt_frames, mqtt_only,
+    last_heard_ms, frames_originated, via_mqtt_frames, mqtt_only, mqtt_gateways,
     direct: {count, snr, rssi}, decode_failures, packets, undecoded_packets, all_undecoded,
     hop_starts, pre_2_3, neighbour, transmitted, relayed_copies, via_mqtt_copies, origin_hops,
     position:
@@ -246,7 +249,10 @@ def meshmap_topology(
     Ready for a graph template. Node `kind`: self; neighbour (we decoded a frame it
     transmitted: its own with 0 hops used, or a relayed copy attributed to it, whatever hops
     its own packets take, which `origin_hops` gives); ambiguous_neighbour (an unresolved
-    relay byte, id `relay:0xNN`, with `candidates`); origin (heard only through relays).
+    relay byte, id `relay:0xNN`, with `candidates`); origin (heard only through relays);
+    mqtt_only (heard only through an MQTT gateway; an `mqtt` link with `count` packets runs
+    to each entry point it came through, `direct` false meaning the gateway, or upstream of
+    it). Every node lists `mqtt_gateways`.
     `neighbour` links run neighbour -> self with inbound `snr`, `outbound_snr` (how it heard
     us, from traceroutes), `frames` (everything heard from it: its own direct frames plus relays),
     `self_echoes`, and for a byte that may be two nodes `possible_collision`,
@@ -261,10 +267,11 @@ def meshmap_topology(
 
     Returns `{window_start_ms, window_end_ms, node_counts, nodes: [{id, nodenum, kind, self,
     role_name, hw_model_name, long_name, short_name, nodedb_last_heard_ms, frames_originated,
-    pre_2_3, origin_hops, position}], links: [{source, target, kind, frames, direct_frames,
+    pre_2_3, origin_hops, position, mqtt_gateways}], links: [{source, target, kind, frames,
+    direct_frames,
     relayed_frames, self_echoes, outlier_frames, via_mqtt_copies, possible_collision,
     collision_proven, relay_byte, candidates, repeat_in_packet, snr_clusters, split, snr,
-    outbound_snr, count, hops_used, distance_m, distance_uncertainty_m, distance_note,
+    outbound_snr, count, direct, hops_used, distance_m, distance_uncertainty_m, distance_note,
     position_source}], notes}`.
 
     Args:
@@ -416,6 +423,53 @@ def meshmap_mobility(
             /var/lib/meshtasticd/meshmap.db.
     """
     return cast(MeshmapMobility, _run(lambda m: m.mobility(since, until, limit, bucket_s), db))
+
+
+@app.tool()
+def meshmap_mqtt(
+    since: str | int | None = None,
+    until: str | int | None = None,
+    bucket_s: int = 3600,
+    limit: int = 50,
+    db: str | None = None,
+) -> MeshmapMqtt:
+    """Find the MQTT gateways putting traffic on our LoRa channel and the nodes behind them.
+
+    A gateway puts a packet it downlinked from MQTT on air under its own relay byte with no
+    hops used (via_mqtt set). Each packet's `entry` is its earliest copy with the most hops
+    left; its relay byte, attributed as links do, is the packet's entry point: the gateway
+    itself when no hop was used (`direct`), else "the gateway, or upstream of it" (the relay
+    nearest us on its side). `gateways` aggregates entry points over packets: `packets`,
+    `share`, `origins`, `confidence` (high: direct and resolved; medium: direct but
+    unresolved, or packets from at least `min_origins` (2) origins; low otherwise)
+    with `evidence`, and `reinjections` (one byte carrying a packet twice at one hop limit:
+    MQTT delivered it twice, not a collision). Each lists its origins: `mqtt_only` (no LoRa
+    frame of their own without via_mqtt, nothing transmitted to us, NodeDB never heard them
+    over RF) and `also_rf` (with how we know, `rf`). `airtime` gives each relay byte's share
+    of copies and airtime spent on via-MQTT traffic; `buckets` counts copies and packets per
+    `bucket_s` by origin and by gateway. `packet_list` is oldest first.
+
+    Returns `{bucket_s, thresholds, copies, packets, unknown_entry_packets, mqtt_only_origins,
+    also_rf_origins, gateways: [{id, nodenum, node_id, short_name, long_name, relay_byte,
+    method, candidates, packets, share, origins, direct, direct_packets, hops_from_gateway,
+    note, confidence, evidence, reinjections: {packets, examples}, mqtt_only: [{id, nodenum,
+    short_name, long_name, packets, first_heard_ms, last_heard_ms}], also_rf: [{..., rf}]}],
+    airtime: [{relay_byte, resolved_id, method, copies, via_mqtt_copies, copy_share,
+    airtime_ms, via_mqtt_airtime_ms, airtime_share}], buckets: [{start_ms, start_iso, copies,
+    packets, by_origin, by_gateway}], total, truncated, packet_list: [{sender_id, packet_id_hex,
+    copies, hop_start, entry: {relay_byte, hop_limit, hops_from_gateway, gateway, resolved_id,
+    method, direct, note}, reinjections}], notes}`.
+
+    Args:
+        since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
+            (no zone = UTC) or epoch ms; omit for the first frame.
+        until: Window end, in the same forms; omit for the newest frame.
+        bucket_s: Bucket width in seconds (60-604800).
+        limit: Most packets to list (1-1000), oldest first.
+        db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
+            /var/lib/meshtasticd/meshmap.db.
+    """
+    return cast(MeshmapMqtt, _run(lambda m: m.mqtt(since, until, bucket_s, limit), db))
 
 
 @app.tool()
