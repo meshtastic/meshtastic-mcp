@@ -54,7 +54,7 @@ authorizer that allows only SELECT; a live database in WAL mode reads while mesh
 | `meshmap_topology` | `meshmap topology` | A graph: `nodes` (kind `self`, `neighbour`, `ambiguous_neighbour`, `origin`, `mqtt_only`, `route_only`, with role, hardware and names) and `links` (`neighbour` → self with inbound SNR, outbound SNR, frame counts, self echoes and collision evidence; `path` origin → neighbour with count and hops used; `observed` hop → hop between two other nodes, from traceroutes we overheard, with SNR), each node's latest `position` and each link's `distance_m` where both ends are placed. |
 | `meshmap_link_quality` | `meshmap link-quality` | One entry per neighbour heard transmitting, best first: SNR and RSSI statistics, saturation, margin over the decode floor, copies below the nominal floor, direct delivery, outbound SNR and asymmetry, distance from us and free-space path loss beside the median RSSI. |
 | `meshmap_noise_floor` | `meshmap noise-floor` | RSSI − SNR over weak copies, overall and per time bucket. `snr_below` (default −3 dB, CLI `--snr-below`) and `bucket_s` (default 3600, 60-604800, CLI `--bucket-s`). |
-| `meshmap_mobility` | `meshmap mobility` | Per neighbour heard transmitting, a verdict `stationary`, `drifting`, `mobile` or `unknown` with its evidence, caveat and the window it covers: bucket median SNR (RSSI when saturated), spread, trend and drift, the verdict's confidence, the hops and relays its own packets took, and its role. `bucket_s` (default 3600, CLI `--bucket-s`). See Mobility. |
+| `meshmap_mobility` | `meshmap mobility` | Per neighbour heard transmitting, a verdict `stationary`, `signal varying`, `drifting`, `mobile` or `unknown` with its evidence, caveat and the window it covers: bucket median SNR (RSSI when saturated), spread, trend and drift, the verdict's confidence, the hops and relays its own packets took, and its role. `bucket_s` (default 3600, CLI `--bucket-s`). See Mobility. |
 | `meshmap_mqtt` | `meshmap mqtt` | Via-MQTT traffic on our LoRa channel: each packet's entry copy, the gateway entry points ranked by packets with confidence and evidence, re-injections, the origins behind each (`mqtt_only` or `also_rf`), each relay's share of copies and airtime on via-MQTT traffic, and copies and packets per `bucket_s` (default 3600, 60-604800, CLI `--bucket-s`) by origin and gateway. See Via-MQTT gateway. |
 | `meshmap_reach` | `meshmap reach` | By local hour (0-23) and distance band from us: in `origin` mode (default), the packets that reached us via the mesh, by their origin's distance, with distinct origins and the fewest and median hops; in `direct` mode (CLI `--direct`), the frames heard straight from their sender. Unplaced senders apart; each sender's distance and band, furthest first, with no coordinates. `units` km or mi (CLI `--units mi`), `bands` in those units (default 10, 40 km or 6, 25 mi; CLI `--bands 10,40`; `bands_km` / `--bands-km` in km) and `tz_offset_min` (default this machine's local time; CLI `--tz-offset-min`). See Reach. |
 | `meshmap_packet` | `meshmap packet SENDER ID` | Every copy of one packet: time, delay behind the first, direct or the resolved relay, hops used, SNR, RSSI, MQTT, decode state, self echo. |
@@ -326,10 +326,9 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   `signal_confidence` qualifies `signal_verdict`: `low` from fewer than `thin_below_buckets`
   counted buckets; else `medium` with `drift_db` inside `uncertain_band_db`, or when a change
   of hops alone made it `drifting`; else `high`; null when `unknown`.
-  `drifting` always has a `caveat`: a change of a few dB over hours fits slow movement and a
-  fixed node under changing propagation alike, and a path changes as relays come and go. The
-  role never changes the verdict; a fixed role on a `mobile` node is added to the caveat, and
-  on a `drifting` one the caveat adds "fixed role: likely propagation (e.g. diurnal)". `relays` (how its own packets' copies reached us) is reported, not scored:
+  A `drifting` signal always has a `caveat`: a change of a few dB over hours fits slow
+  movement and a fixed node under changing propagation alike, and a path changes as relays
+  come and go. The role never changes the verdict. `relays` (how its own packets' copies reached us) is reported, not scored:
   flooding varies it for a fixed node too. `trend_db_per_h` is the least-squares slope of the
   counted bucket medians. `heard_us_after` is the latest traceroute hop at which the node
   heard us, when that came after its last frame: still in range of us, though we no longer
@@ -347,20 +346,23 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   | a sustained ground speed (median above `speed_sustained_m_s` over at least `speed_min_fixes` fixes reporting one) and `signal_flat` false | `drifting`; `mobile` stays `mobile` by signal | `medium`; `low` on a `low` or unknown signal |
   | two or more fixes finer than `coarse_precision_bits` that agree | `stationary` to their precision | `high`; `medium` when the signal says `drifting` or `mobile` |
   | latest position (fix, else NodeDB's) with `location_source` LOC_MANUAL | `stationary`, unless the signal says `mobile` | `medium`; `low` on a `low` signal |
-  | none of these (`basis` `signal`; `signal+speed` when ground speeds were weighed and set aside) | `signal_verdict` | `signal_confidence` |
+  | none of these (`basis` `signal`, speeds set aside included) | `signal_verdict`, with `drifting` and `mobile` read as `signal varying` | `signal_confidence`, at most `medium` |
 
-  `basis` is one of `position`, `speed`, `location_source`, `signal`, `signal+speed`.
-  `mobile` needs a fix that moved, a change in the fewest hops per bucket, or a sustained
-  ground speed behind it. A `mobile` signal with none of these is `drifting` at most, at most
-  `medium`, with the caveat "its signal alone says mobile; with no position, hop change or
-  sustained ground speed behind it, drifting at most". A `mobile` signal backed by a
-  sustained speed stays `mobile` (`signal+speed`) at most `medium`; one backed by a hop change
-  keeps `signal_confidence`. A `drifting` verdict on the signal with `role_hint` `fixed` is at
-  most `medium` and adds "fixed role: likely propagation (e.g. diurnal)", however large the
-  change.
+  `verdict` reserves `drifting` and `mobile` for position or hop-pattern evidence: a fix that
+  moved, a sustained ground speed, or a change in the fewest hops per bucket. A drifting or
+  mobile signal with none of these is `signal varying`, whatever the role: a signal alone
+  cannot tell a moved node from changing propagation. Every verdict the signal decides alone
+  is at most `medium`. A mobile signal adds the caveat "its signal alone says mobile; with no
+  position, hop change or sustained ground speed behind it, that is signal variation, not
+  movement"; a `role_hint` `fixed` adds "fixed role: likely propagation (e.g. diurnal)". A
+  mobile signal backed by a sustained speed stays `mobile` (`basis` `signal+speed`) at most
+  `medium`; a drifting or mobile signal backed by a hop change keeps its verdict and
+  `signal_confidence` (`basis` `signal+hops`, or `signal+speed+hops`). `drifting` or `mobile`
+  with a fixed role adds "its role (X) suggests a fixed node". `basis` is one of `position`,
+  `speed`, `location_source`, `signal`, `signal+speed`, `signal+hops`, `signal+speed+hops`.
 
   A ground speed never makes a node `mobile` on its own. One that is not sustained is
-  ignored, and `evidence` says so. With `signal_flat` true, reported speeds are GPS jitter:
+  ignored, and `evidence` says so; the `basis` stays `signal`. With `signal_flat` true, reported speeds are GPS jitter:
   `evidence` says "GPS speed reports inconsistent with a flat signal (likely jitter)" with
   the maximum and median. At `coarse_precision_bits` or coarser, position is never the basis:
   fixes that agree add "its N fixes agree within ±X m (precision B bits)" to `evidence`, and

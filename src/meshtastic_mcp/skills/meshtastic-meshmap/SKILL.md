@@ -165,17 +165,19 @@ it arrives. `meshmap_nodes` and `meshmap_topology` carry `mqtt_gateways` per nod
   hours, 2+ dB across them, `trend_r2` ≥ 0.6) and a change in the fewest hops its own packets
   took; fewer than 2 hours with 3 frames is `unknown`. `signal_confidence` is
   `medium` for a drift of 2.5-4 dB (a verdict either side of 3 dB is a coin toss) and `low`
-  from fewer than 4 hours: say so rather than calling the node fixed or moving. Read `drifting` with its `caveat`: a few dB over hours is as likely propagation
-  as movement; on a ROUTER / ROUTER_LATE / CLIENT_BASE it is likely propagation (e.g.
-  diurnal) and at most `medium` `confidence`. The role is otherwise a fixed hint only.
+  from fewer than 4 hours: say so rather than calling the node fixed or moving. That is
+  `signal_verdict`. In `verdict`, a signal change with no fix that moved, no hop change and no
+  sustained speed is `signal varying`, never `drifting` or `mobile`, and anything the signal
+  decides alone is at most `medium`: a few dB over hours is as likely propagation as movement.
+  On a ROUTER / ROUTER_LATE / CLIENT_BASE the caveat says likely propagation (e.g. diurnal).
+  Say "signal varying", not "moving slowly". The role is otherwise a fixed hint only.
   Positions overrule the signal (`basis`): fixes apart by more than their uncertainties plus
   30 m are `mobile`, fixes that agree `stationary` to their precision. A ground speed counts
   only as a median above 1 m/s over 3+ fixes and a signal that is not flat (`signal_flat`),
   then `drifting` at most `medium`; on a flat signal it is GPS jitter. At 16 precision bits
-  or fewer the position cannot show movement within its cell, so it is never the `basis`
-  (`signal`, or `signal+speed` when speeds were weighed). A signal alone never makes a node
-  `mobile`: without a fix that moved, a hop change or a sustained speed it is `drifting` at
-  most `medium`.
+  or fewer the position cannot show movement within its cell, so it is never the `basis`.
+  `signal+speed` means a sustained speed backs a mobile signal; `signal+hops` that a hop
+  change backs a drifting or mobile one. Speeds that were ignored leave the basis `signal`.
 - `meshmap_reach(tz_offset_min=...)` counts, by local hour and distance band (default <10,
   10-40, >=40 km; `units="mi"` gives 6 and 25 mi), the packets that reached us via the mesh
   by their origin's distance, with distinct origins and the fewest and median hops: far bands

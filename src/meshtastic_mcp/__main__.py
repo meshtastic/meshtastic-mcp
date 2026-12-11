@@ -903,7 +903,7 @@ def _meshmap_text(cmd: str, r: dict) -> None:
             conf = e["confidence"]
             sure = f" ({conf} confidence)" if conf else ""
             print(
-                f"  {e['id']:<12} {e['short_name'] or '':<6} {e['verdict'].upper():<10} "
+                f"  {e['id']:<12} {e['short_name'] or '':<6} {e['verdict'].upper():<16} "
                 f"by {e['basis']}{sure}  {e['metric']} spread {spread}  frames {e['frames']}  "
                 f"covered {e['covered_h']:g} h{'  ' + e['role_name'] if e['role_hint'] else ''}"
             )
@@ -1333,7 +1333,7 @@ def main(argv=None) -> None:
         ("topology", "graph of us, our neighbours and the origins they carry"),
         ("link-quality", "each neighbour's SNR, RSSI, margin, delivery and asymmetry"),
         ("noise-floor", "RSSI - SNR over weak copies, per time bucket"),
-        ("mobility", "whether each neighbour is stationary, drifting or mobile"),
+        ("mobility", "whether each neighbour is stationary, signal varying, drifting or mobile"),
         ("mqtt", "via-MQTT traffic: its gateways, the nodes behind them, airtime share"),
         ("reach", "what reached us from how far, by local hour and distance band"),
         ("packet", "every copy of one packet"),

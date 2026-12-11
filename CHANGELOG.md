@@ -74,10 +74,12 @@ All notable changes are documented here. Format loosely follows
   plus 30 m are mobile, agreeing fixes finer than 17 bits stationary to their precision, a
   sustained ground speed (median above 1 m/s over 3+ fixes) drifting at most medium confidence
   unless the signal is flat (GPS jitter), a LOC_MANUAL position stationary; `confidence`
-  qualifies the verdict, and a fixed role caps a drifting signal at medium as likely
-  propagation. A signal alone never makes a node mobile: without a fix that moved, a hop change
-  or a sustained speed it is drifting at most medium. At 16 precision bits or fewer the basis
-  is the signal (`signal+speed` when speeds were weighed), with the precision note as caveat.
+  qualifies the verdict. Drifting and mobile need a fix that moved, a hop change (`basis`
+  `signal+hops`) or a sustained speed behind them: a signal change alone reads `signal
+  varying`, with "fixed role: likely propagation (e.g. diurnal)" on a fixed role, and every
+  verdict the signal decides alone is at most medium confidence, for every role. At 16
+  precision bits or fewer the basis is the signal, with the precision note as caveat; ignored
+  ground speeds leave it `signal`.
 - **MeshMap CRC-failed frames** - `meshmap_corrupt` (`meshmap corrupt`) reads the frames
   meshtasticd logs to `rx_corrupt` when they fail the LoRa CRC. A frame is `matched` to its
   packet only when a good copy with an encrypted `payload` confirms it bit for bit, leaving out

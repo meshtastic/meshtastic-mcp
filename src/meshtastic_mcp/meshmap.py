@@ -114,11 +114,13 @@ MOBILITY_TREND_R2 = 0.6
 SILENT_AFTER_S = 7200  # not heard for this long before the window's end: say so
 FIXED_ROLES = frozenset({"ROUTER", "ROUTER_LATE", "CLIENT_BASE"})
 FIXED_ROLE_NOTE = "fixed role: likely propagation (e.g. diurnal)"
-# A signal change above MOBILE_SPREAD_DB with no position, hop change or sustained speed behind
-# it: drifting at most, at most medium confidence.
+# The final verdict when only the signal changed: `drifting` and `mobile` need a position, a hop
+# change or a sustained ground speed behind them, since a signal alone cannot tell a moved node
+# from changing propagation. Every verdict the signal decides alone is at most medium confidence.
+SIGNAL_VARYING = "signal varying"
 SIGNAL_ONLY_NOTE = (
     "its signal alone says mobile; with no position, hop change or sustained ground speed"
-    " behind it, drifting at most"
+    " behind it, that is signal variation, not movement"
 )
 # A flat signal: at least MOBILITY_FLAT_MIN_BUCKETS counted buckets, R² under MOBILITY_FLAT_R2
 # and drift_db at most MOBILITY_FLAT_DB. It outweighs reported ground speeds.
@@ -2699,7 +2701,8 @@ class MeshMap:
         limit: int = DEFAULT_LIMIT,
         bucket_s: int = MOBILITY_BUCKET_S,
     ) -> dict[str, Any]:
-        """Whether each neighbour stays put: stationary, drifting, mobile or unknown, with the
+        """Whether each neighbour stays put: stationary, signal varying, drifting, mobile or
+        unknown, with the
         hourly SNR (or RSSI) it rests on, the hops and relays its own packets took, and its role."""
         _check_limit(limit)
         if not 60 <= bucket_s <= 604_800:
@@ -2756,7 +2759,7 @@ class MeshMap:
                 None if stored is None else self._fix(stored, ref),
             )
             out.append(e)
-        order = {"mobile": 0, "drifting": 1, "stationary": 2, "unknown": 3}
+        order = {"mobile": 0, "drifting": 1, SIGNAL_VARYING: 2, "stationary": 3, "unknown": 4}
         out.sort(key=lambda e: (order[e["verdict"]], e["id"]))
         return {
             **self._header(w),
@@ -2796,9 +2799,10 @@ class MeshMap:
         apart than their uncertainties plus POSITION_SLACK_M is mobile; a sustained ground speed
         (SPEED_*) with a signal that is not flat is drifting; two or more fixes finer than
         COARSE_PRECISION_BITS otherwise are stationary at their precision; a position set by
-        hand (LOC_MANUAL) is stationary unless the signal says mobile. Mobile needs a position,
-        a hop change or a sustained speed behind it: a signal alone gives drifting at most.
-        Sets `confidence`, which a signal alone, a ground speed or a fixed role caps at medium."""
+        hand (LOC_MANUAL) is stationary unless the signal says mobile. Drifting and mobile need
+        a position, a hop change or a sustained speed behind them: a signal change alone is
+        SIGNAL_VARYING. Sets `confidence`, which a signal alone or a ground speed caps at
+        medium."""
         signal, conf = e["verdict"], e["signal_confidence"]
         e["signal_verdict"] = signal
         latest = fixes[-1] if fixes else stored
@@ -2819,7 +2823,7 @@ class MeshMap:
         )
         verdict, basis, caveats = signal, "signal", [e["caveat"]] if e["caveat"] else []
         confidence = conf
-        speed_backed = weighed = False
+        speed_backed = False
         if latest is not None:
             pos = e["position"]
             best: tuple[float, float, float, dict[str, Any], dict[str, Any]] | None = None
@@ -2850,14 +2854,12 @@ class MeshMap:
             )
             if speed and e["signal_flat"]:
                 e["evidence"].insert(0, f"{SPEED_JITTER_NOTE}: {told}")
-                weighed = True
             elif speed and not sustained:
                 e["evidence"].insert(
                     0,
                     f"ground speed {told}: ignored, not a median above {SPEED_SUSTAINED_M_S:g}"
                     f" m/s over at least {SPEED_MIN_FIXES} fixes",
                 )
-                weighed = True
             if best is not None and best[0] > 0:
                 _, d, allowed, a, b = best
                 verdict, basis, caveats, confidence = "mobile", "position", [], "high"
@@ -2907,19 +2909,21 @@ class MeshMap:
                     f" ±{spread:g} m cell; below that, ground speed is the only position input,"
                     " and the least reliable"
                 )
-        if basis == "signal" and weighed:
-            basis = "signal+speed"
         hops_changed = len(set(e["hops_used"]["fewest_per_bucket"])) > 1
-        if verdict == "mobile" and basis != "position" and not hops_changed:
+        moving = verdict in ("drifting", "mobile")
+        if moving and hops_changed and basis in ("signal", "signal+speed"):
+            basis += "+hops"
+        elif verdict == "mobile" and speed_backed and not hops_changed:
             confidence = "medium" if confidence == "high" else confidence
-            if not speed_backed:
-                verdict = "drifting"
+        elif moving and basis in ("signal", "signal+speed", "location_source"):
+            if verdict == "mobile":
                 caveats.append(SIGNAL_ONLY_NOTE)
-        if basis in ("signal", "signal+speed") and verdict == "drifting":
+            verdict = SIGNAL_VARYING
             if e["role_hint"] == "fixed":
                 caveats.append(FIXED_ROLE_NOTE)
-                confidence = "medium" if confidence == "high" else confidence
-        elif basis != "signal" and e["role_hint"] == "fixed" and verdict != "stationary":
+        if basis == "signal":  # the signal alone decided it, on every path and for every role
+            confidence = "medium" if confidence == "high" else confidence
+        if e["role_hint"] == "fixed" and verdict in ("drifting", "mobile"):
             caveats.append(f"its role ({e['role_name']}) suggests a fixed node")
         e.update(
             verdict=verdict,
@@ -3029,8 +3033,6 @@ class MeshMap:
         role = describe["role_name"]
         if role in FIXED_ROLES:
             evidence.append(f"role {role} suggests a fixed node")
-            if verdict == "mobile":  # drifting: FIXED_ROLE_NOTE, when the signal decides it
-                caveats.append(f"its role ({role}) suggests a fixed node")
         last_ms = max(r["rx_time_ms"] for r in frames)
         silent = None if end is None else round((end - last_ms) / 3_600_000, 2)
         heard = heard_us.get(num)

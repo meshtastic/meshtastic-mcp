@@ -384,7 +384,8 @@ def meshmap_mobility(
     bucket_s: int = 3600,
     db: str | None = None,
 ) -> MeshmapMobility:
-    """Judge whether each neighbour stays put: stationary, drifting, mobile or unknown.
+    """Judge whether each neighbour stays put: stationary, signal varying, drifting, mobile or
+    unknown.
 
     Rests on the median SNR of the frames it transmitted per `bucket_s` (UTC hours by
     default), or RSSI on a saturated link (median SNR above `saturation_db`). Buckets with
@@ -397,11 +398,17 @@ def meshmap_mobility(
     fit's R², at least `trend_min_r2` (0.6)) and a change in the fewest hops its own packets
     took between buckets holding at least `min_frames_per_bucket` of them. `signal_confidence`
     is `low` under `thin_below_buckets` (4) counted buckets, else `medium` with drift_db in
-    `uncertain_band_db` (2.5-4 dB) or on a change of hops alone, else `high`. `drifting`
-    carries a `caveat`: a few dB over hours fits slow movement and a fixed node under changing
+    `uncertain_band_db` (2.5-4 dB) or on a change of hops alone, else `high`. That is
+    `signal_verdict`; `verdict` reserves `drifting` and `mobile` for position or hop-pattern
+    evidence: a drifting or mobile signal with no fix that moved, no change in the fewest hops
+    and no sustained ground speed behind it is `signal varying`, since a signal alone cannot
+    tell a moved node from changing propagation. Every verdict the signal decides alone
+    (`basis` `signal`) is at most `medium` `confidence`, for every role. A drifting signal's
+    `caveat` says a few dB over hours fits slow movement and a fixed node under changing
     propagation alike. A ROUTER, ROUTER_LATE or CLIENT_BASE role is reported as a fixed hint
-    and never changes the verdict; drifting by signal with one is at most `medium`
-    `confidence`, with the caveat "fixed role: likely propagation (e.g. diurnal)".
+    and never changes the verdict; `signal varying` with one adds "fixed role: likely
+    propagation (e.g. diurnal)", and `drifting` or `mobile` "its role (X) suggests a fixed
+    node".
     The relays its packets came through are reported, not scored: flooding varies them for a
     fixed node too. `evidence` says what was seen, including a node not heard for
     `silent_after_s` before the window's end and a traceroute after that showing it heard us.
@@ -415,11 +422,12 @@ def meshmap_mobility(
     only noted in `evidence`; two or more fixes finer than `coarse_precision_bits` (16) that
     agree is `stationary` to their precision; a position set by hand (LOC_MANUAL) is
     `stationary` unless the signal says `mobile`. `confidence` qualifies `verdict`: a ground
-    speed's is at most `medium`. A signal alone never makes a node `mobile`: without a fix
-    that moved, a hop change or a sustained speed it is `drifting` at most `medium`. At
-    `coarse_precision_bits` or coarser, position is never the `basis` (`signal`, or
-    `signal+speed` when speeds were weighed) and the caveat says it cannot show movement
-    within its cell.
+    speed's is at most `medium`. A mobile signal backed by a sustained speed stays `mobile`
+    (`basis` `signal+speed`, at most `medium`); a drifting or mobile signal backed by a hop
+    change keeps its verdict and `signal_confidence` (`basis` `signal+hops`). Speeds set aside
+    (jitter, not sustained) leave the `basis` `signal`. At `coarse_precision_bits` or coarser,
+    position is never the `basis` and the caveat says it cannot show movement within its
+    cell.
 
     Returns `{bucket_s, thresholds, total, truncated, nodes: [{id, short_name, role_name,
     role_hint, verdict, confidence, signal_confidence, caveat, evidence, metric, saturated,

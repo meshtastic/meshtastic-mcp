@@ -1267,11 +1267,11 @@ class MeshmapMobilityNode(TypedDict):
         Literal["fixed"] | None, Field(description="fixed for ROUTER, ROUTER_LATE, CLIENT_BASE")
     ]
     verdict: Annotated[
-        Literal["stationary", "drifting", "mobile", "unknown"],
+        Literal["stationary", "signal varying", "drifting", "mobile", "unknown"],
         Field(
-            description="drift_db <= stationary_spread_db: stationary; above"
-            " mobile_spread_db: mobile; between, a consistent trend (trend_min_*), or the"
-            " fewest hops changed: drifting; fewer than min_buckets counted buckets: unknown"
+            description="signal_verdict as positions overrule it (see basis); drifting and"
+            " mobile need a position, a hop change or a sustained ground speed behind them: a"
+            " signal change alone is signal varying"
         ),
     ]
     signal_confidence: Annotated[
@@ -1332,24 +1332,38 @@ class MeshmapMobilityNode(TypedDict):
     ]
     signal_verdict: Annotated[
         Literal["stationary", "drifting", "mobile", "unknown"],
-        Field(description="the verdict from SNR / RSSI and hops alone"),
+        Field(
+            description="the verdict from SNR / RSSI and hops alone: drift_db <="
+            " stationary_spread_db stationary; above mobile_spread_db mobile; between, a"
+            " consistent trend (trend_min_*), or the fewest hops changed: drifting; fewer than"
+            " min_buckets counted buckets: unknown"
+        ),
     ]
     basis: Annotated[
-        Literal["position", "speed", "location_source", "signal", "signal+speed"],
+        Literal[
+            "position",
+            "speed",
+            "location_source",
+            "signal",
+            "signal+speed",
+            "signal+hops",
+            "signal+speed+hops",
+        ],
         Field(
             description="what decided `verdict`: position (fixes apart, or agreeing fixes finer"
             " than coarse_precision_bits); speed (a sustained ground speed); location_source"
-            " (LOC_MANUAL); signal; signal+speed (the signal, with ground speeds weighed: set"
-            " aside as jitter or not sustained, or backing a mobile signal)"
+            " (LOC_MANUAL); signal (speeds set aside as jitter or not sustained included);"
+            " signal+speed (a sustained ground speed backs a mobile signal); +hops: a change in"
+            " the fewest hops backs a drifting or mobile signal"
         ),
     ]
     confidence: Annotated[
         Literal["high", "medium", "low"] | None,
         Field(
-            description="of verdict: by signal, signal_confidence, at most medium when drifting"
-            " with a fixed role_hint; fixes apart: high; a sustained ground speed: medium (low"
-            " on a low or unknown signal); fixes that agree: high, medium at"
-            " coarse_precision_bits or when the signal disagrees; LOC_MANUAL: medium (low on a"
+            description="of verdict: by signal alone (basis signal), signal_confidence at"
+            " most medium; +hops: signal_confidence; signal+speed: at most medium; fixes apart:"
+            " high; a sustained ground speed: medium (low on a low or unknown signal); fixes"
+            " that agree: high, medium when the signal disagrees; LOC_MANUAL: medium (low on a"
             " low signal)"
         ),
     ]
