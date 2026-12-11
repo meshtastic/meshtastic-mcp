@@ -1190,9 +1190,33 @@ class MeshMap:
                 snr[r["sender"]].append(r["snr"])
             if r["rssi"] is not None:
                 rssi[r["sender"]].append(r["rssi"])
+        tx, span = self._transmitted(w, _Resolver(self))
+        for num in tx.keys() - nodes.keys():
+            # A relay we heard but whose own packets never reached us: still a neighbour.
+            nodes[num] = {
+                "nodenum": num,
+                "node_id": node_id(num),
+                **self._describe(num),
+                "first_heard_ms": span[num][0],
+                "last_heard_ms": span[num][1],
+                "frames_originated": 0,
+                "direct": {"count": 0, "snr": None, "rssi": None},
+                "decode_failures": 0,
+                "packets": 0,
+                "undecoded_packets": 0,
+                "all_undecoded": False,
+                "hop_starts": [],
+                "pre_2_3": False,
+            }
+        hops = self._origin_hops(w)
         for num, n in nodes.items():
             n["direct"] = {"count": count[num], "snr": stats(snr[num]), "rssi": stats(rssi[num])}
-            n["all_undecoded"] = n["undecoded_packets"] == n["packets"]
+            n["all_undecoded"] = n["packets"] > 0 and n["undecoded_packets"] == n["packets"]
+            heard = tx.get(num, Counter())
+            n["neighbour"] = bool(heard)
+            n["transmitted"] = dict(sorted(heard.items()))
+            n["relayed_copies"] = sum(heard.values()) - heard["direct"]
+            n["origin_hops"] = hops.get(num, [])
         ranked = sorted(nodes.values(), key=lambda n: (-n["frames_originated"], n["nodenum"]))
         notes = self._notes(w)
         dark = sum(1 for n in ranked if n["all_undecoded"])
@@ -1209,6 +1233,57 @@ class MeshMap:
             "nodes": ranked[:limit],
             "notes": notes,
         }
+
+    def _transmitted(
+        self, w: Window, resolver: _Resolver
+    ) -> tuple[dict[int, Counter[str]], dict[int, list[int]]]:
+        """Per node, the LoRa frames in `w` it transmitted to us, by how we know: `direct` (its
+        own, no hops used) or the relay-byte method that named it as a copy's relay (outliers
+        left out); and the epoch ms of the first and last."""
+        rows = list(
+            self._rows(
+                "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr"
+                f" FROM rx_frame WHERE transport IN {LORA_TRANSPORTS} AND via_mqtt = 0"
+                f" AND {_in_window()}",
+                w.params(),
+            )
+        )
+        resolved = _resolve_bytes(rows, resolver, self._repeats(w))
+        counts: dict[int, Counter[str]] = defaultdict(Counter)
+        span: dict[int, list[int]] = {}
+        for r in rows:
+            hs, hl, t = r["hop_start"], r["hop_limit"], r["rx_time_ms"]
+            if hs is not None and hs == hl:
+                node, how = r["sender"], "direct"
+            elif _relayed(r):
+                res = resolved.get(r["relay_byte"]) or resolver.resolve(r["relay_byte"])
+                found, outlier, by = resolver.attribute(
+                    res, r["snr"], (t, r["sender"], r["packet_id"])
+                )
+                if found is None or outlier:
+                    continue
+                node, how = found, by or res["method"]
+            else:
+                continue
+            if node in self.our_nodes:
+                continue
+            counts[node][how] += 1
+            first, last = span.get(node, (t, t))
+            span[node] = [min(first, t), max(last, t)]
+        return counts, span
+
+    def _origin_hops(self, w: Window) -> dict[int, list[int]]:
+        """Per sender, the hop counts its own packets took to reach us over LoRa in `w`."""
+        out: dict[int, list[int]] = defaultdict(list)
+        for r in self._rows(
+            "SELECT sender, hop_start - hop_limit AS hops FROM rx_frame"
+            f" WHERE hop_start IS NOT NULL AND hop_limit IS NOT NULL"
+            f" AND transport IN {LORA_TRANSPORTS} AND via_mqtt = 0 AND {_in_window()}"
+            " GROUP BY sender, hops ORDER BY sender, hops",
+            w.params(),
+        ):
+            out[r["sender"]].append(r["hops"])
+        return out
 
     def links(
         self, since: TimeArg = None, until: TimeArg = None, limit: int = DEFAULT_LIMIT
@@ -1815,6 +1890,9 @@ class MeshMap:
                 link["hops_used"] = sorted(link.pop("_hops"))
             out_links.append(link)
         out_links.sort(key=lambda k: (k["kind"] != "neighbour", k["source"], k["target"]))
+        hops = self._origin_hops(w)
+        for n in nodes.values():
+            n["origin_hops"] = [] if n["self"] else hops.get(n["nodenum"], [])
         out_nodes = sorted(nodes.values(), key=lambda n: (_KIND_RANK[n["kind"]], n["id"]))
         counts = {k: sum(1 for n in out_nodes if n["kind"] == k) for k in _KIND_RANK}
         return {
@@ -1951,6 +2029,7 @@ class MeshMap:
         outbound: dict[int, list[float]] = defaultdict(list)
         for (node, _), snrs in self._outbound(w).items():
             outbound[node].extend(snrs)
+        hops = self._origin_hops(w)
         out = []
         for e in links.values():
             snrs, num = e.pop("_snr"), e["nodenum"]
@@ -1978,6 +2057,7 @@ class MeshMap:
                 asymmetry_db=round(snr["median"] - out_snr["median"], 2)
                 if snr is not None and out_snr is not None
                 else None,
+                origin_hops=[] if num is None else hops.get(num, []),
             )
             out.append(e)
         out.sort(key=_quality_rank)

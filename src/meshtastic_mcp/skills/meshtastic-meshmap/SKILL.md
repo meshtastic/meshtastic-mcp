@@ -57,14 +57,16 @@ and ISO. Lists are capped by `limit`; check `truncated`.
   (`snr_split_by_elimination`; a third node missing from NodeDB is still possible). Two
   groups given to two nodes are a split (`split`, `split_nodes`) and links follow it.
   Otherwise `outlier_copies` / `outlier_frames` count the copies left out of the link's SNR.
-  Byte 0
-  means unknown. Until NodeDB is first snapshotted, relays that never send a frame of their
-  own rarely resolve.
+  Byte 0 means unknown. Until NodeDB is first snapshotted, relays that never send a frame of
+  their own rarely resolve.
 - **A repeat is proof.** One node relays a packet once, so `collision_proven` (one byte
   carried two copies of one packet; `repeat_in_packet` shows them) means two nodes share the
   byte for certain. It does not say which: the SNR split or candidates do.
 - **SNR saturates on strong links** (about +5.5 to +7.75 dB whatever the RSSI): rank those by
   RSSI. `meshmap_link_quality` marks them `saturated`.
+- **A neighbour is a node we heard transmit**, its own frames or copies it relayed.
+  `meshmap_nodes` marks `neighbour` and counts what it `transmitted`; a relay whose own
+  packets come through another node is still a neighbour (`origin_hops` 1, not 0).
 - **NodeDB SNR and hops_away are the last packet's.** They flip with routing: a neighbour
   whose NodeInfo came through another node reads 1 hop away at that relay's SNR.
 - **Our own node.** Never read our node as a remote one: rows carry `self`, `*_self`,

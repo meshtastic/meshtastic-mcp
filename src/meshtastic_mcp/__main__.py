@@ -645,9 +645,10 @@ def _meshmap_text(cmd: str, r: dict) -> None:
             old = " pre-2.3" if n["pre_2_3"] else ""
             print(
                 f"  {n['node_id']}  {n['role_name'] or '?':<12} "
-                f"originated {n['frames_originated']:>6}  "
+                f"{'neighbour' if n['neighbour'] else 'origin':<9}  "
+                f"originated {n['frames_originated']:>6} hops {n['origin_hops']}  "
                 f"direct {n['direct']['count']:>5} {_fmt_snr(n['direct']['snr'])}  "
-                f"fail {n['decode_failures']}{old}"
+                f"relayed {n['relayed_copies']:>5}  fail {n['decode_failures']}{old}"
             )
     elif cmd == "links":
         for k in r["links"]:

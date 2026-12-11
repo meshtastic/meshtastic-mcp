@@ -592,6 +592,25 @@ class MeshmapNode(TypedDict):
     ]
     hop_starts: Annotated[list[int | None], Field(description="null: a pre-2.3 sender")]
     pre_2_3: bool
+    neighbour: Annotated[
+        bool,
+        Field(
+            description="we decoded a frame it transmitted: its own with no hops used, or a"
+            " relayed copy attributed to it"
+        ),
+    ]
+    transmitted: Annotated[
+        dict[str, int],
+        Field(
+            description="frames it transmitted to us by how we know: direct, or the relay-byte"
+            " method that named it (traceroute_copy, snr_anchor, ...); outliers left out"
+        ),
+    ]
+    relayed_copies: Annotated[int, Field(description="copies it relayed to us")]
+    origin_hops: Annotated[
+        list[int],
+        Field(description="hops its own packets took to reach us (0: heard direct); empty if none"),
+    ]
 
 
 class MeshmapNodes(_MeshmapWindow):
@@ -748,6 +767,10 @@ class MeshmapGraphNode(TypedDict):
     nodedb_last_heard_ms: _LAST_HEARD_NODEDB
     frames_originated: Annotated[int, Field(description="frames it sent in the window")]
     pre_2_3: bool
+    origin_hops: Annotated[
+        list[int],
+        Field(description="hops its own packets took to reach us (0: heard direct); empty if none"),
+    ]
     relay_byte: NotRequired[int]
     method: NotRequired[_RESOLUTION_METHOD]
     candidates: NotRequired[list[str]]
@@ -843,6 +866,10 @@ class MeshmapLinkQualityEntry(TypedDict):
         MeshmapStats | None, Field(description="dB: how it heard us, from traceroutes")
     ]
     asymmetry_db: Annotated[float | None, Field(description="median snr - median outbound_snr")]
+    origin_hops: Annotated[
+        list[int],
+        Field(description="hops its own packets took to reach us (0: heard direct); empty if none"),
+    ]
 
 
 class MeshmapLinkQuality(_MeshmapWindow):

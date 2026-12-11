@@ -47,7 +47,7 @@ authorizer that allows only SELECT; a live database in WAL mode reads while mesh
 | Tool | CLI | Result |
 | --- | --- | --- |
 | `meshmap_summary` | `meshmap summary` | Schema version, sessions (our node, firmware, region, modem settings), time span, row count per table, frames by decode state, distinct senders, our own echoes. |
-| `meshmap_nodes` | `meshmap nodes` | One entry per sender other than us: first and last heard, frames originated, direct receptions with SNR and RSSI, decode failures, packets and undecoded packets with `all_undecoded`, role and hardware model, `hop_start` values (null: a pre-2.3 sender). |
+| `meshmap_nodes` | `meshmap nodes` | One entry per sender other than us: first and last heard, frames originated, direct receptions with SNR and RSSI, decode failures, packets and undecoded packets with `all_undecoded`, role and hardware model, `hop_start` values (null: a pre-2.3 sender), `neighbour` with the frames it `transmitted` to us by how we know, `relayed_copies` and `origin_hops`. Relays whose own packets never reach us are listed too. |
 | `meshmap_links` | `meshmap links` | Directed links with evidence `direct` (sender heard with no hops taken), `relay` (last relay of a relayed frame, named by its relay byte) or `traceroute` (consecutive route hops), each with sample count and SNR. |
 | `meshmap_relays` | `meshmap relays` | One entry per relay byte: candidate nodes and roles, collision evidence, copies split into first (and sole), redundant (and redundant after a strong copy) and self echoes, matched CRC-failed copies (`corrupt_copies`), median delay behind the first copy, SNR, hop limit left, airtime of all and of redundant copies. |
 | `meshmap_traceroutes` | `meshmap traceroutes` | Each traceroute copy with its forward and return routes from their origin, unknown hops marked, per-hop SNR. |
@@ -147,9 +147,17 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   link's `frames` counts every frame heard from that neighbour, its own direct frames plus the
   copies it relayed. `nodedb_last_heard_ms` is NodeDB's own last-heard time; null when there is
   no nodedb row or NodeDB never stamped the node (`last_heard` NULL or 0).
-- **Topology**: a neighbour is a node heard with no hops used or a resolved relay byte; an
-  unresolved byte is an `ambiguous_neighbour` with id `relay:0xNN`. An origin is a node heard
-  only through relays. A neighbour link's `outbound_snr` is the SNR a traceroute hop recorded
+- **Neighbour**: a node we decoded a frame from that it transmitted: one of its own heard
+  with no hops used, or a relayed copy attributed to it (by its traceroute copy, the byte's
+  resolution, anchor, nearest own SNR or elimination; outliers do not count). It need not
+  have sent us a packet of its own directly: a relay whose own packets reach us through
+  another node is still a neighbour. `meshmap_nodes` gives `neighbour`, `transmitted`
+  (those frames by how we know: `direct` or the relay-byte method), `relayed_copies` and,
+  apart, `origin_hops`: the hop counts its own packets took to reach us over LoRa (0 is
+  direct). Topology nodes and link quality entries carry `origin_hops` too.
+- **Topology**: a neighbour (above) is kind `neighbour`; an unresolved byte is an
+  `ambiguous_neighbour` with id `relay:0xNN`. An origin is a node heard only through relays
+  that never relayed a copy attributed to it. A neighbour link's `outbound_snr` is the SNR a traceroute hop recorded
   at that neighbour right after our node: how it heard us. Without a session row our node is
   the placeholder `self`.
 - **Extra copies**: per (sender, packet id), every LoRa copy after the first; every copy of

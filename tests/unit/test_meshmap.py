@@ -213,7 +213,7 @@ def test_summary_without_a_session_row_says_our_node_and_self_frames_are_unknown
 def test_nodes_drop_self_and_report_direct_failures_and_old_firmware(mm_db) -> None:
     with meshmap.open_db(mm_db) as db:
         r = db.nodes()
-    assert [n["nodenum"] for n in r["nodes"]] == [A, OLD, T]
+    assert [n["nodenum"] for n in r["nodes"]] == [A, OLD, T, R1, R2]
     a = r["nodes"][0]
     assert a["frames_originated"] == 8
     assert a["direct"]["count"] == 2
@@ -229,10 +229,35 @@ def test_nodes_drop_self_and_report_direct_failures_and_old_firmware(mm_db) -> N
     assert old["direct"] == {"count": 0, "snr": None, "rssi": None}
 
 
+def test_a_node_is_a_neighbour_when_we_decoded_a_frame_it_transmitted(mm_db) -> None:
+    """Guards `neighbour`: A is heard direct; R1 and R2 never originate a packet we hear, but
+    copies they relayed are attributed to them (R1 by traceroute, R2 as 0xb2's only
+    candidate), so they are listed as neighbours with frames_originated 0. T's packets only
+    reach us through relays: an origin 1 hop out. The 0xc3 copy, shared by X1 and X2, names
+    no one; origin_hops lists the hops each node's own packets took."""
+    with meshmap.open_db(mm_db) as db:
+        nodes = _by(db.nodes()["nodes"], "nodenum")
+    got = {
+        num: (n["neighbour"], n["transmitted"], n["relayed_copies"], n["origin_hops"])
+        for num, n in nodes.items()
+    }
+    assert got == {
+        A: (True, {"direct": 2}, 0, [0, 1, 2]),
+        OLD: (False, {}, 0, []),
+        T: (False, {}, 0, [1]),
+        R1: (True, {"traceroute": 3, "traceroute_copy": 2}, 5, []),
+        R2: (True, {"sole_candidate": 2}, 2, []),
+    }
+    r1 = nodes[R1]
+    assert (r1["frames_originated"], r1["packets"], r1["all_undecoded"]) == (0, 0, False)
+    assert (r1["first_heard_ms"], r1["last_heard_ms"]) == (T0 + 400, T0 + 21000)
+    assert r1["role_name"] == "ROUTER"
+
+
 def test_nodes_limit_truncates(mm_db) -> None:
     with meshmap.open_db(mm_db) as db:
         r = db.nodes(limit=1)
-    assert r["total"] == 3
+    assert r["total"] == 5
     assert r["truncated"] is True
     assert len(r["nodes"]) == 1
 
@@ -405,7 +430,11 @@ def test_since_accepts_relative_iso_and_epoch_ms(mm_db, since) -> None:
     assert r["window_start_ms"] == T0 + 19000
     assert r["window_start_iso"] == _iso(T0 + 19000)
     assert r["window_end_ms"] is None
-    assert [(n["nodenum"], n["frames_originated"]) for n in r["nodes"]] == [(A, 1), (T, 1)]
+    assert [(n["nodenum"], n["frames_originated"]) for n in r["nodes"]] == [
+        (A, 1),
+        (T, 1),
+        (R1, 0),
+    ]
 
 
 def test_window_notes_say_how_relative_and_zoneless_times_were_read(mm_db) -> None:
@@ -422,7 +451,11 @@ def test_until_closes_the_window_inclusively(mm_db) -> None:
     with meshmap.open_db(mm_db) as db:
         r = db.nodes(since=T0 + 5000, until=T0 + 9000)
     assert (r["window_start_ms"], r["window_end_ms"]) == (T0 + 5000, T0 + 9000)
-    assert [(n["nodenum"], n["frames_originated"]) for n in r["nodes"]] == [(A, 3)]
+    assert [(n["nodenum"], n["frames_originated"]) for n in r["nodes"]] == [
+        (A, 3),
+        (R1, 0),
+        (R2, 0),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -540,7 +573,11 @@ def test_an_anchored_byte_keeps_its_outlier_and_flags_on_the_topology_link(tmp_p
     with meshmap.open_db(path) as db:
         f0 = _by(db.relays()["relays"], "relay_byte")[0xF0]
         topo = db.topology()
+        nodes = _by(db.nodes()["nodes"], "nodenum")
     assert (f0["resolved"], f0["method"], f0["split"]) == (N1, "snr_anchor", None)
+    # The outlier names no one, so it is not among the frames N1 transmitted.
+    assert nodes[N1]["transmitted"] == {"direct": 1, "snr_anchor": 23}
+    assert nodes[N2]["transmitted"] == {"direct": 1}
     assert f0["anchor"] == {
         "nodenum": N1,
         "node_id": "!0e807cf0",
@@ -834,6 +871,7 @@ def _anchor_f0_db(
     n2_traced: bool = True,
     n2_direct_snr: float | None = None,
     third_direct_snr: float | None = None,
+    n2_origin_via_n1: bool = False,
 ) -> Path:
     frames = [
         (i, N1, 0xFFFFFFFF, 1 + i, 3, 3, 0xF0, n1_direct_snr, -80, 40, 1, 1) for i in range(3)
@@ -852,6 +890,9 @@ def _anchor_f0_db(
         for i, snr in enumerate(F0_MAIN + F0_LOW)
     ]
     frames.append((400, BASE, US, 901, 3, 2, 0xF0, -20.0, -126, 40, 1, 70))
+    if n2_origin_via_n1:
+        # 88f0's own NodeInfo, relayed to us by d8ac (in the +6 dB main cluster).
+        frames.append((500, N2, 0xFFFFFFFF, 950, 3, 2, 0xF0, 6.5, -85, 40, 1, 4))
     return _build(
         path,
         frames=frames,
@@ -914,6 +955,30 @@ def test_d8ac_anchors_the_main_cluster_and_88f0_takes_the_copies_nearest_its_own
         (N2, "snr_nearest"),
         (N1, "snr_anchor"),
     ]
+
+
+def test_a_relay_whose_own_packets_come_via_another_is_still_a_neighbour(tmp_path) -> None:
+    """Guards neighbours by transmission, the field case: 88f0's only packet of its own reached
+    us through d8ac (1 hop, so NodeDB says 1 hop away), yet we decoded 4 copies 88f0 relayed
+    (its traceroute copy and the 3 nearest its SNR). nodes, topology and link quality call it
+    a neighbour, and origin_hops still says its own packet took 1 hop."""
+    with meshmap.open_db(_anchor_f0_db(tmp_path / "f0.db", n2_origin_via_n1=True)) as db:
+        nodes = _by(db.nodes()["nodes"], "nodenum")
+        topo = _by(db.topology()["nodes"], "id")
+        quality = _by(db.link_quality()["links"], "id")
+    n2, n1 = nodes[N2], nodes[N1]
+    assert (n2["neighbour"], n2["frames_originated"], n2["origin_hops"]) == (True, 1, [1])
+    assert (n2["transmitted"], n2["relayed_copies"]) == (
+        {"snr_nearest": 3, "traceroute_copy": 1},
+        4,
+    )
+    assert n2["direct"]["count"] == 0
+    assert (n1["transmitted"], n1["origin_hops"]) == ({"direct": 3, "snr_anchor": 92}, [0])
+    assert (topo["!e66788f0"]["kind"], topo["!e66788f0"]["origin_hops"]) == ("neighbour", [1])
+    assert topo["!0e807cf0"]["origin_hops"] == [0]
+    q = quality["!e66788f0"]
+    assert (q["kind"], q["relayed_frames"], q["origin_hops"]) == ("neighbour", 4, [1])
+    assert nodes[BASE]["neighbour"] is False and nodes[BASE]["origin_hops"] == [1]
 
 
 def test_own_snr_5_db_off_the_main_cluster_does_not_anchor_it(tmp_path) -> None:

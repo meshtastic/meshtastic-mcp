@@ -74,12 +74,16 @@ def meshmap_nodes(
     role and hardware come from the nodedb table ahead of NODEINFO. `all_undecoded` marks a
     sender none of whose packets decoded through any relay: a channel or key we do not share
     (or PKI direct messages), not a weak link, since frames failing CRC never reach rx_frame.
+    `neighbour`: we decoded a frame it transmitted, one of its own with no hops used or a
+    relayed copy attributed to it; `transmitted` counts those by how we know (direct, or the
+    relay-byte method), so a relay whose own packets never reach us is listed too, with
+    frames_originated 0. `origin_hops` is the hops its own packets took, apart from that.
 
     Returns `{window_start_ms, window_end_ms, total, truncated, nodes: [{nodenum, node_id,
     role_name, hw_model_name, long_name, short_name, nodedb_last_heard_ms, first_heard_ms,
     last_heard_ms, frames_originated,
     direct: {count, snr, rssi}, decode_failures, packets, undecoded_packets, all_undecoded,
-    hop_starts, pre_2_3}], notes}`.
+    hop_starts, pre_2_3, neighbour, transmitted, relayed_copies, origin_hops}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
@@ -214,11 +218,12 @@ def meshmap_topology(
 ) -> MeshmapTopology:
     """Build the mesh graph our radio sees: us, the neighbours we hear transmit, their origins.
 
-    Ready for a graph template. Node `kind`: self; neighbour (heard with 0 hops used, or a
-    resolved relay byte); ambiguous_neighbour (an unresolved relay byte, id `relay:0xNN`,
-    with `candidates`); origin (heard only through relays). `neighbour` links run
-    neighbour -> self with inbound `snr`, `outbound_snr` (how it heard us, from
-    traceroutes), `frames` (everything heard from it: its own direct frames plus relays),
+    Ready for a graph template. Node `kind`: self; neighbour (we decoded a frame it
+    transmitted: its own with 0 hops used, or a relayed copy attributed to it, whatever hops
+    its own packets take, which `origin_hops` gives); ambiguous_neighbour (an unresolved
+    relay byte, id `relay:0xNN`, with `candidates`); origin (heard only through relays).
+    `neighbour` links run neighbour -> self with inbound `snr`, `outbound_snr` (how it heard
+    us, from traceroutes), `frames` (everything heard from it: its own direct frames plus relays),
     `self_echoes`, and for a byte that may be two nodes `possible_collision`,
     `collision_proven` and `repeat_in_packet` (the byte relayed one packet twice),
     `candidates`, `snr_clusters`, `split` and `outlier_frames` (copies outside the main
@@ -228,7 +233,7 @@ def meshmap_topology(
 
     Returns `{window_start_ms, window_end_ms, node_counts, nodes: [{id, nodenum, kind, self,
     role_name, hw_model_name, long_name, short_name, nodedb_last_heard_ms, frames_originated,
-    pre_2_3}], links: [{source, target, kind, frames, direct_frames, relayed_frames,
+    pre_2_3, origin_hops}], links: [{source, target, kind, frames, direct_frames, relayed_frames,
     self_echoes, outlier_frames, possible_collision, collision_proven, relay_byte,
     candidates, repeat_in_packet, snr_clusters, split, snr, outbound_snr, count, hops_used}],
     notes}`.
@@ -266,7 +271,7 @@ def meshmap_link_quality(
     frames, direct_frames, relayed_frames, self_echoes, outlier_frames, possible_collision,
     collision_proven, snr, snr_stddev, rssi, saturated, rank_by, margin_db,
     below_nominal_floor, direct_delivery: {packets, direct, ratio}, outbound_snr,
-    asymmetry_db}], notes}`.
+    asymmetry_db, origin_hops}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
