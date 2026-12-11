@@ -1907,6 +1907,115 @@ def test_topology_places_self_neighbours_ambiguous_relays_and_origins(mm_db) -> 
     assert path[("!11110001", "relay:0xc3")]["hops_used"] == [2]
 
 
+def test_neighbour_evidence_leads_with_counts_in_topology_and_link_quality(mm_db) -> None:
+    """Guards the neighbour evidence: A was heard directly in 2 of its 5 own packets (100 and
+    102; 101, 103 and 400 came relayed) and relayed nothing; R1 relayed 5 copies, our own echo
+    among them, and sent us 2 traceroute copies (its own route hop last, as 0xa1); 0xc3 is
+    unresolved between X1 and X2, so it shares the byte with both. The resolver method stays
+    a detail. Topology and link-quality report the same counts."""
+    with meshmap.open_db(mm_db) as db:
+        topo = _by([n for n in db.topology()["nodes"] if "neighbour_evidence" in n], "id")
+        quality = _by(db.link_quality()["links"], "id")
+    expect = {
+        "!11110001": {
+            "own_packets": 5,
+            "own_packets_direct": 2,
+            "relayed_copies": 0,
+            "traceroute_copies": 0,
+            "relay_byte": 0x01,
+            "shares_relay_byte_with": [],
+            "relay_byte_method": "direct_sender",
+            "relay_byte_resolved_id": "!11110001",
+            "relay_byte_split": None,
+        },
+        "!222200a1": {
+            "own_packets": 0,
+            "own_packets_direct": 0,
+            "relayed_copies": 5,
+            "traceroute_copies": 2,
+            "relay_byte": 0xA1,
+            "shares_relay_byte_with": [],
+            "relay_byte_method": "traceroute",
+            "relay_byte_resolved_id": "!222200a1",
+            "relay_byte_split": None,
+        },
+        "relay:0xc3": {
+            "own_packets": 0,
+            "own_packets_direct": 0,
+            "relayed_copies": 1,
+            "traceroute_copies": 0,
+            "relay_byte": 0xC3,
+            "shares_relay_byte_with": ["!444400c3", "!555500c3"],
+            "relay_byte_method": "ambiguous",
+            "relay_byte_resolved_id": None,
+            "relay_byte_split": None,
+        },
+    }
+    for key, evidence in expect.items():
+        assert topo[key]["neighbour_evidence"] == evidence, key
+        assert quality[key]["neighbour_evidence"] == evidence, key
+    assert topo["!333300b2"]["neighbour_evidence"]["relayed_copies"] == 2
+    assert set(topo) == set(quality) == {"!11110001", "!222200a1", "!333300b2", "relay:0xc3"}
+
+
+def test_neighbour_evidence_counts_only_the_window(mm_db) -> None:
+    """Guards the window: up to 15 s, A sent 4 packets (400 comes at 20 s) and R1 relayed 3
+    copies and no traceroute (both came at 20-21 s); the resolver still names R1 by its
+    traceroutes over the whole database."""
+    with meshmap.open_db(mm_db) as db:
+        topo = _by(db.topology(until=T0 + 15_000)["nodes"], "id")
+        quality = _by(db.link_quality(until=T0 + 15_000)["links"], "id")
+    for result in (topo, quality):
+        a, r1 = result["!11110001"]["neighbour_evidence"], result["!222200a1"]["neighbour_evidence"]
+        assert (a["own_packets"], a["own_packets_direct"]) == (4, 2)
+        assert (r1["relayed_copies"], r1["traceroute_copies"]) == (3, 0)
+        assert r1["relay_byte_method"] == "traceroute"
+
+
+def test_cli_leads_neighbour_evidence_with_counts(pi_capture_db, capsys) -> None:
+    """Guards the CLI wording: each neighbour's evidence line in topology and link-quality
+    gives its own packets heard directly, copies relayed, traceroutes and the nodes sharing its
+    relay byte, then the byte's resolver method as a detail. 88f0 is heard only through its
+    share of 0xf0, split from d8ac's copies."""
+    from meshtastic_mcp import __main__ as cli
+
+    for cmd in ("topology", "link-quality"):
+        with pytest.raises(SystemExit):
+            cli.main(["meshmap", cmd, "--db", str(pi_capture_db)])
+        out = capsys.readouterr().out
+        assert (
+            "    evidence: heard directly 10 of its 10 own packets / relayed 15 copies / in 1"
+            " traceroute / shares relay byte 0x98 with !f696d198, !1ba22798, !ca059d98"
+            "  (relay byte 0x98: traceroute -> !da621198)\n"
+        ) in out
+        assert (
+            "    evidence: none of its own packets heard / relayed 4 copies / in 0 traceroutes /"
+            " shares relay byte 0xf0 with !0e807cf0  (relay byte 0xf0: direct_sender ->"
+            " !0e807cf0, split by direct_snr+elimination)\n"
+        ) in out
+        assert (
+            "    evidence: heard directly 1 of its 2 own packets / relayed 13 copies / in 1"
+            " traceroute  (relay byte 0x7e: traceroute -> !f0cfe97e)\n"
+        ) in out
+        assert (
+            "    evidence: heard directly 1 of its 1 own packet / relayed 15 copies / in 0" in out
+        )
+
+
+def test_cli_names_an_unresolved_relay_bytes_candidates(mm_db, capsys) -> None:
+    """Guards the ambiguous wording: relay:0xc3 has no packets of its own, so its evidence line
+    gives the copies and the byte's candidates, then the method."""
+    from meshtastic_mcp import __main__ as cli
+
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "topology", "--db", str(mm_db)])
+    out = capsys.readouterr().out
+    assert (
+        "    evidence: relayed 1 copy / 0xc3 candidates !444400c3, !555500c3"
+        "  (relay byte 0xc3: ambiguous)\n"
+    ) in out
+
+
 def test_topology_outbound_snr_comes_from_traceroute_hops_after_us(bytes_db) -> None:
     with meshmap.open_db(bytes_db) as db:
         r = db.topology()
@@ -2369,7 +2478,7 @@ def test_senders_with_no_copy_decoded_are_flagged_all_undecoded(pi_capture_db, m
     ("cmd", "expect"),
     [
         ("link-quality", "!13333708    3708   frames    24"),
-        ("link-quality", "direct 10/10 of packets it originated, heard directly"),
+        ("link-quality", "heard directly 10 of its 10 own packets"),
         ("noise-floor", "2026-12-10T21:00:00.000Z  median -99.25 dBm"),
         ("relays", "PROVEN: repeated in 2 packets"),
     ],

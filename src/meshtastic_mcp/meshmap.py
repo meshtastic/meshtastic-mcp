@@ -2467,7 +2467,20 @@ class MeshMap:
         out_links.sort(key=lambda k: (_LINK_RANK[k["kind"]], k["source"], k["target"]))
         hops = self._origin_hops(w)
         fixes, ref = self._fixes(w), self._ref_ms(w)
+        sent, direct = _own_packets(rows)
+        traced = _traceroute_copies(w, resolver)
+        relayed: Counter[str] = Counter()
+        for link in out_links:
+            if link["kind"] == "neighbour":
+                relayed[link["source"]] += link["relayed_frames"]
         for n in nodes.values():
+            if n["kind"] in ("neighbour", "ambiguous_neighbour"):
+                num = n["nodenum"]
+                byte = n["relay_byte"] if num is None else num & 0xFF
+                res = resolved.get(byte) or resolver.resolve(byte)
+                n["neighbour_evidence"] = _neighbour_evidence(
+                    num, byte, sent, direct, relayed[n["id"]], traced, res
+                )
             n["origin_hops"] = [] if n["self"] else hops.get(n["nodenum"], [])
             o = through["origins"].get(n["nodenum"])
             n["mqtt_gateways"] = o["gateway_ids"] if o else []
@@ -2555,8 +2568,8 @@ class MeshMap:
             floor, source = observed, "observed"
 
         links: dict[str, dict[str, Any]] = {}
-        sent: dict[int, set[int]] = defaultdict(set)
-        sent_direct: dict[int, set[int]] = defaultdict(set)
+        sent, sent_direct = _own_packets(rows)
+        traced = _traceroute_copies(w, resolver)
 
         def entry(node: int | None, byte: int) -> dict[str, Any]:
             key = node_id(node) or f"relay:0x{byte:02x}"
@@ -2587,14 +2600,10 @@ class MeshMap:
             ours, mqtt = sender in self.our_nodes, bool(r["via_mqtt"])
             if hs is None or hl is None:
                 continue  # a pre-2.3 sender: no hop or relay fields
-            if not ours and not mqtt:  # a via-MQTT copy says nothing of how its origin reaches us
-                sent[sender].add(r["packet_id"])
             outlier = False
             if hs == hl and not ours and not mqtt:
                 e = entry(sender, sender & 0xFF)
                 e["direct_frames"] += 1
-                if byte == sender & 0xFF:
-                    sent_direct[sender].add(r["packet_id"])
             elif _relayed(r):
                 res = resolved.get(byte) or resolver.resolve(byte)
                 node, outlier, _ = resolver.attribute(
@@ -2639,6 +2648,16 @@ class MeshMap:
             packets = sent.get(num, set()) if num is not None else set()
             direct = len(packets & sent_direct.get(num, set())) if num is not None else 0
             saturated = snr is not None and snr["median"] > SATURATION_DB
+            byte = e["relay_byte"]
+            e["neighbour_evidence"] = _neighbour_evidence(
+                num,
+                byte,
+                sent,
+                sent_direct,
+                e["relayed_frames"],
+                traced,
+                resolved.get(byte) or resolver.resolve(byte),
+            )
             e.update(
                 outbound_only=e["frames"] == 0,
                 snr=snr,
@@ -4498,6 +4517,58 @@ def _mqtt_only_note(count: int) -> list[str]:
         " each mqtt link runs to the entry point it came through (the gateway, or the relay"
         " nearest us on its side when the link's direct is false), not over RF"
     ]
+
+
+def _own_packets(rows: Iterable[sqlite3.Row]) -> tuple[dict[int, set[int]], dict[int, set[int]]]:
+    """Per sender, the packets of its own we heard over LoRa (not via MQTT, 2.3+ hop fields),
+    and those of them heard directly: no hops used, relay byte its own. Our own node is never
+    a neighbour, so its entry goes unread."""
+    sent: dict[int, set[int]] = defaultdict(set)
+    direct: dict[int, set[int]] = defaultdict(set)
+    for r in rows:
+        sender, hs, hl = r["sender"], r["hop_start"], r["hop_limit"]
+        if hs is None or hl is None or r["via_mqtt"]:
+            continue
+        sent[sender].add(r["packet_id"])
+        if hs == hl and r["relay_byte"] == sender & 0xFF:
+            direct[sender].add(r["packet_id"])
+    return sent, direct
+
+
+def _traceroute_copies(w: Window, resolver: _Resolver) -> Counter[int]:
+    """Per node, the traceroute copies in `w` it sent us: the last hop of the route, ending in
+    the copy's relay byte."""
+    return Counter(
+        node
+        for (t, _, _), node in resolver.copy_tx.items()
+        if (w.start is None or t >= w.start) and (w.end is None or t <= w.end)
+    )
+
+
+def _neighbour_evidence(
+    num: int | None,
+    byte: int,
+    sent: dict[int, set[int]],
+    direct: dict[int, set[int]],
+    relayed: int,
+    traceroutes: Counter[int],
+    res: dict[str, Any],
+) -> dict[str, Any]:
+    """Why `num` (None: an unresolved relay byte) is a neighbour, as counts: its own packets
+    heard directly of those we heard, copies it relayed to us, traceroute copies it sent us,
+    and the other known nodes sharing its relay byte; the byte's resolver method a detail."""
+    packets = sent.get(num, set()) if num is not None else set()
+    return {
+        "own_packets": len(packets),
+        "own_packets_direct": len(packets & direct.get(num, set())) if num is not None else 0,
+        "relayed_copies": relayed,
+        "traceroute_copies": traceroutes.get(num, 0) if num is not None else 0,
+        "relay_byte": byte,
+        "shares_relay_byte_with": [c["node_id"] for c in res["candidates"] if c["nodenum"] != num],
+        "relay_byte_method": res["method"],
+        "relay_byte_resolved_id": res["resolved_id"],
+        "relay_byte_split": res["split"],
+    }
 
 
 def _resolve_bytes(

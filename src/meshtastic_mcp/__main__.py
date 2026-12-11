@@ -623,6 +623,32 @@ def _cmd_replay(args) -> int:
         sess.stop()
 
 
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def _fmt_evidence(ev: dict, resolved: bool) -> str:
+    """Why a node is a neighbour, counts first; the relay byte's resolver method last."""
+    byte = f"0x{ev['relay_byte']:02x}"
+    parts = []
+    if resolved:
+        p, d = ev["own_packets"], ev["own_packets_direct"]
+        own = f"heard directly {d} of its {_plural(p, 'own packet', 'own packets')}"
+        parts.append(own if p else "none of its own packets heard")
+    parts.append(f"relayed {_plural(ev['relayed_copies'], 'copy', 'copies')}")
+    if resolved:
+        parts.append(f"in {_plural(ev['traceroute_copies'], 'traceroute', 'traceroutes')}")
+    others = ", ".join(ev["shares_relay_byte_with"])
+    if others:
+        parts.append(
+            f"shares relay byte {byte} with {others}" if resolved else f"{byte} candidates {others}"
+        )
+    to = f" -> {ev['relay_byte_resolved_id']}" if ev["relay_byte_resolved_id"] else ""
+    if ev["relay_byte_split"]:
+        to += f", split by {ev['relay_byte_split']}"
+    return f"    evidence: {' / '.join(parts)}  (relay byte {byte}: {ev['relay_byte_method']}{to})"
+
+
 def _fmt_snr(stats: dict | None) -> str:
     return "-" if not stats else f"{stats['mean']:+.1f} dB (n={stats['n']})"
 
@@ -765,6 +791,8 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 f"  {n['kind']:<19} {n['id']:<12} {name:<6} {n['role_name'] or ''}"
                 f"{_fmt_pos(n['position'])}"
             )
+            if "neighbour_evidence" in n:
+                print(_fmt_evidence(n["neighbour_evidence"], n["nodenum"] is not None))
         for k in r["links"]:
             if k["kind"] == "neighbour":
                 flag = ""
@@ -794,25 +822,19 @@ def _meshmap_text(cmd: str, r: dict) -> None:
     elif cmd == "link_quality":
         print(f"  floor {r['floor_db']} dB ({r['floor_source']}), SF{r['spread_factor']}")
         for k in r["links"]:
-            s, rssi, dd = k["snr"], k["rssi"], k["direct_delivery"]
+            s, rssi = k["snr"], k["rssi"]
             med = "-" if s is None else f"{s['median']:+.2f} dB sd {k['snr_stddev']}"
-            direct = (
-                "-"
-                if dd is None
-                else f"{dd['direct_packets']}/{dd['origin_packets']} of packets it originated,"
-                " heard directly"
-            )
             print(
                 f"  {k['id']:<12} {k['short_name'] or '':<6} frames {k['frames']:>5}  "
                 f"snr {med}  rssi {'-' if rssi is None else rssi['median']} dBm  "
                 f"{'SATURATED ' if k['saturated'] else ''}margin {k['margin_db']}  "
-                f"direct {direct}  "
                 f"out {_fmt_snr(k['outbound_snr'])}  asym {k['asymmetry_db']}  "
                 f"dist {_fmt_km(k['distance_m'], k['distance_uncertainty_m'])}  "
                 f"fspl {_fmt_fspl(k)}"
                 f"{'  COLLISION PROVEN' if k['collision_proven'] else ''}"
                 f"{'  OUTBOUND ONLY' if k['outbound_only'] else ''}"
             )
+            print(_fmt_evidence(k["neighbour_evidence"], k["nodenum"] is not None))
     elif cmd == "noise_floor":
         print(f"  copies below {r['snr_below']:g} dB: {r['copies']}  overall {r['noise_dbm']}")
         for b in r["buckets"]:

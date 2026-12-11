@@ -45,7 +45,12 @@ All notable changes are documented here. Format loosely follows
   `meshmap_nodes` adds `neighbour`, `transmitted`, `relayed_copies` and `origin_hops` and
   lists relays whose own packets never reach us; topology and link quality add
   `origin_hops`. `meshmap_link_quality` also lists a node that heard us in a traceroute but
-  sent nothing we heard (`outbound_only`, inbound fields null). `meshmap_traceroutes`
+  sent nothing we heard (`outbound_only`, inbound fields null). Topology neighbours and link
+  quality entries give `neighbour_evidence` as counts (own packets heard directly of those
+  heard, copies relayed to us, traceroute copies it sent us, nodes sharing its relay byte),
+  the byte's resolver method only as a detail; the CLI prints it as "evidence: heard
+  directly 14 of its 14 own packets / relayed 315 copies / in 3 traceroutes / ..." in place
+  of link-quality's direct-delivery wording. `meshmap_traceroutes`
   groups copies by trip (requester and request id): `answered`, request and reply copy
   counts, and the fullest forward and return routes with each hop's SNR; on our own trips
   the return route ends with us at the SNR we heard the reply (`source: rx_frame`), and a

@@ -216,7 +216,17 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   through; every node carries `mqtt_gateways`. An origin is a node heard only through relays
   that never relayed a copy attributed to it. A neighbour link's `outbound_snr` is the SNR a traceroute hop recorded
   at that neighbour right after our node: how it heard us. Without a session row our node is
-  the placeholder `self`.
+  the placeholder `self`. Neighbour and ambiguous neighbour nodes, and every link quality
+  entry, carry `neighbour_evidence` says why it is a neighbour, as counts: `own_packets` (its own
+  packets heard over LoRa in the window, not via MQTT) and `own_packets_direct` (of those,
+  heard with no hops used and its own relay byte), `relayed_copies` (copies it relayed to us),
+  `traceroute_copies` (traceroute copies in the window whose route ends with it: it sent them
+  to us), `relay_byte` and `shares_relay_byte_with` (the other known nodes with that low
+  byte; an ambiguous neighbour's candidates). How the byte's copies were named is a detail:
+  `relay_byte_method`, `relay_byte_resolved_id` and `relay_byte_split`. The CLI prints it
+  under each neighbour: "evidence: heard directly 14 of its 14 own packets / relayed 315
+  copies / in 3 traceroutes / shares relay byte 0xf0 with !e66788f0 (relay byte 0xf0:
+  direct_sender -> !0e807cf0)".
   An `observed` link runs from one route hop to the next in a traceroute we overheard (another
   node's): `target` heard `source` at the SNR the route records, so it is a link between two
   other nodes we never measured ourselves. Both ends are full node numbers from the route

@@ -125,7 +125,10 @@ inbound `snr` mean and compare with `outbound_snr` (how the neighbour heard us) 
 asymmetric links; draw `path` links origin → neighbour weighted by `count`, and `observed`
 links (other nodes hearing each other in traceroutes we overheard: `snr` as the target
 measured it, `reverse_snr` the other way) between neighbours. Show
-`ambiguous_neighbour` nodes as unconfirmed, with their `candidates`. For the full set of
+`ambiguous_neighbour` nodes as unconfirmed, with their `candidates`. Give the evidence a node
+is a neighbour from `neighbour_evidence` counts (own packets heard directly of those heard,
+copies relayed, traceroutes, nodes sharing its relay byte), not the resolver `method`: a
+method such as `traceroute` names how a relay byte was resolved, not how we know the node. For the full set of
 directed links with evidence, `meshmap_links(limit=1000)`; draw `relay` links only when `src`
 is set, and treat an edge with a handful of samples as unconfirmed.
 

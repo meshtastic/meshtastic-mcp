@@ -269,13 +269,17 @@ def meshmap_topology(
     row's) to place it on a map; each link has `distance_m` and `distance_uncertainty_m`
     between its ends where both have one, `distance_note` "same or adjacent precision cell"
     when the uncertainty is at least the distance, and `position_source` per end.
-    Our node is named from its nodedb row.
+    Our node is named from its nodedb row. Neighbour and ambiguous_neighbour nodes carry
+    `neighbour_evidence`, why it is a neighbour as counts: {own_packets, own_packets_direct
+    (no hops used, its own relay byte), relayed_copies, traceroute_copies (in the window,
+    route ending with it), relay_byte, shares_relay_byte_with}, and as detail how the byte was
+    named {relay_byte_method, relay_byte_resolved_id, relay_byte_split}.
 
     Returns `{window_start_ms, window_end_ms, node_counts, nodes: [{id, nodenum, kind, self,
     role_name, hw_model_name, long_name, short_name, nodedb_last_heard_ms, frames_originated,
-    pre_2_3, origin_hops, position, mqtt_gateways}], links: [{source, target, kind, frames,
-    direct_frames, relayed_frames, self_echoes, outlier_frames, via_mqtt_copies,
-    possible_collision, collision_proven, relay_byte, candidates, repeat_in_packet,
+    pre_2_3, origin_hops, position, mqtt_gateways, neighbour_evidence}], links: [{source,
+    target, kind, frames, direct_frames, relayed_frames, self_echoes, outlier_frames,
+    via_mqtt_copies, possible_collision, collision_proven, relay_byte, candidates, repeat_in_packet,
     snr_clusters, split, snr, outbound_snr, reverse_snr, count, first_seen_ms, last_seen_ms,
     gateway, note, hops_used, distance_m, distance_uncertainty_m, distance_note,
     position_source}], notes}`.
@@ -322,13 +326,15 @@ def meshmap_link_quality(
     uncertainty, until the uncertainty reaches the distance: then both are null and
     `fspl_note` reads "distance within its uncertainty". Set beside `rssi_median` it is for
     comparing, not a link budget: no transmit power or antenna gain is assumed.
+    `neighbour_evidence` gives why it is a neighbour as counts, as in meshmap_topology.
 
     Returns `{spread_factor, nominal_floor_db, observed_floor_db, floor_db, floor_source,
     saturation_db, total, truncated, links: [{id, node_id, kind, short_name, relay_byte,
     outbound_only, frames, direct_frames, relayed_frames, self_echoes, outlier_frames,
     via_mqtt_copies, possible_collision, collision_proven, snr, snr_stddev, rssi, saturated,
     rank_by, margin_db,
-    below_nominal_floor, direct_delivery: {origin_packets, direct_packets, ratio}, outbound_snr,
+    below_nominal_floor, direct_delivery: {origin_packets, direct_packets, ratio},
+    neighbour_evidence, outbound_snr,
     asymmetry_db, origin_hops, position, distance_m, distance_uncertainty_m, distance_note,
     position_source:
     {ours, theirs}, frequency_mhz, fspl_db, fspl_db_range, fspl_note, rssi_median}], notes}`.

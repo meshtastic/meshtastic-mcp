@@ -905,6 +905,34 @@ class MeshmapTraceroutes(_MeshmapWindow):
     ]
 
 
+class MeshmapNeighbourEvidence(TypedDict):
+    own_packets: Annotated[
+        int, Field(description="its own packets heard over LoRa in the window, not via MQTT")
+    ]
+    own_packets_direct: Annotated[
+        int, Field(description="of those, heard directly: no hops used, relay byte its own")
+    ]
+    relayed_copies: Annotated[int, Field(description="copies of others' packets it relayed to us")]
+    traceroute_copies: Annotated[
+        int,
+        Field(description="traceroute copies in the window whose route ends with it: it sent them"),
+    ]
+    relay_byte: int
+    shares_relay_byte_with: Annotated[
+        list[str], Field(description="other known nodes with the same low byte")
+    ]
+    relay_byte_method: Annotated[
+        _RESOLUTION_METHOD, Field(description="detail: how copies with the relay byte were named")
+    ]
+    relay_byte_resolved_id: Annotated[
+        str | None, Field(description="detail: the node the relay byte resolved to")
+    ]
+    relay_byte_split: Annotated[
+        str | None,
+        Field(description="detail: the evidence that split the byte's copies between two nodes"),
+    ]
+
+
 class MeshmapGraphNode(TypedDict):
     id: Annotated[
         str, Field(description="!xxxxxxxx, relay:0xNN (unresolved) or self (our node unknown)")
@@ -937,6 +965,12 @@ class MeshmapGraphNode(TypedDict):
     relay_byte: NotRequired[int]
     method: NotRequired[_RESOLUTION_METHOD]
     candidates: NotRequired[list[str]]
+    neighbour_evidence: NotRequired[
+        Annotated[
+            MeshmapNeighbourEvidence,
+            Field(description="neighbour and ambiguous_neighbour only: why, as counts"),
+        ]
+    ]
 
 
 class MeshmapLinkEnds(TypedDict):
@@ -1082,6 +1116,9 @@ class MeshmapLinkQualityEntry(TypedDict):
     ]
     direct_delivery: Annotated[
         MeshmapDirectDelivery | None, Field(description="null unless it sent packets of its own")
+    ]
+    neighbour_evidence: Annotated[
+        MeshmapNeighbourEvidence, Field(description="why it is a neighbour, as counts")
     ]
     outbound_snr: Annotated[
         MeshmapStats | None, Field(description="dB: how it heard us, from traceroutes")
