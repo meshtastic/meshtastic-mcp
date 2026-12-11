@@ -660,6 +660,15 @@ def _fmt_km(m: float | None, err: float | None) -> str:
     return f"{m / 1000:.{places}f} km ±{e:.{places}f}"
 
 
+def _fmt_fspl(k: dict) -> str:
+    if k["fspl_db"] is not None:
+        return f"{k['fspl_db']} dB"
+    if k["fspl_db_range"] is not None:
+        near, far = k["fspl_db_range"]
+        return f"{near}-{far} dB"
+    return "-"
+
+
 def _relay_snr_flag(f: dict) -> str:
     if not f["relay_snr_implausible"]:
         return ""
@@ -767,7 +776,7 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 f"direct {direct}  "
                 f"out {_fmt_snr(k['outbound_snr'])}  asym {k['asymmetry_db']}  "
                 f"dist {_fmt_km(k['distance_m'], k['distance_uncertainty_m'])}  "
-                f"fspl {'-' if k['fspl_db'] is None else str(k['fspl_db']) + ' dB'}"
+                f"fspl {_fmt_fspl(k)}"
                 f"{'  COLLISION PROVEN' if k['collision_proven'] else ''}"
                 f"{'  OUTBOUND ONLY' if k['outbound_only'] else ''}"
             )

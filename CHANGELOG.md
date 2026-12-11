@@ -64,7 +64,8 @@ All notable changes are documented here. Format loosely follows
   truncation, source, age), `meshmap_link_quality` and topology links give `distance_m` ±
   `distance_uncertainty_m` (and `distance_note` "same or adjacent precision cell" once the
   uncertainty reaches the distance; the CLI prints "within ~N km" then, and otherwise rounds
-  the distance to the uncertainty), link quality adds `fspl_db` beside `rssi_median`, and
+  the distance to the uncertainty), link quality adds `fspl_db` beside `rssi_median` (a
+  `fspl_db_range` instead once the uncertainty reaches half the distance), and
   `meshmap_mobility` lets positions overrule the signal: fixes apart beyond their precision
   plus 30 m are mobile, agreeing fixes stationary to their precision, a ground speed drifting,
   a LOC_MANUAL position stationary.

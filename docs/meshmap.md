@@ -283,9 +283,12 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   from our position to each neighbour's, `topology` along each link with both ends placed;
   `position_source` names each end's source.
 - **Path loss**: `fspl_db` = 20 log10(4π d f / c), the free-space loss over `distance_m` at the
-  session's `frequency_mhz`. It assumes no transmit power or antenna gain: transmit power +
-  gains − `rssi_median` is the real path loss, and the difference from `fspl_db` is the excess
-  over free space.
+  session's `frequency_mhz`, given only when `distance_uncertainty_m` is under half of
+  `distance_m`. Otherwise `fspl_db` is null and `fspl_db_range` is [loss at max(d − u, 1 m),
+  loss at d + u] (CLI "31.6-109.1 dB"); both are null without a distance or when both
+  positions are one exact point. It assumes no transmit power or antenna gain: transmit power
+  + gains − `rssi_median` is the real path loss, and the difference from `fspl_db` is the
+  excess over free space.
 - **Undecoded**: `undecoded_packets` counts a sender's packets of which no copy decoded
   (`decoded` 0 or 2); `all_undecoded` is true when that is all of them. Frames that fail CRC go
   to `rx_corrupt`, never `rx_frame`, so this is a channel or key we do not share (or PKI

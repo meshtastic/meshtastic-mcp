@@ -293,7 +293,9 @@ def meshmap_link_quality(
     precision uncertainties added; `distance_note` reads "same or adjacent precision cell" when
     that is at least the distance, which then only bounds how far apart the two are.
     `fspl_db` is the free-space path loss over that distance at the session's
-    `frequency_mhz`; set beside `rssi_median` it is for comparing, not a link budget: no
+    `frequency_mhz`, only when the uncertainty is under half the distance; otherwise
+    `fspl_db_range` gives the loss at max(distance - uncertainty, 1 m) and at distance +
+    uncertainty. Set beside `rssi_median` it is for comparing, not a link budget: no
     transmit power or antenna gain is assumed.
 
     Returns `{spread_factor, nominal_floor_db, observed_floor_db, floor_db, floor_source,
@@ -303,7 +305,7 @@ def meshmap_link_quality(
     below_nominal_floor, direct_delivery: {origin_packets, direct_packets, ratio}, outbound_snr,
     asymmetry_db, origin_hops, position, distance_m, distance_uncertainty_m, distance_note,
     position_source:
-    {ours, theirs}, frequency_mhz, fspl_db, rssi_median}], notes}`.
+    {ours, theirs}, frequency_mhz, fspl_db, fspl_db_range, rssi_median}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601

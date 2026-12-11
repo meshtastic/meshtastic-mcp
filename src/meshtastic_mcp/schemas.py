@@ -1010,8 +1010,17 @@ class MeshmapLinkQualityEntry(TypedDict):
     fspl_db: Annotated[
         float | None,
         Field(
-            description="free-space path loss over distance_m at frequency_mhz; compare with"
-            " transmit power + antenna gains - rssi_median, which this does not assume"
+            description="free-space path loss over distance_m at frequency_mhz, only when"
+            " distance_uncertainty_m < distance_m / 2; compare with transmit power + antenna"
+            " gains - rssi_median, which this does not assume"
+        ),
+    ]
+    fspl_db_range: Annotated[
+        list[float] | None,
+        Field(
+            description="[at max(distance_m - distance_uncertainty_m, 1 m), at distance_m +"
+            " distance_uncertainty_m] in place of fspl_db when the uncertainty is at least half"
+            " the distance"
         ),
     ]
     rssi_median: Annotated[float | None, Field(description="dBm, median RSSI of its frames")]

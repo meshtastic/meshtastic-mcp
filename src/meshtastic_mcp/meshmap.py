@@ -1234,6 +1234,20 @@ class MeshMap:
             "distance_note": SAME_CELL_NOTE if u and u >= d else None,
         }
 
+    @staticmethod
+    def _path_loss(d: float | None, u: float | None, freq: float | None) -> dict[str, Any]:
+        """`fspl_db` over `d` when its uncertainty `u` is under half of it; otherwise
+        `fspl_db_range`, the loss at d - u (at least 1 m) and at d + u."""
+        if d is None or u is None or not freq or not (d or u):
+            return {"fspl_db": None, "fspl_db_range": None}
+        if u < d / 2:
+            return {"fspl_db": round(fspl_db(d, freq), 1), "fspl_db_range": None}
+        near, far = max(d - u, 1.0), d + u
+        return {
+            "fspl_db": None,
+            "fspl_db_range": [round(fspl_db(near, freq), 1), round(fspl_db(far, freq), 1)],
+        }
+
     def _describe(self, num: int) -> dict[str, Any]:
         i = self.node_info().get(num, {})
         return {
@@ -2380,7 +2394,6 @@ class MeshMap:
             )
             theirs = self._position(num, fixes, ref)
             span = self._distance(our_pos, theirs)
-            d = span["distance_m"]
             e.update(
                 position=theirs,
                 **span,
@@ -2389,7 +2402,7 @@ class MeshMap:
                     "theirs": None if theirs is None else theirs["source"],
                 },
                 frequency_mhz=freq,
-                fspl_db=round(fspl_db(d, freq), 1) if d and freq else None,
+                **self._path_loss(span["distance_m"], span["distance_uncertainty_m"], freq),
                 rssi_median=None if rssi is None else rssi["median"],
             )
             out.append(e)
