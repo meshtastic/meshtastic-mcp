@@ -25,6 +25,7 @@ from ..schemas import (
     MeshmapNoiseFloor,
     MeshmapPacket,
     MeshmapQueryResult,
+    MeshmapReach,
     MeshmapRedundancy,
     MeshmapRelays,
     MeshmapSnapshot,
@@ -489,6 +490,46 @@ def meshmap_mqtt(
             /var/lib/meshtasticd/meshmap.db.
     """
     return cast(MeshmapMqtt, _run(lambda m: m.mqtt(since, until, bucket_s, limit), db))
+
+
+@app.tool()
+def meshmap_reach(
+    since: str | int | None = None,
+    until: str | int | None = None,
+    bands_km: list[float] | None = None,
+    tz_offset_min: int | None = None,
+    db: str | None = None,
+) -> MeshmapReach:
+    """Count who we hear directly, by local hour and by distance from us: shows when far
+    nodes come in, such as long-range propagation at night.
+
+    Only frames heard directly (no hops used, not via MQTT) count: the sender transmitted each
+    to us. Distance runs from our NodeDB position to the sender's latest position (its newest
+    position packet in the window, else NodeDB's), as in `meshmap_topology`; senders or an
+    us without a position are `unplaced`. `bands` are cut at `bands_km` (default 10 and 40:
+    <10, 10-40, >=40 km); `band_uncertain` marks a sender whose distance plus or minus its
+    uncertainty crosses an edge. `hours` gives, for each local hour 0-23, the distinct
+    senders and frames per band and unplaced. Hours are this machine's local time, or UTC
+    plus `tz_offset_min`. `senders` lists each sender's distance, band and frames, furthest
+    first; no coordinates are returned.
+
+    Returns `{bands: [{label, min_km, max_km}], tz_offset_min, our_position_known,
+    senders_total, unplaced_senders, hours: [{hour, bands: [{senders, frames}], unplaced:
+    {senders, frames}}], senders: [{id, short_name, distance_m, distance_uncertainty_m,
+    distance_note, band, band_uncertain, frames}], notes}`.
+
+    Args:
+        since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
+            (no zone = UTC) or epoch ms; omit for the first frame.
+        until: Window end, in the same forms; omit for the newest frame.
+        bands_km: Band edges in km, increasing (1-7 of them); default [10, 40].
+        tz_offset_min: Minutes east of UTC for the hours (-720 to 840); omit for this
+            machine's local time.
+        db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
+            /var/lib/meshtasticd/meshmap.db.
+    """
+    edges = mm.REACH_BANDS_KM if bands_km is None else bands_km
+    return cast(MeshmapReach, _run(lambda m: m.reach(since, until, edges, tz_offset_min), db))
 
 
 @app.tool()

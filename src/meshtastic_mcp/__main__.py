@@ -21,7 +21,8 @@ Subcommands:
   info PORT [--json]                        firmware version / region / node info
   nodes PORT [--json]                       mesh peers visible to this node
   meshmap summary|nodes|links|relays|traceroutes|topology|link-quality|noise-floor|mobility|
-          mqtt|packet|redundancy|corrupt|query|snapshot [--db PATH] [--since T] [--until T] [--json]
+          mqtt|reach|packet|redundancy|corrupt|query|snapshot [--db PATH] [--since T] [--until T]
+          [--json]
                                             analyse meshtasticd's MeshMap database
 
 Examples:
@@ -648,6 +649,14 @@ def _decimals(x: float) -> int:
     return max(0, -math.floor(math.log10(x)))
 
 
+def _km_edges(text: str) -> list[float]:
+    """`--bands-km 10,40` as [10.0, 40.0]."""
+    try:
+        return [float(x) for x in text.split(",") if x.strip()]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not a list of km: {text!r}") from exc
+
+
 def _fmt_km(m: float | None, err: float | None) -> str:
     """A distance to the uncertainty's scale; within ~err when err is at least the distance."""
     if m is None:
@@ -843,6 +852,25 @@ def _meshmap_text(cmd: str, r: dict) -> None:
         for b in r["buckets"]:
             gws = ", ".join(f"{x['id']} {x['packets']}" for x in b["by_gateway"])
             print(f"  {b['start_iso']}  copies {b['copies']}  packets {b['packets']}  via {gws}")
+    elif cmd == "reach":
+        tz = r["tz_offset_min"]
+        zone = "local time" if tz is None else f"UTC{tz / 60:+g}h"
+        labels = [b["label"] for b in r["bands"]]
+        print(f"  senders {r['senders_total']}  unplaced {r['unplaced_senders']}  hours: {zone}")
+        print("  hour  " + "".join(f"{x:>12}" for x in [*labels, "unplaced"]) + "   senders/frames")
+        for h in r["hours"]:
+            counts = [*h["bands"], h["unplaced"]]
+            if not any(c["frames"] for c in counts):
+                continue
+            cells = "".join(f"{str(c['senders']) + '/' + str(c['frames']):>12}" for c in counts)
+            print(f"  {h['hour']:02d}    {cells}")
+        for e in r["senders"]:
+            flag = "  (near an edge)" if e["band_uncertain"] else ""
+            print(
+                f"  {e['id']:<12} {e['short_name'] or '':<6} "
+                f"{_fmt_km(e['distance_m'], e['distance_uncertainty_m']):<20} "
+                f"{e['band'] or 'unplaced':<10} frames {e['frames']}{flag}"
+            )
     elif cmd == "mobility":
         for e in r["nodes"]:
             spread = "-" if e["spread_db"] is None else f"{e['spread_db']:g} dB"
@@ -1003,6 +1031,13 @@ def _cmd_meshmap(args) -> int:
         elif cmd == "mqtt":
             result = mm.run(
                 lambda m: m.mqtt(args.since, args.until, args.bucket_s, args.limit), args.db
+            )
+        elif cmd == "reach":
+            result = mm.run(
+                lambda m: m.reach(
+                    args.since, args.until, args.bands_km or mm.REACH_BANDS_KM, args.tz_offset_min
+                ),
+                args.db,
             )
         elif cmd == "noise_floor":
             result = mm.run(
@@ -1261,6 +1296,7 @@ def main(argv=None) -> None:
         ("noise-floor", "RSSI - SNR over weak copies, per time bucket"),
         ("mobility", "whether each neighbour is stationary, drifting or mobile"),
         ("mqtt", "via-MQTT traffic: its gateways, the nodes behind them, airtime share"),
+        ("reach", "senders heard directly by local hour and distance band"),
         ("packet", "every copy of one packet"),
         ("redundancy", "copies per packet: how much was repeats"),
         ("corrupt", "CRC-failed frames: matched packet, error bits and blocks, colliders"),
@@ -1282,6 +1318,7 @@ def main(argv=None) -> None:
             "noise-floor",
             "mobility",
             "mqtt",
+            "reach",
             "redundancy",
             "corrupt",
         ):
@@ -1323,6 +1360,19 @@ def main(argv=None) -> None:
                 help="most error bits a match may have, as a share of the bits compared",
             )
             m.add_argument("--bucket-s", type=int, default=3600, help="bucket width in seconds")
+        if name == "reach":
+            m.add_argument(
+                "--bands-km",
+                type=_km_edges,
+                default=None,
+                help="band edges in km, comma-separated (default 10,40)",
+            )
+            m.add_argument(
+                "--tz-offset-min",
+                type=int,
+                default=None,
+                help="minutes east of UTC for the hours (default: this machine's local time)",
+            )
         if name == "packet":
             m.add_argument("sender", help="!89abcdef, 0x89abcdef or a node number")
             m.add_argument("packet_id", help="a number or 0x...")

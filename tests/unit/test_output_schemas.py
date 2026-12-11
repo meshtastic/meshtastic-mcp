@@ -38,6 +38,7 @@ TYPED = {
     "meshmap_noise_floor",
     "meshmap_mobility",
     "meshmap_mqtt",
+    "meshmap_reach",
     "meshmap_packet",
     "meshmap_redundancy",
     "meshmap_corrupt",

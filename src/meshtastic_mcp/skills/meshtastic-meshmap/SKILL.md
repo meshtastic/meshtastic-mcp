@@ -19,7 +19,7 @@ meshtastic-mcp.
 2. Not found or permission denied: pass `db=` (a file or its directory), set
    `MESHTASTIC_MCP_MESHMAP_DB`, or take a copy: `meshmap_snapshot()` (or
    `sudo sqlite3 /var/lib/meshtasticd/meshmap.db '.backup /tmp/meshmap.db'`) and pass its path.
-3. Prefer the CLI from a shell (no schema tokens): `meshtastic-mcp meshmap summary|nodes|links|relays|traceroutes|topology|link-quality|noise-floor|mobility|packet|redundancy|corrupt|query|snapshot [--db PATH] [--since T] [--until T] [--json]`.
+3. Prefer the CLI from a shell (no schema tokens): `meshtastic-mcp meshmap summary|nodes|links|relays|traceroutes|topology|link-quality|noise-floor|mobility|mqtt|reach|packet|redundancy|corrupt|query|snapshot [--db PATH] [--since T] [--until T] [--json]`.
 
 Windows: `since` / `until` take `-2h`, `-30m`, `-1d` (counted back from the newest frame, not
 from now, so a copy analysed later still has a window; on the CLI write `--since=-2h` or
@@ -173,6 +173,10 @@ it arrives. `meshmap_nodes` and `meshmap_topology` carry `mqtt_gateways` per nod
   only as a median above 1 m/s over 3+ fixes and a signal that is not flat (`signal_flat`),
   then `drifting` at most `medium`; on a flat signal it is GPS jitter. At 16 precision bits
   or fewer the position cannot show movement within its cell.
+- `meshmap_reach(tz_offset_min=...)` counts senders heard directly by local hour and
+  distance band (default <10, 10-40, >=40 km): far bands filling at night are long-range
+  propagation (e.g. a temperature inversion). Relayed copies do not count; `band_uncertain`
+  marks a distance whose uncertainty crosses a band edge.
 - `meshmap_noise_floor()` gives RSSI − SNR over copies below -3 dB per hour; a steady value
   (about -100 dBm on a quiet LongFast site) is the local noise, a step is new interference.
 

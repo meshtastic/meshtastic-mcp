@@ -234,6 +234,7 @@ from .tools.meshmap import meshmap_nodes as meshmap_nodes
 from .tools.meshmap import meshmap_noise_floor as meshmap_noise_floor
 from .tools.meshmap import meshmap_packet as meshmap_packet
 from .tools.meshmap import meshmap_query as meshmap_query
+from .tools.meshmap import meshmap_reach as meshmap_reach
 from .tools.meshmap import meshmap_redundancy as meshmap_redundancy
 from .tools.meshmap import meshmap_relays as meshmap_relays
 from .tools.meshmap import meshmap_snapshot as meshmap_snapshot
@@ -512,6 +513,7 @@ _READ_ONLY: set[str] = {
     "meshmap_noise_floor",
     "meshmap_mobility",
     "meshmap_mqtt",
+    "meshmap_reach",
     "meshmap_packet",
     "meshmap_redundancy",
     "meshmap_corrupt",
@@ -658,6 +660,7 @@ _OPEN_WORLD = {
     "meshmap_link_quality",
     "meshmap_mobility",
     "meshmap_mqtt",
+    "meshmap_reach",
     "android_docs_search",  # queries the live Android Knowledge Base
     "android_docs_fetch",
     "android_version_lookup",  # queries live maven/Android version metadata
@@ -798,6 +801,7 @@ _TITLE_OVERRIDES: dict[str, str] = {
     "meshmap_noise_floor": "MeshMap Noise Floor",
     "meshmap_mobility": "MeshMap Mobility",
     "meshmap_mqtt": "MeshMap MQTT Gateways",
+    "meshmap_reach": "MeshMap Reach by Hour",
     "meshmap_packet": "MeshMap Packet Copies",
     "meshmap_redundancy": "MeshMap Redundancy",
     "meshmap_corrupt": "MeshMap CRC-Failed Frames",

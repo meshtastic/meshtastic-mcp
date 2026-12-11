@@ -126,6 +126,9 @@ SPEED_SUSTAINED_M_S = 1.0
 SPEED_JITTER_NOTE = "GPS speed reports inconsistent with a flat signal (likely jitter)"
 # Positions at this precision or coarser are cells of hundreds of metres or more.
 COARSE_PRECISION_BITS = 16
+# meshmap_reach: band edges (km) for the distance from us to each sender heard directly.
+REACH_BANDS_KM = (10.0, 40.0)
+REACH_MAX_BANDS = 8
 # Positions. A node moved when two of its fixes lie further apart than their precision
 # uncertainties plus POSITION_SLACK_M, the wander of a still GPS receiver's fixes.
 POSITION_SLACK_M = 30.0
@@ -3424,6 +3427,127 @@ class MeshMap:
             "gateways": gateways,
             "origins": origins,
             "unknown_entry_packets": unknown,
+        }
+
+    def reach(
+        self,
+        since: TimeArg = None,
+        until: TimeArg = None,
+        bands_km: Iterable[float] = REACH_BANDS_KM,
+        tz_offset_min: int | None = None,
+    ) -> dict[str, Any]:
+        """Distinct senders and frames heard directly, by local hour and by distance band from
+        us: when we hear how far. Hours are this machine's local time, or UTC plus
+        `tz_offset_min`."""
+        edges = [float(b) for b in bands_km]
+        if not 1 <= len(edges) < REACH_MAX_BANDS or any(b <= 0 for b in edges):
+            raise MeshMapError(
+                f"bands_km needs 1 to {REACH_MAX_BANDS - 1} positive edges, got {edges}"
+            )
+        if any(b >= c for b, c in pairwise(edges)):
+            raise MeshMapError(f"bands_km must increase, got {edges}")
+        if tz_offset_min is not None and not -720 <= tz_offset_min <= 840:
+            raise MeshMapError(f"tz_offset_min must be between -720 and 840, got {tz_offset_min}")
+        w = self.window(since, until)
+        fixes, ref = self._fixes(w), self._ref_ms(w)
+        ours = self._our_position(ref)
+        bands = [
+            {
+                "label": f"<{edges[0]:g} km"
+                if i == 0
+                else f">={edges[-1]:g} km"
+                if i == len(edges)
+                else f"{edges[i - 1]:g}-{edges[i]:g} km",
+                "min_km": None if i == 0 else edges[i - 1],
+                "max_km": None if i == len(edges) else edges[i],
+            }
+            for i in range(len(edges) + 1)
+        ]
+
+        def hour_of(ms: int) -> int:
+            if tz_offset_min is None:
+                return time.localtime(ms / 1000).tm_hour
+            return (ms // 60_000 + tz_offset_min) // 60 % 24
+
+        senders: dict[int, dict[str, Any]] = {}
+        cells: dict[tuple[int, int | None], dict[str, Any]] = defaultdict(
+            lambda: {"senders": set(), "frames": 0}
+        )
+        for r in self._rows(
+            f"SELECT sender, rx_time_ms FROM rx_frame WHERE {_DIRECT} AND {_in_window()}",
+            w.params(),
+        ):
+            num = r["sender"]
+            if num in self.our_nodes:
+                continue
+            e = senders.get(num)
+            if e is None:
+                d = self._distance(ours, self._position(num, fixes, ref))
+                band: int | None = None
+                uncertain = False
+                if d["distance_m"] is not None:
+                    km, err = d["distance_m"] / 1000, (d["distance_uncertainty_m"] or 0) / 1000
+                    band = bisect_right(edges, km)
+                    uncertain = bisect_right(edges, max(km - err, 0)) != bisect_right(
+                        edges, km + err
+                    )
+                e = senders[num] = {
+                    "id": node_id(num),
+                    "nodenum": num,
+                    "short_name": self._describe(num)["short_name"],
+                    **d,
+                    "band": None if band is None else bands[band]["label"],
+                    "band_uncertain": uncertain,
+                    "frames": 0,
+                    "_band": band,
+                }
+            e["frames"] += 1
+            cell = cells[(hour_of(r["rx_time_ms"]), e["_band"])]
+            cell["senders"].add(num)
+            cell["frames"] += 1
+        hours = []
+        for h in range(24):
+            row = [cells.get((h, i)) for i in range(len(bands))]
+            unplaced = cells.get((h, None))
+            hours.append(
+                {
+                    "hour": h,
+                    "bands": [
+                        {
+                            "senders": len(c["senders"]) if c else 0,
+                            "frames": c["frames"] if c else 0,
+                        }
+                        for c in row
+                    ],
+                    "unplaced": {
+                        "senders": len(unplaced["senders"]) if unplaced else 0,
+                        "frames": unplaced["frames"] if unplaced else 0,
+                    },
+                }
+            )
+        out_senders = sorted(
+            senders.values(),
+            key=lambda e: (e["distance_m"] is None, -(e["distance_m"] or 0), e["id"]),
+        )
+        for e in out_senders:
+            del e["_band"]
+        notes = [
+            *self._notes(w),
+            "frames heard directly (no hops used, not via MQTT): the sender transmitted each to"
+            " us; a relayed copy says nothing of how far its sender reaches",
+        ]
+        if ours is None:
+            notes.append("our node has no NodeDB position, so every sender is unplaced")
+        return {
+            **self._header(w),
+            "bands": bands,
+            "tz_offset_min": tz_offset_min,
+            "our_position_known": ours is not None,
+            "senders_total": len(senders),
+            "unplaced_senders": sum(1 for e in senders.values() if e["band"] is None),
+            "hours": hours,
+            "senders": out_senders,
+            "notes": notes,
         }
 
     def mqtt(

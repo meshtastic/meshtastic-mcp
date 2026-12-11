@@ -1876,3 +1876,53 @@ class MeshmapMqtt(_MeshmapWindow):
     ]
     buckets: list[MeshmapMqttBucket]
     packet_list: list[MeshmapMqttPacket]
+
+
+class MeshmapReachBand(TypedDict):
+    label: Annotated[str, Field(description='"<10 km", "10-40 km", ">=40 km" and so on')]
+    min_km: Annotated[float | None, Field(description="inclusive; null for the nearest band")]
+    max_km: Annotated[float | None, Field(description="exclusive; null for the furthest band")]
+
+
+class MeshmapReachCount(TypedDict):
+    senders: Annotated[int, Field(description="distinct senders heard directly")]
+    frames: Annotated[int, Field(description="frames heard directly from them")]
+
+
+class MeshmapReachHour(TypedDict):
+    hour: Annotated[int, Field(description="0-23, local (see tz_offset_min)")]
+    bands: Annotated[list[MeshmapReachCount], Field(description="one per bands entry, in order")]
+    unplaced: Annotated[
+        MeshmapReachCount, Field(description="senders with no distance: no position for them or us")
+    ]
+
+
+class MeshmapReachSender(TypedDict):
+    id: str
+    nodenum: int
+    short_name: str | None
+    distance_m: _DISTANCE
+    distance_uncertainty_m: _DISTANCE_UNCERTAINTY
+    distance_note: _DISTANCE_NOTE
+    band: Annotated[str | None, Field(description="its band's label; null when unplaced")]
+    band_uncertain: Annotated[
+        bool, Field(description="distance_m +- distance_uncertainty_m crosses a band edge")
+    ]
+    frames: int
+
+
+class MeshmapReach(_MeshmapHeader):
+    """`meshmap_reach` result."""
+
+    bands: list[MeshmapReachBand]
+    tz_offset_min: Annotated[
+        int | None, Field(description="hours are UTC plus this; null: this machine's local time")
+    ]
+    our_position_known: Annotated[bool, Field(description="our node has a NodeDB position")]
+    senders_total: int
+    unplaced_senders: int
+    hours: Annotated[list[MeshmapReachHour], Field(description="all 24, hour 0 first")]
+    senders: Annotated[
+        list[MeshmapReachSender], Field(description="furthest first, unplaced last; no coordinates")
+    ]
+    notes: list[str]
