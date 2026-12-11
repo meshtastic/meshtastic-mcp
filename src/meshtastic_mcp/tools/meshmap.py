@@ -270,15 +270,17 @@ def meshmap_link_quality(
     RSSI. `margin_db`
     is the median SNR above `floor_db`, the lowest SNR heard in the window when that is below
     the spreading factor's nominal floor, else the nominal one (`floor_source`).
-    `direct_delivery` is the share of its own packets also heard straight from it, a lower
-    bound: missing relay copies are cancelled rebroadcasts, not losses. `outbound_snr` is how
-    it heard us in traceroutes; `asymmetry_db` is inbound minus outbound median.
+    `direct_delivery`: of the packets it originated (`origin_packets`), how many we heard
+    directly from it (`direct_packets`); the ratio is a lower bound: missing relay copies are
+    cancelled rebroadcasts, not losses. `outbound_snr` is how it heard us in traceroutes;
+    `asymmetry_db` is median inbound SNR minus median outbound SNR (positive: we hear it
+    better than it hears us).
 
     Returns `{spread_factor, nominal_floor_db, observed_floor_db, floor_db, floor_source,
     saturation_db, total, truncated, links: [{id, node_id, kind, short_name, relay_byte,
     outbound_only, frames, direct_frames, relayed_frames, self_echoes, outlier_frames,
     possible_collision, collision_proven, snr, snr_stddev, rssi, saturated, rank_by, margin_db,
-    below_nominal_floor, direct_delivery: {packets, direct, ratio}, outbound_snr,
+    below_nominal_floor, direct_delivery: {origin_packets, direct_packets, ratio}, outbound_snr,
     asymmetry_db, origin_hops}], notes}`.
 
     Args:

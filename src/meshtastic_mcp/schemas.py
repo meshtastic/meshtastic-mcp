@@ -853,9 +853,12 @@ class MeshmapTopology(_MeshmapHeader):
 
 
 class MeshmapDirectDelivery(TypedDict):
-    packets: Annotated[int, Field(description="its packets heard by any path")]
-    direct: Annotated[int, Field(description="of those, heard straight from it")]
-    ratio: Annotated[float, Field(description="a lower bound on the link's delivery")]
+    origin_packets: Annotated[int, Field(description="packets it originated, heard by any path")]
+    direct_packets: Annotated[int, Field(description="of those, heard directly from it")]
+    ratio: Annotated[
+        float,
+        Field(description="direct_packets / origin_packets: a lower bound on the link's delivery"),
+    ]
 
 
 class MeshmapLinkQualityEntry(TypedDict):
@@ -902,7 +905,13 @@ class MeshmapLinkQualityEntry(TypedDict):
     outbound_snr: Annotated[
         MeshmapStats | None, Field(description="dB: how it heard us, from traceroutes")
     ]
-    asymmetry_db: Annotated[float | None, Field(description="median snr - median outbound_snr")]
+    asymmetry_db: Annotated[
+        float | None,
+        Field(
+            description="dB: median inbound SNR (snr) minus median outbound SNR (outbound_snr);"
+            " positive means we hear it better than it hears us"
+        ),
+    ]
     origin_hops: Annotated[
         list[int],
         Field(description="hops its own packets took to reach us (0: heard direct); empty if none"),

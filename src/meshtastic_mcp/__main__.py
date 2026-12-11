@@ -708,7 +708,12 @@ def _meshmap_text(cmd: str, r: dict) -> None:
         for k in r["links"]:
             s, rssi, dd = k["snr"], k["rssi"], k["direct_delivery"]
             med = "-" if s is None else f"{s['median']:+.2f} dB sd {k['snr_stddev']}"
-            direct = "-" if dd is None else f"{dd['direct']}/{dd['packets']}"
+            direct = (
+                "-"
+                if dd is None
+                else f"{dd['direct_packets']}/{dd['origin_packets']} of packets it originated,"
+                " heard directly"
+            )
             print(
                 f"  {k['id']:<12} {k['short_name'] or '':<6} frames {k['frames']:>5}  "
                 f"snr {med}  rssi {'-' if rssi is None else rssi['median']} dBm  "

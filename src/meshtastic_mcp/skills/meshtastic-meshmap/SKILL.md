@@ -112,8 +112,10 @@ is set, and treat an edge with a handful of samples as unconfirmed.
 ### Link quality and noise
 - `meshmap_link_quality()` rates each neighbour: `margin_db` over `floor_db` (the lowest SNR
   heard when below the nominal SF floor, else nominal; `floor_source`), `saturated` links
-  ranked by RSSI, `direct_delivery` (a lower bound: cancelled rebroadcasts are not losses)
-  and `asymmetry_db` (inbound minus how it heard us in our traceroutes; check `n`).
+  ranked by RSSI, `direct_delivery` (`direct_packets` of `origin_packets`: of packets it
+  originated, heard directly; a lower bound, cancelled rebroadcasts are not losses) and
+  `asymmetry_db` (median inbound SNR minus median outbound SNR, how it heard us in our
+  traceroutes; check `n`).
 - `meshmap_noise_floor()` gives RSSI − SNR over copies below -3 dB per hour; a steady value
   (about -100 dBm on a quiet LongFast site) is the local noise, a step is new interference.
 

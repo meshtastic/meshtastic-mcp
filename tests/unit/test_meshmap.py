@@ -1703,8 +1703,16 @@ def test_direct_delivery_counts_packets_also_heard_straight_from_their_origin(
     when its relay byte is the sender's own low byte."""
     with meshmap.open_db(pi_capture_db) as db:
         links = _by(db.link_quality()["links"], "id")
-    assert links["!da621198"]["direct_delivery"] == {"packets": 10, "direct": 10, "ratio": 1.0}
-    assert links["!f0cfe97e"]["direct_delivery"] == {"packets": 2, "direct": 1, "ratio": 0.5}
+    assert links["!da621198"]["direct_delivery"] == {
+        "origin_packets": 10,
+        "direct_packets": 10,
+        "ratio": 1.0,
+    }
+    assert links["!f0cfe97e"]["direct_delivery"] == {
+        "origin_packets": 2,
+        "direct_packets": 1,
+        "ratio": 0.5,
+    }
     assert links["!e66788f0"]["direct_delivery"] is None
     # A's packets 100-103 and 400; 100 and 102 were heard direct, until 102's byte is unknown.
     for byte, direct in ((0x01, 2), (0x00, 1)):
@@ -1712,7 +1720,11 @@ def test_direct_delivery_counts_packets_also_heard_straight_from_their_origin(
         path = _build(tmp_path / f"direct-{byte}.db", frames=frames)
         with meshmap.open_db(path) as db:
             a = _by(db.link_quality()["links"], "id")["!11110001"]
-        assert a["direct_delivery"] == {"packets": 5, "direct": direct, "ratio": direct / 5}
+        assert a["direct_delivery"] == {
+            "origin_packets": 5,
+            "direct_packets": direct,
+            "ratio": direct / 5,
+        }
         assert a["direct_frames"] == 2
 
 
@@ -1743,6 +1755,7 @@ def test_senders_with_no_copy_decoded_are_flagged_all_undecoded(pi_capture_db, m
     ("cmd", "expect"),
     [
         ("link-quality", "!13333708    3708   frames    24"),
+        ("link-quality", "direct 10/10 of packets it originated, heard directly"),
         ("noise-floor", "2026-12-10T21:00:00.000Z  median -99.25 dBm"),
         ("relays", "PROVEN: repeated in 2 packets"),
     ],

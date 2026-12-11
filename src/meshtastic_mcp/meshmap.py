@@ -2135,8 +2135,8 @@ class MeshMap:
                 if nominal is None or not e["frames"]
                 else sum(v < nominal for v in snrs),
                 direct_delivery={
-                    "packets": len(packets),
-                    "direct": direct,
+                    "origin_packets": len(packets),
+                    "direct_packets": direct,
                     "ratio": round(direct / len(packets), 3),
                 }
                 if packets

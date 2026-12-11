@@ -197,12 +197,15 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
     spreading factor, else the nominal one (`nominal`: SF7 −7.5, SF8 −10, SF9 −12.5, SF10 −15,
     SF11 −17.5, SF12 −20 dB). `margin_db` is the median SNR minus `floor_db`, a lower bound
     when saturated. `below_nominal_floor` counts copies under the nominal floor.
-  - `direct_delivery`: of the neighbour's own packets heard by any path, how many were also
-    heard direct (`hop_start` = `hop_limit` and relay byte = its low byte). A lower bound on the
+  - `direct_delivery`: of the packets the neighbour originated and we heard by any path
+    (`origin_packets`), how many we heard directly from it (`direct_packets`: `hop_start` =
+    `hop_limit` and relay byte = its low byte), and `ratio`, `direct_packets` /
+    `origin_packets`. A lower bound on the
     link's delivery: managed flooding cancels rebroadcasts, so missing relay copies are not
     losses.
   - `outbound_snr`: traceroute hops right after our node (the first hop of our own request):
-    how the neighbour heard us. `asymmetry_db` is median `snr` minus median `outbound_snr`;
+    how the neighbour heard us. `asymmetry_db` = median inbound SNR (`snr`) − median outbound
+    SNR (`outbound_snr`): positive means we hear the neighbour better than it hears us;
     sample counts are each statistic's `n`. A hop repeated in later copies of the request or
     its reply is one measurement and counts once.
   - `outbound_only`: the node heard us in a traceroute but sent nothing we heard in the

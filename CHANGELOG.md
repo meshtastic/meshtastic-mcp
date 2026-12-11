@@ -23,8 +23,10 @@ All notable changes are documented here. Format loosely follows
 - **MeshMap link quality and noise floor** - `meshmap_link_quality` (`meshmap link-quality`)
   rates each neighbour heard transmitting: SNR and RSSI statistics, `saturated` links ranked by
   RSSI, margin over the decode floor (the lowest SNR heard when below the spreading factor's
-  nominal floor, `floor_source` says which), copies below the nominal floor, direct delivery of
-  its own packets, and outbound SNR from our traceroutes with the asymmetry.
+  nominal floor, `floor_source` says which), copies below the nominal floor, direct delivery
+  (`direct_packets` of `origin_packets`: of packets it originated, heard directly), and
+  outbound SNR from our traceroutes with `asymmetry_db` (median inbound minus median
+  outbound SNR).
   `meshmap_noise_floor` (`meshmap noise-floor`) gives RSSI - SNR over weak copies per time
   bucket. `meshmap_relays`, `meshmap_links` and `meshmap_topology` report `collision_proven`
   with `repeat_in_packet` when one relay byte carried two copies of one packet; relays add
