@@ -96,19 +96,34 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   `possible_collision` is true when the byte's SNRs split into two clusters at a gap of at
   least 10 dB (`snr_clusters` gives count, mean, min and max of each), when two candidates
   each have traceroute or direct evidence (probably two nodes share the byte), or when the
-  byte repeats in one packet (certainly two; see Repeat in packet). When each of the
-  two clusters has a different candidate whose own SNR is within 3 dB of the cluster's mean
-  (its nodedb `snr` if nodedb has it 0 hops away, or the mean of its direct frames; further
-  out, nodedb's `snr` is the last relay's), the byte is split: `split` names the
-  evidence used (`nodedb_snr`, `direct_snr`, or both joined by `+`), `split_nodes` gives each
-  node's cluster and copies, `resolved` is the larger cluster's node, links and topology
-  attribute each copy to its cluster's node, and `method` becomes `snr_split` if no earlier
-  rule had named that node. When the collision is proven (see Repeat in packet), the byte has
-  exactly two candidates and only one of them has its own SNR within 3 dB of a cluster (of one
-  cluster only), the other cluster goes to the other candidate: its evidence is `elimination`
-  (`evidence_snr` null) and `method` becomes `snr_split_by_elimination`. A third transmitter
-  missing from NodeDB cannot be ruled out, and `notes` says so. Unsplit, `outlier_copies` (relays) and `outlier_frames` (topology
-  links) count the copies outside the larger cluster, and the link's `snr` leaves them out.
+  byte repeats in one packet (certainly two; see Repeat in packet).
+
+  A candidate's own SNR comes only from frames proven to be its own: the mean SNR of the
+  traceroute copies it sent us (`traceroute_copy`, see Traceroute copy below), then the mean
+  of its direct frames (`direct_snr`). NodeDB's `snr` and `hops_away` are the last packet's
+  and change with routing (a neighbour reads 1 hop away, at its relay's SNR, once a NodeInfo
+  reaches us through another node), so they never split a byte: a 0-hop NodeDB `snr` only
+  breaks a tie between two candidates equally close to a cluster, and a further one is never
+  used. When each of the two clusters has a different candidate whose own SNR is within 3 dB
+  of the cluster's mean, the byte is split: `split` names the evidence used (`traceroute_copy`,
+  `direct_snr`, joined by `+`), `split_nodes` gives each node's cluster and copies,
+  `resolved` is the larger cluster's node, links and topology attribute each copy to its
+  cluster's node, and `method` becomes `snr_split` if no earlier rule had named that node.
+  When the collision is proven (see Repeat in packet), the byte has exactly two candidates
+  and only one of them has its own SNR within 3 dB of a cluster (of one cluster only), the
+  other cluster goes to the other candidate: its evidence is `elimination` (`evidence_snr`
+  null) and `method` becomes `snr_split_by_elimination`. A third transmitter missing from
+  NodeDB cannot be ruled out, and `notes` says so. Unsplit, `outlier_copies` (relays) and
+  `outlier_frames` (topology links) count the copies outside the larger cluster, and the
+  link's `snr` leaves them out.
+- **Traceroute copy**: a relay appends itself to the route it extends before rebroadcasting:
+  `route` on a request, `route_back` on a reply. MeshMap records a copy's routes as received,
+  before our own node adds to them, and pads a relay that did not add itself with an unknown
+  hop. So when the last entry of that route ends in the copy's relay byte, that node sent us
+  this copy, whatever the byte's resolution. Links, topology, link quality and
+  `meshmap_packet` attribute such a copy to that node (a link part made only of such copies,
+  and a packet copy's `relay`, carry method `traceroute_copy`); the byte's other copies follow
+  its resolution and split.
   `our_byte` is true when the byte equals our own node's low byte; our radio does not hear
   itself, so that is another node.
 - **Self**: frames, routes and hops of our own node (from the session table) carry

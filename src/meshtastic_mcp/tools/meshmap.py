@@ -104,8 +104,9 @@ def meshmap_links(
     `direct` links are senders heard with no hops taken. `relay` links name the last relay
     of a relayed frame by its one-byte relay byte; `src` is the node it resolves to and
     `method` says how (traceroute, direct_sender, nodedb_direct, sole_candidate, snr_split,
-    snr_split_by_elimination),
-    or null with method ambiguous / no_candidate. `possible_collision` flags a byte that looks
+    snr_split_by_elimination), or null with method ambiguous / no_candidate. A traceroute copy
+    whose last route entry ends in its relay byte names its own sender: a part made only of
+    such copies has method traceroute_copy. `possible_collision` flags a byte that looks
     like two nodes, and `collision_proven` with `repeat_in_packet` a byte that relayed one
     packet twice; a byte split by SNR (`split`, `split_nodes`) gives one link per node.
     `traceroute` links are consecutive traceroute hops; each hop's SNR was measured by `dst`.
@@ -312,8 +313,9 @@ def meshmap_noise_floor(
 def meshmap_packet(sender: str | int, packet_id: str | int, db: str | None = None) -> MeshmapPacket:
     """Show every copy of one packet our radio heard, oldest first, with who relayed each.
 
-    `delay_ms` is behind the first LoRa copy; `relay` resolves the copy's relay byte;
-    `self_echo` marks copies of our own packet, which are all extra.
+    `delay_ms` is behind the first LoRa copy; `relay` resolves the copy's relay byte (method
+    traceroute_copy: the copy's own route names its sender); `self_echo` marks copies of our
+    own packet, which are all extra.
 
     Returns `{sender_id, self, packet_id_hex, copy_count, lora_copies, extra_copies,
     relay_bytes, copies: [{rx_time_iso, delay_ms, first, hops_used, direct, relay: {relay_byte,

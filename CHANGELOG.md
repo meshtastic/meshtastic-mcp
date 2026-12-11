@@ -30,8 +30,11 @@ All notable changes are documented here. Format loosely follows
   with `repeat_in_packet` when one relay byte carried two copies of one packet; relays add
   `sole_copies` and `redundant_after_strong` and take airtime from `rx_frame.airtime_ms` when
   set; `meshmap_nodes` flags `all_undecoded` senders (a channel or key we do not share). A
-  byte with a proven collision, two candidates and only one whose own SNR matches a cluster
-  is split by elimination (`snr_split_by_elimination`), with a note that a third node missing
+  traceroute copy whose last route entry ends in its relay byte is attributed to that node
+  (`traceroute_copy`) whatever the byte resolves to, and its SNR anchors the node's SNR
+  cluster; NodeDB's `snr` no longer splits a byte and only breaks ties, 0 hops away. A byte
+  with a proven collision, two candidates and only one whose own SNR matches a cluster is
+  split by elimination (`snr_split_by_elimination`), with a note that a third node missing
   from NodeDB cannot be ruled out.
 - **MeshMap CRC-failed frames** - `meshmap_corrupt` (`meshmap corrupt`) reads the frames
   meshtasticd logs to `rx_corrupt` when they fail the LoRa CRC. A frame is `matched` to its

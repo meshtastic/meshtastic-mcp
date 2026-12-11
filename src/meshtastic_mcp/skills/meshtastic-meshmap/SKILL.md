@@ -46,9 +46,12 @@ and ISO. Lists are capped by `limit`; check `truncated`.
   `nodedb_direct` (the only 0-hop radio neighbour in meshtasticd's NodeDB) >
   `sole_candidate` (the only known node with that byte). `ambiguous` / `no_candidate` leave
   it null. Treat `possible_collision` as two nodes sharing the byte; `snr_clusters` shows the
-  two SNR groups. When each group lines up with a different candidate's own SNR (NodeDB's
-  counts only for a 0-hop node; further out it is the last relay's), the byte is
-  split (`split`, `split_nodes`, method `snr_split`) and links follow the split. With a
+  two SNR groups. A traceroute copy names its own transmitter (the last node on the route it
+  extended, when it ends in the copy's byte): such a copy goes to that node whatever the byte
+  resolves to (method `traceroute_copy`), and its SNR is that node's own. When each group
+  lines up with a different candidate's own SNR (its traceroute copies, then its direct
+  frames; never NodeDB's, which only breaks a tie), the byte is split (`split`,
+  `split_nodes`, method `snr_split`) and links follow the split. With a
   proven collision, two candidates and only one matching a group, the other group goes to
   the other candidate (`snr_split_by_elimination`; a third node missing from NodeDB is still
   possible). Otherwise `outlier_copies` / `outlier_frames` count the copies left out of the
@@ -60,7 +63,8 @@ and ISO. Lists are capped by `limit`; check `truncated`.
   byte for certain. It does not say which: the SNR split or candidates do.
 - **SNR saturates on strong links** (about +5.5 to +7.75 dB whatever the RSSI): rank those by
   RSSI. `meshmap_link_quality` marks them `saturated`.
-- **NodeDB SNR is the last relay's** for a node more than 0 hops away, not its own link.
+- **NodeDB SNR and hops_away are the last packet's.** They flip with routing: a neighbour
+  whose NodeInfo came through another node reads 1 hop away at that relay's SNR.
 - **Our own node.** Never read our node as a remote one: rows carry `self`, `*_self`,
   `self_echo` or kind `self`, from the session table. With no session row every flag is
   false; `notes` says so.

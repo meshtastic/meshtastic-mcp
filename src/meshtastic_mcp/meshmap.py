@@ -400,9 +400,12 @@ class _Resolver:
             if r[2] is not None:
                 self.direct_snr[r[0]] = r[2]
         self.traceroute: dict[int, int] = defaultdict(int)
-        last: dict[tuple[int, int, int], tuple[int, int | None]] = {}
+        # Per copy: (rx_time_ms, sender, packet_id) of a traceroute copy -> the node that sent it.
+        self.copy_tx: dict[tuple[int, int, int], int] = {}
+        self.copy_snr: dict[int, list[float]] = defaultdict(list)
+        last: dict[tuple[int, int, int], tuple[int, int | None, float | None]] = {}
         for r in mm._rows(
-            "SELECT f.rx_time_ms, f.sender, f.packet_id, f.relay_byte, h.nodenum"
+            "SELECT f.rx_time_ms, f.sender, f.packet_id, f.relay_byte, h.nodenum, f.snr"
             " FROM rx_frame f"
             " JOIN remote_report r ON r.sender = f.sender AND r.packet_id = f.packet_id"
             "  AND r.rx_time_ms = f.rx_time_ms"
@@ -414,11 +417,16 @@ class _Resolver:
             f" AND f.transport IN {LORA_TRANSPORTS} AND f.via_mqtt = 0"
             " ORDER BY f.rx_time_ms, f.sender, f.packet_id, h.idx"
         ):
-            # The relay that sent us a traceroute copy added itself last to the active route.
-            last[(r[0], r[1], r[2])] = (r[3], r[4])
-        for byte, node in last.values():
+            # A relay appends itself to the route it extends (route on a request, route_back on
+            # a reply) before rebroadcasting; MeshMap pads a relay that did not with NULL. So the
+            # last hop, when it ends in the copy's relay byte, sent us that copy.
+            last[(r[0], r[1], r[2])] = (r[3], r[4], r[5])
+        for key, (byte, node, snr) in last.items():
             if node is not None and node & 0xFF == byte and node not in self.our:
                 self.traceroute[node] += 1
+                self.copy_tx[key] = node
+                if snr is not None:
+                    self.copy_snr[node].append(snr)
         self._cache: dict[int, dict[str, Any]] = {}
         self.eliminated: set[int] = set()  # bytes split by elimination
 
@@ -461,15 +469,23 @@ class _Resolver:
         return cands
 
     def _evidence_snrs(self, num: int) -> list[tuple[str, float]]:
-        """How we hear `num` ourselves: its NodeDB SNR, then the mean of its direct frames."""
+        """How we hear `num` transmit, from copies proven to be its own: the mean SNR of the
+        traceroute copies it relayed to us, then of its direct frames. NodeDB's snr and
+        hops_away are last-packet values that change with routing, so they are never evidence."""
         out = []
-        info = self.info.get(num, {})
-        # Only a 0-hop node's NodeDB snr is its own link; further out it is the last relay's.
-        if info.get("snr") is not None and info.get("hops_away") == 0:
-            out.append(("nodedb_snr", float(info["snr"])))
+        if self.copy_snr.get(num):
+            out.append(("traceroute_copy", statistics.fmean(self.copy_snr[num])))
         if num in self.direct_snr:
             out.append(("direct_snr", self.direct_snr[num]))
         return out
+
+    def _nodedb_tiebreak(self, num: int, mean: float) -> float:
+        """How far a 0-hop node's NodeDB snr lies from `mean`: only breaks a tie between
+        equally close candidates. Further out NodeDB's snr is the last relay's; never used."""
+        info = self.info.get(num, {})
+        if info.get("snr") is not None and info.get("hops_away") == 0:
+            return abs(float(info["snr"]) - mean)
+        return math.inf
 
     def _split(
         self, cands: list[dict[str, Any]], clusters: list[dict[str, Any]]
@@ -478,21 +494,28 @@ class _Resolver:
         its mean, or None unless the two clusters go to two different candidates."""
         parts = []
         for index, cluster in enumerate(clusters):
-            best: tuple[float, int, str, float] | None = None
-            for c in cands:
-                for source, value in self._evidence_snrs(c["nodenum"]):
-                    dist = abs(value - cluster["mean"])
-                    if dist <= SPLIT_TOLERANCE_DB and (best is None or dist < best[0]):
-                        best = (dist, c["nodenum"], source, value)
-            if best is None:
+            hits = [
+                (
+                    abs(value - cluster["mean"]),
+                    self._nodedb_tiebreak(c["nodenum"], cluster["mean"]),
+                    c["nodenum"],
+                    source,
+                    value,
+                )
+                for c in cands
+                for source, value in self._evidence_snrs(c["nodenum"])
+                if abs(value - cluster["mean"]) <= SPLIT_TOLERANCE_DB
+            ]
+            if not hits:
                 return None
+            _, _, num, source, value = min(hits)
             parts.append(
                 {
                     "cluster": index,
-                    "nodenum": best[1],
-                    "node_id": node_id(best[1]),
-                    "evidence": best[2],
-                    "evidence_snr": round(best[3], 2),
+                    "nodenum": num,
+                    "node_id": node_id(num),
+                    "evidence": source,
+                    "evidence_snr": round(value, 2),
                     "copies": cluster["count"],
                     "snr": {k: cluster[k] for k in ("mean", "min", "max")},
                 }
@@ -547,16 +570,22 @@ class _Resolver:
             return res["main_cluster"]
         return 0 if snr <= (clusters[0]["max"] + clusters[1]["min"]) / 2 else 1
 
-    @classmethod
-    def assign(cls, res: dict[str, Any], snr: float | None) -> tuple[int | None, bool]:
-        """`(node, outlier)` for one copy via `res`'s byte: the split's node for its cluster,
-        else the resolved node, with `outlier` set for a copy outside the main cluster."""
-        index = cls.cluster_of(res, snr)
+    def attribute(
+        self, res: dict[str, Any], snr: float | None, copy: tuple[int, int, int] | None = None
+    ) -> tuple[int | None, bool, bool]:
+        """`(node, outlier, by_copy)` for one copy via `res`'s byte, `copy` being its
+        (rx_time_ms, sender, packet_id): the node a traceroute copy names (`by_copy`), else the
+        split's node for its cluster, else the resolved node, with `outlier` set for a copy
+        outside the main cluster."""
+        node = None if copy is None else self.copy_tx.get(copy)
+        if node is not None and node & 0xFF == res["relay_byte"]:
+            return node, False, True
+        index = self.cluster_of(res, snr)
         if index is None:
-            return res["resolved"], False
+            return res["resolved"], False, False
         if res["split_nodes"]:
-            return res["split_nodes"][index]["nodenum"], False
-        return res["resolved"], index != res["main_cluster"]
+            return res["split_nodes"][index]["nodenum"], False, False
+        return res["resolved"], index != res["main_cluster"], False
 
     def resolve(
         self,
@@ -628,10 +657,15 @@ class _Resolver:
                     out["method"] = "snr_split_by_elimination" if eliminated else "snr_split"
         return out
 
-    def short(self, byte: int) -> dict[str, Any]:
-        """The resolution without candidates or SNR clusters, for per-copy rows."""
+    def short(self, byte: int, copy: tuple[int, int, int] | None = None) -> dict[str, Any]:
+        """The resolution without candidates or SNR clusters, for per-copy rows; `copy`
+        (rx_time_ms, sender, packet_id) names a traceroute copy's own transmitter."""
         r = self.resolve(byte)
-        return {k: r[k] for k in ("relay_byte", "resolved", "resolved_id", "method", "our_byte")}
+        out = {k: r[k] for k in ("relay_byte", "resolved", "resolved_id", "method", "our_byte")}
+        node = None if copy is None else self.copy_tx.get(copy)
+        if node is not None and node & 0xFF == byte:
+            out.update(resolved=node, resolved_id=node_id(node), method="traceroute_copy")
+        return out
 
 
 # ---------- CRC-failed frames -----------------------------------------------
@@ -1125,7 +1159,11 @@ class MeshMap:
         links: dict[tuple[Any, ...], dict[str, Any]] = {}
 
         def add(
-            key: tuple[Any, ...], base: dict[str, Any], snr_db: float | None, at_ms: int
+            key: tuple[Any, ...],
+            base: dict[str, Any],
+            snr_db: float | None,
+            at_ms: int,
+            copy: tuple[int, int, int] | None = None,
         ) -> None:
             link = links.get(key)
             if link is None:
@@ -1137,7 +1175,7 @@ class MeshMap:
                     "last_seen_ms": at_ms,
                 }
             link["samples"] += 1
-            link.setdefault("_copies", []).append((snr_db, at_ms))
+            link.setdefault("_copies", []).append((snr_db, at_ms, copy))
             if snr_db is not None:
                 link["_snr"].append(snr_db)
             link["first_seen_ms"] = min(link["first_seen_ms"], at_ms)
@@ -1158,8 +1196,8 @@ class MeshMap:
             )
 
         for r in self._rows(
-            f"SELECT relay_byte, snr, rx_time_ms FROM rx_frame WHERE {_RELAYED} AND relay_byte != 0"
-            f" AND {_in_window()}",
+            "SELECT relay_byte, snr, rx_time_ms, sender, packet_id FROM rx_frame"
+            f" WHERE {_RELAYED} AND relay_byte != 0 AND {_in_window()}",
             w.params(),
         ):
             dst = self._our_node(r["rx_time_ms"])
@@ -1169,7 +1207,9 @@ class MeshMap:
                 if key in links
                 else {**self._link("relay", None, dst), "relay_byte": r["relay_byte"]}
             )
-            add(key, base, r["snr"], r["rx_time_ms"])
+            add(
+                key, base, r["snr"], r["rx_time_ms"], (r["rx_time_ms"], r["sender"], r["packet_id"])
+            )
 
         seen: set[tuple[Any, ...]] = set()
         for path in self._paths(w):
@@ -1209,19 +1249,23 @@ class MeshMap:
                 continue
             res = resolver.resolve(link["relay_byte"], snrs, repeats.get(link["relay_byte"]))
             # A split byte is two links, one per node, each with its own copies.
-            parts: dict[int | None, list[tuple[float | None, int]]] = defaultdict(list)
-            for copy in copies:
-                parts[_Resolver.assign(res, copy[0])[0]].append(copy)
+            # A traceroute copy names its own transmitter, so a part may be such copies alone.
+            parts: dict[int | None, list[tuple[float | None, int, bool]]] = defaultdict(list)
+            for snr_db, at_ms, ref in copies:
+                src, _, by_copy = resolver.attribute(res, snr_db, ref)
+                parts[src].append((snr_db, at_ms, by_copy))
             for src, mine in sorted(parts.items(), key=lambda kv: -len(kv[1])):
                 part = dict(link, **{k: res[k] for k in keys})
+                if all(by_copy for _, _, by_copy in mine):
+                    part["method"] = "traceroute_copy"
                 part.update(
                     src=src,
                     src_id=node_id(src),
                     src_self=False,
                     samples=len(mine),
-                    first_seen_ms=min(t for _, t in mine),
-                    last_seen_ms=max(t for _, t in mine),
-                    snr=stats([v for v, _ in mine if v is not None]),
+                    first_seen_ms=min(t for _, t, _ in mine),
+                    last_seen_ms=max(t for _, t, _ in mine),
+                    snr=stats([v for v, _, _ in mine if v is not None]),
                 )
                 out.append(part)
         out.sort(key=lambda link: (-link["samples"], link["evidence"]))
@@ -1608,17 +1652,20 @@ class MeshMap:
 
         rows = list(
             self._rows(
-                "SELECT sender, rx_time_ms, hop_start, hop_limit, relay_byte, snr FROM rx_frame"
-                f" WHERE transport IN {LORA_TRANSPORTS} AND via_mqtt = 0 AND {_in_window()}"
-                " ORDER BY rx_time_ms",
+                "SELECT sender, packet_id, rx_time_ms, hop_start, hop_limit, relay_byte, snr"
+                f" FROM rx_frame WHERE transport IN {LORA_TRANSPORTS} AND via_mqtt = 0"
+                f" AND {_in_window()} ORDER BY rx_time_ms",
                 w.params(),
             )
         )
         resolved = _resolve_bytes(rows, resolver, self._repeats(w))
 
-        def via(byte: int, snr: float | None, target: str) -> tuple[dict[str, Any], str, bool]:
+        def via(r: sqlite3.Row, target: str) -> tuple[dict[str, Any], str, bool]:
+            byte = r["relay_byte"]
             res = resolved.get(byte) or resolver.resolve(byte)
-            node, outlier = _Resolver.assign(res, snr)
+            node, outlier, _ = resolver.attribute(
+                res, r["snr"], (r["rx_time_ms"], r["sender"], r["packet_id"])
+            )
             nb = self._neighbour(byte, res, node, nodes, real)
             link = neighbour_link(nb, target)
             if res["possible_collision"] or res["split"]:
@@ -1632,7 +1679,7 @@ class MeshMap:
             outlier = False
             if sender in self.our_nodes:
                 if hs is not None and hl is not None and hs > hl and r["relay_byte"]:
-                    link, _, outlier = via(r["relay_byte"], r["snr"], target)
+                    link, _, outlier = via(r, target)
                     link["self_echoes"] += 1
                     link["frames"] += 1
                     if outlier:
@@ -1653,7 +1700,7 @@ class MeshMap:
             elif r["relay_byte"]:
                 key = real(sender, "origin")
                 nodes[key]["frames_originated"] += 1
-                link, nb, outlier = via(r["relay_byte"], r["snr"], target)
+                link, nb, outlier = via(r, target)
                 if nb != key:
                     pkey = (key, nb, "path")
                     path = links.get(pkey)
@@ -1815,7 +1862,9 @@ class MeshMap:
                     sent_direct[sender].add(r["packet_id"])
             elif _relayed(r):
                 res = resolved.get(byte) or resolver.resolve(byte)
-                node, outlier = _Resolver.assign(res, r["snr"])
+                node, outlier, _ = resolver.attribute(
+                    res, r["snr"], (r["rx_time_ms"], sender, r["packet_id"])
+                )
                 e = entry(node, byte)
                 e["relayed_frames"] += 1
                 e["self_echoes"] += ours
@@ -1956,7 +2005,7 @@ class MeshMap:
                     "hop_limit": hl,
                     "hops_used": None if hs is None or hl is None else hs - hl,
                     "direct": lora and hs is not None and hs == hl,
-                    "relay": resolver.short(r["relay_byte"])
+                    "relay": resolver.short(r["relay_byte"], (r["rx_time_ms"], snd, pid))
                     if relayed and r["relay_byte"]
                     else None,
                     "snr": r["snr"],

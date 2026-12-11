@@ -408,6 +408,7 @@ _RESOLUTION_METHOD = Literal[
     "sole_candidate",
     "snr_split",
     "snr_split_by_elimination",
+    "traceroute_copy",
     "ambiguous",
     "no_candidate",
 ]
@@ -418,8 +419,11 @@ class MeshmapSplitNode(TypedDict):
     nodenum: int
     node_id: str
     evidence: Annotated[
-        Literal["nodedb_snr", "direct_snr", "elimination"],
-        Field(description="elimination: the other candidate's SNR matched the other cluster"),
+        Literal["traceroute_copy", "direct_snr", "elimination"],
+        Field(
+            description="traceroute_copy: traceroute copies it sent us; direct_snr: its direct"
+            " frames; elimination: the other candidate's SNR matched the other cluster"
+        ),
     ]
     evidence_snr: Annotated[
         float | None, Field(description="dB: how we hear this node ourselves; null by elimination")
@@ -431,8 +435,8 @@ class MeshmapSplitNode(TypedDict):
 _SPLIT = Annotated[
     str | None,
     Field(
-        description="how two SNR clusters were given to two nodes (nodedb_snr, direct_snr,"
-        " elimination, joined by +); null when not split"
+        description="how two SNR clusters were given to two nodes (traceroute_copy,"
+        " direct_snr, elimination, joined by +); null when not split"
     ),
 ]
 _LAST_HEARD_NODEDB = Annotated[
