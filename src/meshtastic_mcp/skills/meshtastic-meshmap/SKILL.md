@@ -164,9 +164,13 @@ it arrives. `meshmap_nodes` and `meshmap_topology` carry `mqtt_gateways` per nod
   took; fewer than 2 hours with 3 frames is `unknown`. `signal_confidence` is
   `medium` for a drift of 2.5-4 dB (a verdict either side of 3 dB is a coin toss) and `low`
   from fewer than 4 hours: say so rather than calling the node fixed or moving. Read `drifting` with its `caveat`: a few dB over hours is as likely propagation
-  as movement. A ROUTER / ROUTER_LATE / CLIENT_BASE role is a fixed hint only. Positions
-  overrule the signal (`basis`): fixes apart by more than their uncertainties plus 30 m are
-  `mobile`, fixes that agree `stationary` to their precision.
+  as movement; on a ROUTER / ROUTER_LATE / CLIENT_BASE it is likely propagation (e.g.
+  diurnal) and at most `medium` `confidence`. The role is otherwise a fixed hint only.
+  Positions overrule the signal (`basis`): fixes apart by more than their uncertainties plus
+  30 m are `mobile`, fixes that agree `stationary` to their precision. A ground speed counts
+  only as a median above 1 m/s over 3+ fixes and a signal that is not flat (`signal_flat`),
+  then `drifting` at most `medium`; on a flat signal it is GPS jitter. At 16 precision bits
+  or fewer the position cannot show movement within its cell.
 - `meshmap_noise_floor()` gives RSSI − SNR over copies below -3 dB per hour; a steady value
   (about -100 dBm on a quiet LongFast site) is the local noise, a step is new interference.
 

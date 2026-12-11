@@ -394,25 +394,32 @@ def meshmap_mobility(
     is `low` under `thin_below_buckets` (4) counted buckets, else `medium` with drift_db in
     `uncertain_band_db` (2.5-4 dB) or on a change of hops alone, else `high`. `drifting`
     carries a `caveat`: a few dB over hours fits slow movement and a fixed node under changing
-    propagation alike. A ROUTER,
-    ROUTER_LATE or CLIENT_BASE role is reported as a fixed hint and never changes the verdict.
+    propagation alike. A ROUTER, ROUTER_LATE or CLIENT_BASE role is reported as a fixed hint
+    and never changes the verdict; drifting by signal with one is at most `medium`
+    `confidence`, with the caveat "fixed role: likely propagation (e.g. diurnal)".
     The relays its packets came through are reported, not scored: flooding varies them for a
     fixed node too. `evidence` says what was seen, including a node not heard for
     `silent_after_s` before the window's end and a traceroute after that showing it heard us.
     Positions overrule the signal (`signal_verdict`), strongest first (`basis`): two fixes
     further apart than their `uncertainty_m` plus `position_slack_m` (30 m) is `mobile`; a
-    ground speed above 0 is at least `drifting`; two or more fixes that agree is `stationary`
-    to their precision; a position set by hand (LOC_MANUAL) is `stationary` unless the signal
-    says `mobile`.
+    sustained ground speed (median above `speed_sustained_m_s` (1) over at least
+    `speed_min_fixes` (3) fixes reporting one) is `drifting` unless the signal is flat
+    (`signal_flat`: at least `flat_min_buckets` (4) counted buckets, `trend_r2` under
+    `flat_max_r2` (0.3), `drift_db` at most `flat_max_db` (2)); a ground speed never makes a
+    node `mobile`, and one that is not sustained, or comes with a flat signal (GPS jitter), is
+    only noted in `evidence`; two or more fixes that agree is `stationary` to their precision;
+    a position set by hand (LOC_MANUAL) is `stationary` unless the signal says `mobile`.
+    `confidence` qualifies `verdict`: a ground speed's is at most `medium`. At
+    `coarse_precision_bits` (16) or coarser, `evidence` says the position cannot show
+    movement within its cell.
 
     Returns `{bucket_s, thresholds, total, truncated, nodes: [{id, short_name, role_name,
-    role_hint, verdict, signal_confidence, caveat, evidence, metric, saturated, frames,
-    via_mqtt_copies, first_ms, last_ms, covered_h, silent_h, buckets: [{start_iso, n, median,
-    counted}],
-    spread_db, trend_db_per_h, trend_change_db, trend_r2, drift_db,
-    hops_used: {packets, values, variance, fewest_per_bucket}, relays: [{via, copies}],
+    role_hint, verdict, confidence, signal_confidence, caveat, evidence, metric, saturated,
+    frames, via_mqtt_copies, first_ms, last_ms, covered_h, silent_h, buckets: [{start_iso, n,
+    median, counted}], spread_db, trend_db_per_h, trend_change_db, trend_r2, drift_db,
+    signal_flat, hops_used: {packets, values, variance, fewest_per_bucket}, relays: [{via, copies}],
     heard_us_after, signal_verdict, basis, position: {fixes, latest, moved_m, allowed_m,
-    max_ground_speed}}], notes}`.
+    max_ground_speed, median_ground_speed, speed_fixes}}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601

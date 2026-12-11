@@ -71,8 +71,10 @@ All notable changes are documented here. Format loosely follows
   `fspl_db_range` instead once the uncertainty reaches half the distance, and neither, with
   `fspl_note` "distance within its uncertainty", once it reaches the distance), and
   `meshmap_mobility` lets positions overrule the signal: fixes apart beyond their precision
-  plus 30 m are mobile, agreeing fixes stationary to their precision, a ground speed drifting,
-  a LOC_MANUAL position stationary.
+  plus 30 m are mobile, agreeing fixes stationary to their precision, a sustained ground speed
+  (median above 1 m/s over 3+ fixes) drifting at most medium confidence unless the signal is
+  flat (GPS jitter), a LOC_MANUAL position stationary; `confidence` qualifies the verdict, and
+  a fixed role caps a drifting signal at medium as likely propagation.
 - **MeshMap CRC-failed frames** - `meshmap_corrupt` (`meshmap corrupt`) reads the frames
   meshtasticd logs to `rx_corrupt` when they fail the LoRa CRC. A frame is `matched` to its
   packet only when a good copy with an encrypted `payload` confirms it bit for bit, leaving out

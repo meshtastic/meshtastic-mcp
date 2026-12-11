@@ -300,6 +300,13 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   | `trend_min_r2` | 0.6 | `trend_r2` (R² of the linear fit to the bucket medians) a consistent trend needs |
   | `silent_after_s` | 7200 | not heard this long before the window's last frame: said in `evidence` |
   | `fixed_roles` | ROUTER, ROUTER_LATE, CLIENT_BASE | reported as `role_hint` `fixed` |
+  | `position_slack_m` | 30.0 | added to two fixes' `uncertainty_m` before they count as movement |
+  | `flat_min_buckets` | 4 | counted buckets a flat signal needs |
+  | `flat_max_r2` | 0.3 | `trend_r2` below: flat (with the other two) |
+  | `flat_max_db` | 2.0 | `drift_db` at or below: flat (with the other two) |
+  | `speed_min_fixes` | 3 | fixes reporting a `ground_speed` that a sustained speed needs |
+  | `speed_sustained_m_s` | 1.0 | median `ground_speed` above, over those fixes: sustained |
+  | `coarse_precision_bits` | 16 | `precision_bits` at or below: a cell of hundreds of metres or more |
 
   A node `stationary` by drift with a consistent trend (all three `trend_min_*` met) is
   `drifting`: a steady rise or fall outweighs scatter of the same size. A node
@@ -310,22 +317,36 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   of hops alone made it `drifting`; else `high`; null when `unknown`.
   `drifting` always has a `caveat`: a change of a few dB over hours fits slow movement and a
   fixed node under changing propagation alike, and a path changes as relays come and go. The
-  role never changes the verdict; a fixed role on a `drifting` or `mobile` node is added to
-  the caveat. `relays` (how its own packets' copies reached us) is reported, not scored:
+  role never changes the verdict; a fixed role on a `mobile` node is added to the caveat, and
+  on a `drifting` one the caveat adds "fixed role: likely propagation (e.g. diurnal)". `relays` (how its own packets' copies reached us) is reported, not scored:
   flooding varies it for a fixed node too. `trend_db_per_h` is the least-squares slope of the
   counted bucket medians. `heard_us_after` is the latest traceroute hop at which the node
   heard us, when that came after its last frame: still in range of us, though we no longer
   hear it.
 
+  `signal_flat` is true with at least `flat_min_buckets` counted buckets, `trend_r2` under
+  `flat_max_r2` and `drift_db` at most `flat_max_db`.
+
   Positions in the window then overrule that `signal_verdict`, the first rule that applies
-  deciding (`basis`): two fixes further apart than their `uncertainty_m` plus
-  `position_slack_m` (30 m, a still receiver's GPS wander) is `mobile`; a fix with
-  `ground_speed` above 0 is `drifting` (`mobile` if the signal says so), with a caveat that a
-  still GPS can report a small speed; two or more fixes that agree is `stationary` to their
-  precision, with a caveat when the signal disagrees; a latest position (fix, else NodeDB's)
-  with `location_source` LOC_MANUAL is `stationary` unless the signal says `mobile`. Otherwise
-  the signal decides (`basis` `signal`). `position` gives the fix count, the latest position,
-  `moved_m` against `allowed_m` for the pair furthest beyond, and `max_ground_speed`.
+  deciding (`basis`):
+
+  | Rule | `verdict` | `confidence` |
+  | --- | --- | --- |
+  | two fixes further apart than their `uncertainty_m` plus `position_slack_m` (a still receiver's GPS wander) | `mobile` | `high` |
+  | a sustained ground speed (median above `speed_sustained_m_s` over at least `speed_min_fixes` fixes reporting one) and `signal_flat` false | `drifting`; `mobile` stays `mobile` by signal | `medium`; `low` on a `low` or unknown signal |
+  | two or more fixes that agree | `stationary` to their precision | `high`; `medium` at `coarse_precision_bits` or coarser, or when the signal says `drifting` or `mobile` |
+  | latest position (fix, else NodeDB's) with `location_source` LOC_MANUAL | `stationary`, unless the signal says `mobile` | `medium`; `low` on a `low` signal |
+  | none of these (`basis` `signal`) | `signal_verdict` | `signal_confidence`; at most `medium` when `drifting` with `role_hint` `fixed` |
+
+  A ground speed never makes a node `mobile`. One that is not sustained is ignored, and
+  `evidence` says so. With `signal_flat` true, reported speeds are GPS jitter: `evidence`
+  says "GPS speed reports inconsistent with a flat signal (likely jitter)" with the maximum
+  and median. At `coarse_precision_bits` or coarser, `evidence` says the position cannot show
+  movement within its cell, so below that a ground speed is the only position input. A
+  speed `drifting` carries a caveat that a still GPS can report a speed. `position` gives the
+  fix count, the latest position, `moved_m` against `allowed_m` for the pair furthest beyond,
+  `max_ground_speed`, `median_ground_speed` and `speed_fixes` (fixes that report one). The
+  CLI prints `confidence` after the basis.
 - **Position**: a node's latest position is its newest `position` row in the window, else
   NodeDB's stored one (`source` `position` or `nodedb`); ours is always our NodeDB row.
   `nodes` and `topology` nodes carry it as `position`: degrees, `altitude`, `precision_bits`,

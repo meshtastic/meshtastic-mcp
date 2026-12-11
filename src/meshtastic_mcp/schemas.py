@@ -1199,6 +1199,18 @@ class MeshmapMobilityThresholds(TypedDict):
     position_slack_m: Annotated[
         float, Field(description="added to two fixes' uncertainties before calling it movement")
     ]
+    flat_min_buckets: Annotated[int, Field(description="counted buckets a flat signal needs")]
+    flat_max_r2: Annotated[float, Field(description="trend_r2 below this: flat, with the rest")]
+    flat_max_db: Annotated[float, Field(description="drift_db up to this: flat, with the rest")]
+    speed_min_fixes: Annotated[
+        int, Field(description="fixes reporting a ground speed that a sustained speed needs")
+    ]
+    speed_sustained_m_s: Annotated[
+        float, Field(description="median ground speed above this, over those fixes: sustained")
+    ]
+    coarse_precision_bits: Annotated[
+        int, Field(description="precision_bits up to this: a cell of hundreds of m or more")
+    ]
 
 
 class MeshmapMobilityPosition(TypedDict):
@@ -1212,6 +1224,10 @@ class MeshmapMobilityPosition(TypedDict):
         Field(description="m: those fixes' uncertainty_m added, plus position_slack_m"),
     ]
     max_ground_speed: Annotated[int | None, Field(description="m/s over its fixes")]
+    median_ground_speed: Annotated[
+        float | None, Field(description="m/s over its fixes that report a ground speed")
+    ]
+    speed_fixes: Annotated[int, Field(description="its fixes that report a ground speed")]
 
 
 class MeshmapMobilityNode(TypedDict):
@@ -1277,6 +1293,13 @@ class MeshmapMobilityNode(TypedDict):
         float | None,
         Field(description="the larger of spread_db and trend_change_db; the verdict's input"),
     ]
+    signal_flat: Annotated[
+        bool,
+        Field(
+            description="flat_min_buckets counted buckets, trend_r2 under flat_max_r2 and"
+            " drift_db at most flat_max_db: outweighs reported ground speeds"
+        ),
+    ]
     hops_used: MeshmapHopsUsed
     relays: Annotated[
         list[MeshmapRelayVia], Field(description="how its own packets' copies reached us")
@@ -1292,6 +1315,16 @@ class MeshmapMobilityNode(TypedDict):
     basis: Annotated[
         Literal["position", "location_source", "signal"],
         Field(description="what decided `verdict`"),
+    ]
+    confidence: Annotated[
+        Literal["high", "medium", "low"] | None,
+        Field(
+            description="of verdict: by signal, signal_confidence, at most medium when drifting"
+            " with a fixed role_hint; fixes apart: high; a sustained ground speed: medium (low"
+            " on a low or unknown signal); fixes that agree: high, medium at"
+            " coarse_precision_bits or when the signal disagrees; LOC_MANUAL: medium (low on a"
+            " low signal)"
+        ),
     ]
     position: Annotated[
         MeshmapMobilityPosition | None, Field(description="null with no known position")

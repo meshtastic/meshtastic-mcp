@@ -99,8 +99,8 @@ MQTT_IGNORE_NOTE = (
 # A consistent trend outweighs scatter: with at least MOBILITY_TREND_MIN_BUCKETS counted buckets,
 # a trend change of at least MOBILITY_TREND_DB whose linear fit has an R² of at least
 # MOBILITY_TREND_R2 is `drifting` whatever the drift.
-# Confidence: `low` from fewer than MOBILITY_THIN_BUCKETS counted buckets, else `medium` with the
-# drift inside MOBILITY_UNCERTAIN_DB or on a change of hops alone, else `high`.
+# Signal confidence: `low` from fewer than MOBILITY_THIN_BUCKETS counted buckets, else `medium`
+# with the drift inside MOBILITY_UNCERTAIN_DB or on a change of hops alone, else `high`.
 MOBILITY_BUCKET_S = 3600
 MOBILITY_MIN_FRAMES = 3
 MOBILITY_MIN_HOURS = 2
@@ -113,6 +113,19 @@ MOBILITY_TREND_DB = 2.0
 MOBILITY_TREND_R2 = 0.6
 SILENT_AFTER_S = 7200  # not heard for this long before the window's end: say so
 FIXED_ROLES = frozenset({"ROUTER", "ROUTER_LATE", "CLIENT_BASE"})
+FIXED_ROLE_NOTE = "fixed role: likely propagation (e.g. diurnal)"
+# A flat signal: at least MOBILITY_FLAT_MIN_BUCKETS counted buckets, R² under MOBILITY_FLAT_R2
+# and drift_db at most MOBILITY_FLAT_DB. It outweighs reported ground speeds.
+MOBILITY_FLAT_MIN_BUCKETS = 4
+MOBILITY_FLAT_R2 = 0.3
+MOBILITY_FLAT_DB = 2.0
+# A ground speed counts only when sustained: a median above SPEED_SUSTAINED_M_S over at least
+# SPEED_MIN_FIXES fixes that report one. A still GPS receiver reports jitter as speed.
+SPEED_MIN_FIXES = 3
+SPEED_SUSTAINED_M_S = 1.0
+SPEED_JITTER_NOTE = "GPS speed reports inconsistent with a flat signal (likely jitter)"
+# Positions at this precision or coarser are cells of hundreds of metres or more.
+COARSE_PRECISION_BITS = 16
 # Positions. A node moved when two of its fixes lie further apart than their precision
 # uncertainties plus POSITION_SLACK_M, the wander of a still GPS receiver's fixes.
 POSITION_SLACK_M = 30.0
@@ -2692,6 +2705,12 @@ class MeshMap:
                 "silent_after_s": SILENT_AFTER_S,
                 "fixed_roles": sorted(FIXED_ROLES),
                 "position_slack_m": POSITION_SLACK_M,
+                "flat_min_buckets": MOBILITY_FLAT_MIN_BUCKETS,
+                "flat_max_r2": MOBILITY_FLAT_R2,
+                "flat_max_db": MOBILITY_FLAT_DB,
+                "speed_min_fixes": SPEED_MIN_FIXES,
+                "speed_sustained_m_s": SPEED_SUSTAINED_M_S,
+                "coarse_precision_bits": COARSE_PRECISION_BITS,
             },
             "total": len(out),
             "truncated": len(out) > limit,
@@ -2704,13 +2723,15 @@ class MeshMap:
         e: dict[str, Any], fixes: list[dict[str, Any]], stored: dict[str, Any] | None
     ) -> None:
         """Let a node's positions overrule its signal verdict, strongest first: two fixes further
-        apart than their uncertainties plus POSITION_SLACK_M is mobile; a ground speed above 0
-        is at least drifting; two or more fixes and no speed is stationary at their precision; a
-        position set by hand (LOC_MANUAL) is stationary unless the signal says mobile."""
-        signal = e["verdict"]
+        apart than their uncertainties plus POSITION_SLACK_M is mobile; a sustained ground speed
+        (SPEED_*) with a signal that is not flat is drifting; two or more fixes otherwise are
+        stationary at their precision; a position set by hand (LOC_MANUAL) is stationary unless
+        the signal says mobile. Sets `confidence`, which a ground speed or a fixed role caps."""
+        signal, conf = e["verdict"], e["signal_confidence"]
         e["signal_verdict"] = signal
-        e["basis"] = "signal"
         latest = fixes[-1] if fixes else stored
+        speeds = [f["ground_speed"] for f in fixes if f["ground_speed"] is not None]
+        median = statistics.median(speeds) if speeds else None
         e["position"] = (
             None
             if latest is None
@@ -2719,70 +2740,105 @@ class MeshMap:
                 "latest": latest,
                 "moved_m": None,
                 "allowed_m": None,
-                "max_ground_speed": max(
-                    (f["ground_speed"] for f in fixes if f["ground_speed"] is not None),
-                    default=None,
-                ),
+                "max_ground_speed": max(speeds, default=None),
+                "median_ground_speed": median,
+                "speed_fixes": len(speeds),
             }
         )
-        if latest is None:
-            return
-        pos = e["position"]
-        best: tuple[float, float, float, dict[str, Any], dict[str, Any]] | None = None
-        for i, a in enumerate(fixes):
-            for b in fixes[i + 1 :]:
-                d = haversine_m(a["latitude"], a["longitude"], b["latitude"], b["longitude"])
-                allowed = a["uncertainty_m"] + b["uncertainty_m"] + POSITION_SLACK_M
-                if best is None or d - allowed > best[0]:
-                    best = (d - allowed, d, allowed, a, b)
-        if best is not None:
-            pos["moved_m"], pos["allowed_m"] = round(best[1], 1), round(best[2], 1)
-        spread = max((f["uncertainty_m"] for f in fixes), default=latest["uncertainty_m"])
-        bits = min((f["precision_bits"] or 32 for f in fixes), default=32)
-        at = f"±{spread:g} m" + (f" (precision {bits} bits)" if bits < 32 else " (full precision)")
-        speed = pos["max_ground_speed"]
-        verdict, caveats = signal, [e["caveat"]] if e["caveat"] else []
-        if best is not None and best[0] > 0:
-            _, d, allowed, a, b = best
-            verdict, basis, caveats = "mobile", "position", []
-            e["evidence"].insert(
-                0,
-                f"moved {d:.0f} m between fixes at {iso_ms(a['rx_time_ms'])} and"
-                f" {iso_ms(b['rx_time_ms'])}, beyond the {allowed:.0f} m their precision and GPS"
-                " wander allow",
+        verdict, basis, caveats = signal, "signal", [e["caveat"]] if e["caveat"] else []
+        confidence = conf
+        if latest is not None:
+            pos = e["position"]
+            best: tuple[float, float, float, dict[str, Any], dict[str, Any]] | None = None
+            for i, a in enumerate(fixes):
+                for b in fixes[i + 1 :]:
+                    d = haversine_m(a["latitude"], a["longitude"], b["latitude"], b["longitude"])
+                    allowed = a["uncertainty_m"] + b["uncertainty_m"] + POSITION_SLACK_M
+                    if best is None or d - allowed > best[0]:
+                        best = (d - allowed, d, allowed, a, b)
+            if best is not None:
+                pos["moved_m"], pos["allowed_m"] = round(best[1], 1), round(best[2], 1)
+            spread = max((f["uncertainty_m"] for f in fixes), default=latest["uncertainty_m"])
+            bits = min((f["precision_bits"] or 32 for f in fixes), default=32)
+            at = f"±{spread:g} m" + (
+                f" (precision {bits} bits)" if bits < 32 else " (full precision)"
             )
-        elif speed:
-            basis = "position"
-            verdict = "mobile" if signal == "mobile" else "drifting"
-            where = f"its {len(fixes)} fixes agree to {at}" if len(fixes) > 1 else "it sent one fix"
-            caveats = [
-                f"it reported a ground speed of up to {speed} m/s, but {where}; a still GPS can"
-                " report a small speed"
-            ]
-            e["evidence"].insert(0, f"ground speed up to {speed} m/s")
-        elif len(fixes) > 1:
-            verdict, basis, caveats = "stationary", "position", []
-            e["evidence"].insert(
-                0, f"its {len(fixes)} fixes agree within their precision: stationary to {at}"
-            )
-            if signal in ("drifting", "mobile"):
-                caveats.append(
-                    f"its signal alone says {signal}; movement within {at} cannot be ruled out"
+            coarse = bool(fixes) and bits <= COARSE_PRECISION_BITS
+            if coarse:
+                e["evidence"].insert(
+                    0,
+                    f"precision {bits} bits: its position cannot show movement within its"
+                    f" ±{spread:g} m cell; below that, ground speed is the only position input,"
+                    " and the least reliable",
                 )
-        elif latest["location_source"] == LOC_MANUAL:
-            basis = "location_source"
-            e["evidence"].insert(0, "its position is set by hand (LOC_MANUAL)")
-            if signal == "mobile":
-                caveats.append("its position is set by hand (LOC_MANUAL), a sign it is fixed")
-            else:
-                verdict, caveats = "stationary", []
-                if signal == "drifting":
-                    caveats.append("its signal alone says drifting")
-        else:
-            basis = "signal"
+            speed = pos["max_ground_speed"]
+            sustained = (
+                len(speeds) >= SPEED_MIN_FIXES
+                and median is not None
+                and median > SPEED_SUSTAINED_M_S
+            )
+            told = (
+                f"up to {speed} m/s, median {median:g} m/s over {len(speeds)} fixes"
+                if speeds
+                else ""
+            )
+            if speed and e["signal_flat"]:
+                e["evidence"].insert(0, f"{SPEED_JITTER_NOTE}: {told}")
+            elif speed and not sustained:
+                e["evidence"].insert(
+                    0,
+                    f"ground speed {told}: ignored, not a median above {SPEED_SUSTAINED_M_S:g}"
+                    f" m/s over at least {SPEED_MIN_FIXES} fixes",
+                )
+            if best is not None and best[0] > 0:
+                _, d, allowed, a, b = best
+                verdict, basis, caveats, confidence = "mobile", "position", [], "high"
+                e["evidence"].insert(
+                    0,
+                    f"moved {d:.0f} m between fixes at {iso_ms(a['rx_time_ms'])} and"
+                    f" {iso_ms(b['rx_time_ms'])}, beyond the {allowed:.0f} m their precision and"
+                    " GPS wander allow",
+                )
+            elif sustained and not e["signal_flat"]:
+                e["evidence"].insert(0, f"ground speed {told}")
+                if signal != "mobile":  # a ground speed alone never makes a node mobile
+                    basis, verdict = "position", "drifting"
+                    confidence = "medium" if conf in ("high", "medium") else "low"
+                    caveats = [
+                        f"it reported a ground speed {told}, but its fixes agree to {at}; a still"
+                        " GPS can report a speed"
+                    ]
+            elif len(fixes) > 1:
+                verdict, basis, caveats = "stationary", "position", []
+                e["evidence"].insert(
+                    0, f"its {len(fixes)} fixes agree within their precision: stationary to {at}"
+                )
+                confidence = "medium" if coarse or signal in ("drifting", "mobile") else "high"
+                if signal in ("drifting", "mobile"):
+                    caveats.append(
+                        f"its signal alone says {signal}; movement within {at} cannot be ruled out"
+                    )
+            elif latest["location_source"] == LOC_MANUAL:
+                basis = "location_source"
+                confidence = "low" if conf == "low" else "medium"
+                e["evidence"].insert(0, "its position is set by hand (LOC_MANUAL)")
+                if signal == "mobile":
+                    caveats.append("its position is set by hand (LOC_MANUAL), a sign it is fixed")
+                else:
+                    verdict, caveats = "stationary", []
+                    if signal == "drifting":
+                        caveats.append("its signal alone says drifting")
+        if basis == "signal" and verdict == "drifting" and e["role_hint"] == "fixed":
+            caveats.append(FIXED_ROLE_NOTE)
+            confidence = "medium" if conf == "high" else conf
         if basis != "signal" and e["role_hint"] == "fixed" and verdict != "stationary":
             caveats.append(f"its role ({e['role_name']}) suggests a fixed node")
-        e.update(verdict=verdict, basis=basis, caveat="; ".join(caveats) or None)
+        e.update(
+            verdict=verdict,
+            basis=basis,
+            confidence=confidence,
+            caveat="; ".join(caveats) or None,
+        )
 
     def _mobility_entry(
         self,
@@ -2885,7 +2941,7 @@ class MeshMap:
         role = describe["role_name"]
         if role in FIXED_ROLES:
             evidence.append(f"role {role} suggests a fixed node")
-            if verdict in ("drifting", "mobile"):
+            if verdict == "mobile":  # drifting: FIXED_ROLE_NOTE, when the signal decides it
                 caveats.append(f"its role ({role}) suggests a fixed node")
         last_ms = max(r["rx_time_ms"] for r in frames)
         silent = None if end is None else round((end - last_ms) / 3_600_000, 2)
@@ -2933,6 +2989,11 @@ class MeshMap:
             "trend_change_db": trend_change,
             "trend_r2": r2,
             "drift_db": drift,
+            "signal_flat": drift is not None
+            and r2 is not None
+            and len(counted) >= MOBILITY_FLAT_MIN_BUCKETS
+            and r2 < MOBILITY_FLAT_R2
+            and drift <= MOBILITY_FLAT_DB,
             "hops_used": {
                 "packets": len(per_packet),
                 "values": sorted(set(per_packet)),

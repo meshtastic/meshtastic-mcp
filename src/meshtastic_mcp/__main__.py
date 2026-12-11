@@ -834,8 +834,8 @@ def _meshmap_text(cmd: str, r: dict) -> None:
     elif cmd == "mobility":
         for e in r["nodes"]:
             spread = "-" if e["spread_db"] is None else f"{e['spread_db']:g} dB"
-            conf = e["signal_confidence"]
-            sure = f" ({conf} confidence)" if conf and e["basis"] == "signal" else ""
+            conf = e["confidence"]
+            sure = f" ({conf} confidence)" if conf else ""
             print(
                 f"  {e['id']:<12} {e['short_name'] or '':<6} {e['verdict'].upper():<10} "
                 f"by {e['basis']}{sure}  {e['metric']} spread {spread}  frames {e['frames']}  "
