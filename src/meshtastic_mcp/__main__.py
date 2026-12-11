@@ -767,6 +767,12 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 )
             elif k["kind"] == "mqtt":
                 print(f"  {k['source']} ~> {k['target']}  mqtt  count {k['count']}  ({k['note']})")
+            elif k["kind"] == "observed":
+                print(
+                    f"  {k['source']} .> {k['target']}  observed {k['count']}  "
+                    f"snr {_fmt_snr(k['snr'])}  reverse {_fmt_snr(k['reverse_snr'])}"
+                    f"  {_fmt_km(k['distance_m'], k['distance_uncertainty_m'])}"
+                )
             else:
                 print(
                     f"  {k['source']} => {k['target']}  count {k['count']}  hops {k['hops_used']}"

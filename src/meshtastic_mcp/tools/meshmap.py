@@ -253,14 +253,18 @@ def meshmap_topology(
     relay byte, id `relay:0xNN`, with `candidates`); origin (heard only through relays);
     mqtt_only (heard only through an MQTT gateway; an `mqtt` link with `count` packets runs
     to each entry point it came through, `gateway` false and its `note` meaning the gateway,
-    or upstream of it). Every node lists `mqtt_gateways`.
+    or upstream of it); route_only (known only from traceroute routes we overheard). Every node
+    lists `mqtt_gateways`.
     `neighbour` links run neighbour -> self with inbound `snr`, `outbound_snr` (how it heard
     us, from traceroutes), `frames` (everything heard from it: its own direct frames plus relays),
     `self_echoes`, and for a byte that may be two nodes `possible_collision`,
     `collision_proven` and `repeat_in_packet` (the byte relayed one packet twice),
     `candidates`, `snr_clusters`, `split` and `outlier_frames` (copies outside the main
     cluster, left out of `snr`); `path` links run origin -> neighbour with `count` and the
-    `hops_used` seen. Each node has `position` (its latest, else null; ours is our NodeDB
+    `hops_used` seen; `observed` links run hop -> next hop in a traceroute we overheard,
+    neither end ours: `count` measurements (once per trip and direction), `snr` as the
+    target measured it, `reverse_snr` (the opposite direction's), `first_seen_ms` and
+    `last_seen_ms`. Each node has `position` (its latest, else null; ours is our NodeDB
     row's) to place it on a map; each link has `distance_m` and `distance_uncertainty_m`
     between its ends where both have one, `distance_note` "same or adjacent precision cell"
     when the uncertainty is at least the distance, and `position_source` per end.
@@ -269,11 +273,11 @@ def meshmap_topology(
     Returns `{window_start_ms, window_end_ms, node_counts, nodes: [{id, nodenum, kind, self,
     role_name, hw_model_name, long_name, short_name, nodedb_last_heard_ms, frames_originated,
     pre_2_3, origin_hops, position, mqtt_gateways}], links: [{source, target, kind, frames,
-    direct_frames,
-    relayed_frames, self_echoes, outlier_frames, via_mqtt_copies, possible_collision,
-    collision_proven, relay_byte, candidates, repeat_in_packet, snr_clusters, split, snr,
-    outbound_snr, count, gateway, note, hops_used, distance_m, distance_uncertainty_m,
-    distance_note, position_source}], notes}`.
+    direct_frames, relayed_frames, self_echoes, outlier_frames, via_mqtt_copies,
+    possible_collision, collision_proven, relay_byte, candidates, repeat_in_packet,
+    snr_clusters, split, snr, outbound_snr, reverse_snr, count, first_seen_ms, last_seen_ms,
+    gateway, note, hops_used, distance_m, distance_uncertainty_m, distance_note,
+    position_source}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601

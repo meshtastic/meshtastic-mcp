@@ -1781,6 +1781,32 @@ class MeshMap:
                 prev = node
         return out
 
+    def _observed(self, w: Window) -> dict[tuple[int, int], list[tuple[float | None, int]]]:
+        """Links between other nodes from the traceroutes we overheard: `{(prev, node):
+        [(snr_db, rx_time_ms)]}`, each the SNR `node` measured hearing `prev`. Both ends are
+        full node numbers, neither ours (our own links are measured directly); a hop left
+        unknown (NULL) breaks the chain on both its sides. Each (trip, direction, prev, node)
+        counts once, as in `_outbound`. A to-and-back pair stays two entries."""
+        out: dict[tuple[int, int], list[tuple[float | None, int]]] = defaultdict(list)
+        seen: set[tuple[Any, ...]] = set()
+        for path in self._paths(w):
+            prev = path["origin"]
+            for hop in path["hops"]:
+                node = hop["nodenum"]
+                key = (path["trip"], path["direction"], prev, node)
+                if (
+                    prev is not None
+                    and node is not None
+                    and prev != node
+                    and prev not in self.our_nodes
+                    and node not in self.our_nodes
+                    and key not in seen
+                ):
+                    seen.add(key)
+                    out[(prev, node)].append((hop["snr_db"], path["rx_time_ms"]))
+                prev = node
+        return out
+
     def _repeats(self, w: Window) -> dict[int, dict[str, Any]]:
         """`{relay_byte: {packets, examples}}` for each byte that relayed one packet twice.
 
@@ -2301,6 +2327,22 @@ class MeshMap:
                         "gateway": through["gateways"][gw]["gateway_packets"] > 0,
                         "note": through["gateways"][gw]["note"],
                     }
+
+        observed = self._observed(w)
+        for (a, b), samples in observed.items():
+            # Measured by b hearing a, in a traceroute neither of our nodes took part in.
+            src, dst = real(a, "route_only"), real(b, "route_only")
+            back = observed.get((b, a), [])
+            links[(src, dst, "observed")] = {
+                "source": src,
+                "target": dst,
+                "kind": "observed",
+                "count": len(samples),
+                "snr": stats([v for v, _ in samples if v is not None]),
+                "reverse_snr": stats([v for v, _ in back if v is not None]),
+                "first_seen_ms": min(t for _, t in samples),
+                "last_seen_ms": max(t for _, t in samples),
+            }
 
         for (node, us_num), snrs in self._outbound(w).items():
             heard = links.get((node_id(node) or "", node_id(us_num) or "", "neighbour"))
@@ -4010,8 +4052,15 @@ class MeshMap:
 
 SELF_ID = "self"
 # Graph node kinds, strongest first: a node seen as more than one keeps the stronger kind.
-_KIND_RANK = {"self": 0, "neighbour": 1, "ambiguous_neighbour": 2, "origin": 3, "mqtt_only": 4}
-_LINK_RANK = {"neighbour": 0, "path": 1, "mqtt": 2}
+_KIND_RANK = {
+    "self": 0,
+    "neighbour": 1,
+    "ambiguous_neighbour": 2,
+    "origin": 3,
+    "mqtt_only": 4,
+    "route_only": 5,
+}
+_LINK_RANK = {"neighbour": 0, "path": 1, "mqtt": 2, "observed": 3}
 
 # Which rx_frame rows an analysis reads. Every LoRa copy our radio heard is last-hop RF
 # evidence: its relay byte, SNR and RSSI were measured on the hop to us (_RF_LAST_HOP). A copy

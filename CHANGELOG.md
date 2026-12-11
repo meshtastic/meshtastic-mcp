@@ -115,6 +115,12 @@ All notable changes are documented here. Format loosely follows
   via-MQTT copy `nonstandard_hops`. `mqtt_only` now also requires that NodeDB never heard the node
   over RF; `meshmap_nodes` and `meshmap_topology` add `mqtt_gateways`, and topology draws
   `mqtt_only` nodes behind their entry point with `mqtt` links.
+- **MeshMap observed links** - `meshmap_topology` adds `observed` links between other nodes
+  from the traceroutes we overheard: each route hop's SNR as measured by that hop hearing the
+  previous one, counted once per trip and direction however many copies repeat it, with SNR
+  statistics, first and last seen, and the opposite direction's SNR as `reverse_snr`. Hops
+  with our node at either end and unknown hops are left out. Nodes known only from such
+  routes are kind `route_only`.
 
 ### Fixed
 - **`capture_display` on 480x320 TFTs** - a BaseUI mono frame may be up to 65535 bytes, the

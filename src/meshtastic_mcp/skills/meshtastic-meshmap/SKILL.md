@@ -122,7 +122,9 @@ and ISO. Lists are capped by `limit`; check `truncated`.
 ### Network map
 `meshmap_topology()` returns `{nodes, links}` ready for a graph: colour neighbour links by
 inbound `snr` mean and compare with `outbound_snr` (how the neighbour heard us) for
-asymmetric links; draw `path` links origin → neighbour weighted by `count`. Show
+asymmetric links; draw `path` links origin → neighbour weighted by `count`, and `observed`
+links (other nodes hearing each other in traceroutes we overheard: `snr` as the target
+measured it, `reverse_snr` the other way) between neighbours. Show
 `ambiguous_neighbour` nodes as unconfirmed, with their `candidates`. For the full set of
 directed links with evidence, `meshmap_links(limit=1000)`; draw `relay` links only when `src`
 is set, and treat an edge with a handful of samples as unconfirmed.

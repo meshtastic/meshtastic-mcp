@@ -51,7 +51,7 @@ authorizer that allows only SELECT; a live database in WAL mode reads while mesh
 | `meshmap_links` | `meshmap links` | Directed links with evidence `direct` (sender heard with no hops taken), `relay` (last relay of a relayed frame, named by its relay byte) or `traceroute` (consecutive route hops), each with sample count and SNR. |
 | `meshmap_relays` | `meshmap relays` | One entry per relay byte: candidate nodes and roles, collision evidence, copies split into first (and sole), redundant (and redundant after a strong copy) and self echoes, matched CRC-failed copies (`corrupt_copies`), median delay behind the first copy, SNR, hop limit left, airtime of all and of redundant copies. |
 | `meshmap_traceroutes` | `meshmap traceroutes` | Traceroutes grouped by trip (requester and request id): answered or not, copies heard, forward and return routes with the SNR at each hop, unknown hops marked. `per_copy` (`--per-copy`) adds every copy. |
-| `meshmap_topology` | `meshmap topology` | A graph: `nodes` (kind `self`, `neighbour`, `ambiguous_neighbour`, `origin`, with role, hardware and names) and `links` (`neighbour` → self with inbound SNR, outbound SNR, frame counts, self echoes and collision evidence; `path` origin → neighbour with count and hops used), each node's latest `position` and each link's `distance_m` where both ends are placed. |
+| `meshmap_topology` | `meshmap topology` | A graph: `nodes` (kind `self`, `neighbour`, `ambiguous_neighbour`, `origin`, `mqtt_only`, `route_only`, with role, hardware and names) and `links` (`neighbour` → self with inbound SNR, outbound SNR, frame counts, self echoes and collision evidence; `path` origin → neighbour with count and hops used; `observed` hop → hop between two other nodes, from traceroutes we overheard, with SNR), each node's latest `position` and each link's `distance_m` where both ends are placed. |
 | `meshmap_link_quality` | `meshmap link-quality` | One entry per neighbour heard transmitting, best first: SNR and RSSI statistics, saturation, margin over the decode floor, copies below the nominal floor, direct delivery, outbound SNR and asymmetry, distance from us and free-space path loss beside the median RSSI. |
 | `meshmap_noise_floor` | `meshmap noise-floor` | RSSI − SNR over weak copies, overall and per time bucket. `snr_below` (default −3 dB, CLI `--snr-below`) and `bucket_s` (default 3600, 60-604800, CLI `--bucket-s`). |
 | `meshmap_mobility` | `meshmap mobility` | Per neighbour heard transmitting, a verdict `stationary`, `drifting`, `mobile` or `unknown` with its evidence, caveat and the window it covers: bucket median SNR (RSSI when saturated), spread, trend and drift, the verdict's confidence, the hops and relays its own packets took, and its role. `bucket_s` (default 3600, CLI `--bucket-s`). See Mobility. |
@@ -216,6 +216,16 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   that never relayed a copy attributed to it. A neighbour link's `outbound_snr` is the SNR a traceroute hop recorded
   at that neighbour right after our node: how it heard us. Without a session row our node is
   the placeholder `self`.
+  An `observed` link runs from one route hop to the next in a traceroute we overheard (another
+  node's): `target` heard `source` at the SNR the route records, so it is a link between two
+  other nodes we never measured ourselves. Both ends are full node numbers from the route
+  (the origin, or a hop); a hop with our node at either end is left out (our own links are
+  measured directly), and an unknown (NULL) hop links to nothing on either side. Each (trip,
+  direction, previous hop, node) counts once, however many copies repeat it. `count` gives
+  those measurements, `snr` their statistics (null when every SNR was unknown),
+  `first_seen_ms` and `last_seen_ms`. Each direction is its own link; `reverse_snr` is the
+  opposite direction's `snr`, for asymmetry. A node known only from such routes is kind
+  `route_only`. CLI: `source .> target  observed N  snr ...  reverse ...`.
 - **Trip**: one traceroute request (its requester and packet id) and the replies to it, which
   carry that id as `request_id`. `answered` is true when we heard a reply copy. `forward` is
   the fullest route seen from the requester to the destination: a reply's, which carries the

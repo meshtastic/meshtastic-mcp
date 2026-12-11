@@ -1390,6 +1390,109 @@ def test_doctor_reports_the_schema_and_says_how_to_recollect_a_pre_release_db(
 # ---------- topology ------------------------------------------------------------
 
 
+# ---------- observed links ------------------------------------------------------
+#
+# Traceroutes other nodes ran, overheard. OA traceroutes OR (packet 0x600), its copies relayed
+# to us by OP (relay byte 0x02, so OP is a neighbour). Every copy repeats the hops measured so
+# far, and each hop's SNR is the one that node measured hearing the previous one:
+# - 0x600, copy 1: route [OP +6.5]; copy 2: route [OP +6.5, OQ -2.0].
+# - 0x601, OR's reply: forward route [OP +6.5, OQ -2.0, OR +1.5] (OR's own SNR hearing OQ)
+#   and return route [OQ +7.25]: OR -> OQ, the opposite way to OQ -> OR.
+# - 0x602, a second trip from OA: route [OP +3.0].
+# - 0x701, OP's reply to our own traceroute: its forward route [OP +5.0] is OP hearing us.
+# - 0x603, a request of OA's we relayed: route [US +10.0, OP +4.0].
+# - 0x604: route [unknown, OQ +7.5]: a relay that did not add itself.
+# OQ never transmits to us: it is known only from the routes.
+
+OA, OP, OQ, OR = 0x0B0B0001, 0x0B0B0002, 0x0B0B0003, 0x0B0B0004
+
+
+def _observed_db(path: Path) -> Path:
+    def tr(dt, sender, dest, pid, hl):
+        return (dt, sender, dest, pid, 3, hl, 0x02, 1.0, -100, 40, 1, 70)
+
+    frames = [
+        tr(50_000, OA, OR, 0x600, 2),
+        tr(51_000, OA, OR, 0x600, 1),
+        tr(52_000, OR, OA, 0x601, 1),
+        tr(53_000, OA, OR, 0x602, 2),
+        tr(54_000, OP, US, 0x701, 2),
+        tr(55_000, OA, OR, 0x603, 1),
+        tr(56_000, OA, OR, 0x604, 1),
+    ]
+    hops = [
+        (50_000, OA, 0x600, 0, 0, OP, 26),
+        (51_000, OA, 0x600, 0, 0, OP, 26),
+        (51_000, OA, 0x600, 0, 1, OQ, -8),
+        (52_000, OR, 0x601, 0, 0, OP, 26),
+        (52_000, OR, 0x601, 0, 1, OQ, -8),
+        (52_000, OR, 0x601, 0, 2, OR, 6),
+        (52_000, OR, 0x601, 1, 0, OQ, 29),
+        (53_000, OA, 0x602, 0, 0, OP, 12),
+        (54_000, OP, 0x701, 0, 0, OP, 20),
+        (55_000, OA, 0x603, 0, 0, US, 40),
+        (55_000, OA, 0x603, 0, 1, OP, 16),
+        (56_000, OA, 0x604, 0, 0, None, None),
+        (56_000, OA, 0x604, 0, 1, OQ, 30),
+    ]
+    reports = [
+        (50_000, OA, OR, 0x600, 0),
+        (51_000, OA, OR, 0x600, 0),
+        (52_000, OR, OA, 0x601, 0x600),
+        (53_000, OA, OR, 0x602, 0),
+        (54_000, OP, US, 0x701, 0x700),
+        (55_000, OA, OR, 0x603, 0),
+        (56_000, OA, OR, 0x604, 0),
+    ]
+    nodes = [(US, ROLE_CLIENT, 43), *((n, ROLE_CLIENT, 9) for n in (OA, OP, OQ, OR))]
+    return _build(path, frames=frames, nodes=nodes, hops=hops, reports=reports)
+
+
+def test_overheard_traceroutes_give_observed_links_between_other_nodes(tmp_path) -> None:
+    """Guards the observed links: each pair of full node numbers in an overheard route is a
+    link from the previous hop to the node that measured it. OA -> OP counts once per trip
+    (6.5 dB from 0x600, which three copies repeat, and 3.0 dB from 0x602); OQ -> OR and the
+    return route's OR -> OQ stay two links, each carrying the other as reverse_snr. Hops with
+    our node at either end are left out (our own links are measured directly), and an unknown
+    hop links to nothing on either side. OQ, known only from routes, is route_only."""
+    with meshmap.open_db(_observed_db(tmp_path / "o.db")) as db:
+        r = db.topology()
+    ids = {n: meshmap.node_id(n) for n in (OA, OP, OQ, OR)}
+    got = {(k["source"], k["target"]): k for k in r["links"] if k["kind"] == "observed"}
+    assert set(got) == {
+        (ids[OA], ids[OP]),
+        (ids[OP], ids[OQ]),
+        (ids[OQ], ids[OR]),
+        (ids[OR], ids[OQ]),
+    }
+    oa_op = got[(ids[OA], ids[OP])]
+    assert (oa_op["count"], oa_op["snr"]) == (
+        2,
+        {"n": 2, "mean": 4.75, "median": 4.75, "min": 3.0, "max": 6.5},
+    )
+    assert (oa_op["first_seen_ms"], oa_op["last_seen_ms"]) == (T0 + 50_000, T0 + 53_000)
+    assert oa_op["reverse_snr"] is None
+    assert got[(ids[OP], ids[OQ])]["count"] == 1  # copy 2 and the reply repeat it
+    there, back = got[(ids[OQ], ids[OR])], got[(ids[OR], ids[OQ])]
+    assert (there["snr"]["median"], there["reverse_snr"]["median"]) == (1.5, 7.25)
+    assert (back["snr"]["median"], back["reverse_snr"]["median"]) == (7.25, 1.5)
+    kinds = {n["id"]: n["kind"] for n in r["nodes"]}
+    assert (kinds[ids[OQ]], kinds[ids[OP]], kinds[ids[OA]]) == ("route_only", "neighbour", "origin")
+    assert r["node_counts"]["route_only"] == 1
+
+
+def test_cli_prints_observed_links(tmp_path, capsys) -> None:
+    """Guards `meshmap topology`: an observed link prints with its direction, count, SNR and
+    the reverse direction's SNR."""
+    from meshtastic_mcp import __main__ as cli
+
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "topology", "--db", str(_observed_db(tmp_path / "o.db"))])
+    out = capsys.readouterr().out
+    assert "  !0b0b0003 .> !0b0b0004  observed 1  snr +1.5 dB (n=1)  reverse +7.2 dB (n=1)" in out
+    assert "  !0b0b0001 .> !0b0b0002  observed 2  snr +4.8 dB (n=2)  reverse -" in out
+
+
 def test_topology_places_self_neighbours_ambiguous_relays_and_origins(mm_db) -> None:
     with meshmap.open_db(mm_db) as db:
         r = db.topology()
@@ -1410,6 +1513,7 @@ def test_topology_places_self_neighbours_ambiguous_relays_and_origins(mm_db) -> 
         "ambiguous_neighbour": 1,
         "origin": 2,
         "mqtt_only": 0,
+        "route_only": 0,
     }
     assert nodes["!cd9e2dda"]["self"] is True
     assert nodes["relay:0xc3"]["candidates"] == ["!444400c3", "!555500c3"]

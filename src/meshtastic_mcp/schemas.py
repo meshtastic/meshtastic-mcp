@@ -912,8 +912,11 @@ class MeshmapGraphNode(TypedDict):
     nodenum: int | None
     node_id: str | None
     kind: Annotated[
-        Literal["self", "neighbour", "ambiguous_neighbour", "origin", "mqtt_only"],
-        Field(description="mqtt_only: heard only through an MQTT gateway, drawn behind it"),
+        Literal["self", "neighbour", "ambiguous_neighbour", "origin", "mqtt_only", "route_only"],
+        Field(
+            description="mqtt_only: heard only through an MQTT gateway, drawn behind it;"
+            " route_only: known only from traceroute routes we overheard"
+        ),
     ]
     self: bool
     role: int | None
@@ -945,8 +948,11 @@ class MeshmapGraphLink(TypedDict):
     source: str
     target: str
     kind: Annotated[
-        Literal["neighbour", "path", "mqtt"],
-        Field(description="mqtt: an mqtt_only origin to the gateway entry point it came through"),
+        Literal["neighbour", "path", "mqtt", "observed"],
+        Field(
+            description="mqtt: an mqtt_only origin to the gateway entry point it came through;"
+            " observed: the target heard the source in a traceroute we overheard, neither ours"
+        ),
     ]
     frames: NotRequired[
         Annotated[
@@ -971,13 +977,29 @@ class MeshmapGraphLink(TypedDict):
     snr: NotRequired[
         Annotated[
             MeshmapStats | None,
-            Field(description="inbound at our radio; main SNR cluster only when not split"),
+            Field(
+                description="neighbour: inbound at our radio, main SNR cluster only when not"
+                " split; observed: as the target measured it in the routes, null if unknown"
+            ),
         ]
     ]
+    reverse_snr: NotRequired[
+        Annotated[
+            MeshmapStats | None,
+            Field(description="observed: the opposite direction's snr, null when not observed"),
+        ]
+    ]
+    first_seen_ms: NotRequired[int]
+    last_seen_ms: NotRequired[int]
     outbound_snr: NotRequired[
         Annotated[MeshmapStats | None, Field(description="how the neighbour heard us")]
     ]
-    count: NotRequired[int]
+    count: NotRequired[
+        Annotated[
+            int,
+            Field(description="path, mqtt: packets; observed: measurements, one per trip way"),
+        ]
+    ]
     gateway: NotRequired[
         Annotated[
             bool,
