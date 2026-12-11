@@ -21,7 +21,7 @@ Subcommands:
   info PORT [--json]                        firmware version / region / node info
   nodes PORT [--json]                       mesh peers visible to this node
   meshmap summary|nodes|links|relays|traceroutes|topology|link-quality|noise-floor|packet|
-          redundancy|query|snapshot [--db PATH] [--since T] [--until T] [--json]
+          redundancy|corrupt|query|snapshot [--db PATH] [--since T] [--until T] [--json]
                                             analyse meshtasticd's MeshMap database
 
 Examples:
@@ -674,6 +674,7 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 f"first {e['first_copies']} (sole {e['sole_copies']})  "
                 f"redundant {e['redundant_copies']} (after strong "
                 f"{e['redundant_after_strong']})  self {e['self_echoes']}  "
+                f"corrupt {e['corrupt_copies']}  "
                 f"airtime {e['airtime_ms']} ms (redundant {e['redundant_airtime_ms']}){flag}"
             )
     elif cmd == "topology":
@@ -754,6 +755,40 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                     continue
                 hops = " ".join(h["node_id"] or "?" for h in route["hops"])
                 print(f"  {t['packet_id']} {way:<7} {route['origin_id']} {hops}")
+    elif cmd == "corrupt":
+        t, p = r["tiers"], r["patterns"]
+        print(
+            f"  matched {t['matched']}  unverified {t['unverified']}  header errors "
+            f"{t['header_error']}  no bytes {t['no_bytes']}"
+        )
+        print(
+            f"  burst {p['burst']}  scattered {p['scattered']}  mixed {p['mixed']}  "
+            f"clean {p['clean']}  same-packet colliders {r['same_packet_colliders']}"
+        )
+        if r["near_misses_by_relay_byte"]:
+            print(f"  near misses by relay byte: {r['near_misses_by_relay_byte']}")
+        for b in r["buckets"]:
+            print(
+                f"  {b['start_iso']}  corrupt {b['corrupt']}  good {b['good']}  "
+                f"ratio {b['corrupt_ratio']}"
+            )
+        for f in r["frames"]:
+            if f["tier"] == "matched":
+                blocks = ",".join(str(b["block"]) for b in f["blocks"])
+                print(
+                    f"  {f['rx_time_iso']}  {f['sender_id']} {f['packet_id_hex']}  "
+                    f"{f['error_bits']} bits (header {f['header_error_bits']})  blocks [{blocks}]  "
+                    f"{f['pattern'] or '?'}  relay 0x{f['relay_byte']:02x}"
+                    f"{' NEAR MISS' if f['near_miss'] else ''}  collider {f['collider'] or '-'}"
+                )
+            else:
+                m = f["maybe"]
+                who = f"{m['from_id']}? {m['packet_id_hex']}?" if m else "?"
+                failed = [k for k, v in f["checks"].items() if v is not True]
+                print(
+                    f"  {f['rx_time_iso']}  unverified ({f['reason']})  {who}  "
+                    f"failed checks: {', '.join(failed) or 'none'}"
+                )
     elif cmd == "query":
         print("\t".join(r["columns"]))
         for row in r["rows"]:
@@ -761,7 +796,9 @@ def _meshmap_text(cmd: str, r: dict) -> None:
     else:
         _print_result(r, as_json=False)
     if r.get("truncated"):
-        listed = {"redundancy": "packet_list", "link_quality": "links"}.get(cmd, cmd)
+        listed = {"redundancy": "packet_list", "link_quality": "links", "corrupt": "frames"}.get(
+            cmd, cmd
+        )
         shown = r.get("row_count") or len(r.get(listed, []))
         print(f"(showing {shown} of {r.get('total', 'more')}; raise --limit)")
 
@@ -790,6 +827,18 @@ def _cmd_meshmap(args) -> int:
         elif cmd == "noise_floor":
             result = mm.run(
                 lambda m: m.noise_floor(args.since, args.until, args.snr_below, args.bucket_s),
+                args.db,
+            )
+        elif cmd == "corrupt":
+            result = mm.run(
+                lambda m: m.corrupt(
+                    args.since,
+                    args.until,
+                    args.limit,
+                    args.match_window_s,
+                    args.max_error_fraction,
+                    args.bucket_s,
+                ),
                 args.db,
             )
         else:
@@ -1032,6 +1081,7 @@ def main(argv=None) -> None:
         ("noise-floor", "RSSI - SNR over weak copies, per time bucket"),
         ("packet", "every copy of one packet"),
         ("redundancy", "copies per packet: how much was repeats"),
+        ("corrupt", "CRC-failed frames: matched packet, error bits and blocks, colliders"),
         ("query", "run one SELECT"),
         ("snapshot", "copy the database to a new file"),
     ):
@@ -1049,6 +1099,7 @@ def main(argv=None) -> None:
             "link-quality",
             "noise-floor",
             "redundancy",
+            "corrupt",
         ):
             m.add_argument(
                 "--since",
@@ -1056,11 +1107,33 @@ def main(argv=None) -> None:
                 " ISO 8601 (no zone = UTC), or epoch ms",
             )
             m.add_argument("--until", help="window end, same forms")
-        if name in ("nodes", "links", "relays", "traceroutes", "link-quality", "redundancy"):
+        if name in (
+            "nodes",
+            "links",
+            "relays",
+            "traceroutes",
+            "link-quality",
+            "redundancy",
+            "corrupt",
+        ):
             m.add_argument("--limit", type=int, default=50, help="most entries (1-1000)")
         if name == "noise-floor":
             m.add_argument(
                 "--snr-below", type=float, default=-3.0, help="use copies below this SNR (dB)"
+            )
+            m.add_argument("--bucket-s", type=int, default=3600, help="bucket width in seconds")
+        if name == "corrupt":
+            m.add_argument(
+                "--match-window-s",
+                type=float,
+                default=60.0,
+                help="seconds either side to look for good copies",
+            )
+            m.add_argument(
+                "--max-error-fraction",
+                type=float,
+                default=0.125,
+                help="most error bits a match may have, as a share of the bits compared",
             )
             m.add_argument("--bucket-s", type=int, default=3600, help="bucket width in seconds")
         if name == "packet":

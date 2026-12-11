@@ -1,7 +1,7 @@
 ---
 name: meshtastic-meshmap
 license: GPL-3.0-only
-description: Analyse the passive mesh capture meshtasticd's MeshMap module records (meshmap.db) through the meshtastic-mcp `meshmap_*` tools or the `meshtastic-mcp meshmap` CLI. Use when asked who hears whom, how reliable a link is, which relays or ROUTER-role nodes spend airtime on redundant rebroadcasts, where traceroutes show unknown hops, which senders run pre-2.3 firmware, or for any question answered from a MeshMap database.
+description: Analyse the passive mesh capture meshtasticd's MeshMap module records (meshmap.db) through the meshtastic-mcp `meshmap_*` tools or the `meshtastic-mcp meshmap` CLI. Use when asked who hears whom, how reliable a link is, which relays or ROUTER-role nodes spend airtime on redundant rebroadcasts, where traceroutes show unknown hops, which senders run pre-2.3 firmware, why frames fail CRC (collisions or weak links), or for any question answered from a MeshMap database.
 ---
 
 # MeshMap analysis
@@ -19,7 +19,7 @@ meshtastic-mcp.
 2. Not found or permission denied: pass `db=` (a file or its directory), set
    `MESHTASTIC_MCP_MESHMAP_DB`, or take a copy: `meshmap_snapshot()` (or
    `sudo sqlite3 /var/lib/meshtasticd/meshmap.db '.backup /tmp/meshmap.db'`) and pass its path.
-3. Prefer the CLI from a shell (no schema tokens): `meshtastic-mcp meshmap summary|nodes|links|relays|traceroutes|topology|link-quality|noise-floor|packet|redundancy|query|snapshot [--db PATH] [--since T] [--until T] [--json]`.
+3. Prefer the CLI from a shell (no schema tokens): `meshtastic-mcp meshmap summary|nodes|links|relays|traceroutes|topology|link-quality|noise-floor|packet|redundancy|corrupt|query|snapshot [--db PATH] [--since T] [--until T] [--json]`.
 
 Windows: `since` / `until` take `-2h`, `-30m`, `-1d` (counted back from the newest frame, not
 from now, so a copy analysed later still has a window; on the CLI write `--since=-2h` or
@@ -70,12 +70,17 @@ and ISO. Lists are capped by `limit`; check `truncated`.
 - **Pre-2.3 senders** send no hop start: their `hop_starts` holds null, their copies have no
   hop, relay or next-hop fields, and they never count as direct or relayed.
 - **Decode state**: `decoded` 0 = no channel of ours matched, 1 = decoded, 2 = channel hash
-  matched but decryption or decoding failed. The radio drops CRC failures before MeshMap logs
-  them, so a sender with `all_undecoded` (no copy decoded via any relay) has a channel or key
+  matched but decryption or decoding failed. CRC failures go to `rx_corrupt`, never
+  `rx_frame`, so a sender with `all_undecoded` (no copy decoded via any relay) has a channel or key
   we do not share, or sends PKI direct messages; it is not a weak link.
 - **Traceroute size varies by copy.** RouteDiscovery SNR lists are `int32`, so every
   negative SNR costs 10 bytes on the wire. Copies of one traceroute differ in size as hops
   are added; a size jump is not a payload change.
+- **CRC-failed frames are untrusted.** `rx_corrupt` holds frames that failed the LoRa CRC.
+  Only `meshmap_corrupt` reads them, and nothing in one counts unless a good copy confirms
+  its packet (tier `matched`). An `unverified` frame's header is a guess (`maybe`), whatever
+  its `checks` say; never count it as a node, link or relay. A database written before
+  MeshMap kept these frames has no `rx_corrupt` table and no `rx_frame.payload`.
 - **Unknown hops** (null node) are relays that forwarded without adding themselves, usually
   firmware too old to. They never form a link.
 
@@ -122,6 +127,16 @@ redundant fraction means it rebroadcasts on top of others; low `hop_limit_left` 
 forwards packets that have already travelled far. Some redundancy is normal; compare against
 the other relays heard over the same window, and confirm an ambiguous relay byte before
 naming a node.
+
+### Lost frames: collisions or weak links?
+`meshmap_corrupt()` matches each CRC-failed frame to its packet by comparing its bits with
+good copies (relays rebroadcast the encrypted payload unchanged), then maps the error bits to
+LoRa blocks and times. Read `patterns`: a `burst` (errors in consecutive blocks) suggests a
+collision and `colliders` lists the copies heard that started near the first error;
+`collider: same_packet` is another relay rebroadcasting the same packet (a relay storm).
+`scattered` single-bit errors suggest a weak link. `near_misses_by_relay_byte` counts copies
+from relays whose transmission of that packet never arrived intact. `buckets` gives the
+corrupt-to-good ratio per hour; a rising ratio is congestion or interference.
 
 ### Unknown hops and old firmware
 - `meshmap_traceroutes(unknown_only=True)` lists the routes with unknown hops; the node on

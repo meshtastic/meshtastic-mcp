@@ -225,6 +225,7 @@ from .tools.local_model import local_model_status as local_model_status
 from .tools.local_model import summarize_window as summarize_window
 from .tools.local_model import triage_window as triage_window
 from .tools.local_model import vision_oracle as vision_oracle
+from .tools.meshmap import meshmap_corrupt as meshmap_corrupt
 from .tools.meshmap import meshmap_link_quality as meshmap_link_quality
 from .tools.meshmap import meshmap_links as meshmap_links
 from .tools.meshmap import meshmap_nodes as meshmap_nodes
@@ -509,6 +510,7 @@ _READ_ONLY: set[str] = {
     "meshmap_noise_floor",
     "meshmap_packet",
     "meshmap_redundancy",
+    "meshmap_corrupt",
     "meshmap_query",
     "meshmap_snapshot",
     "ble_sniff_poll",  # reads capture-job state + parses the pcap on disk
@@ -790,6 +792,7 @@ _TITLE_OVERRIDES: dict[str, str] = {
     "meshmap_noise_floor": "MeshMap Noise Floor",
     "meshmap_packet": "MeshMap Packet Copies",
     "meshmap_redundancy": "MeshMap Redundancy",
+    "meshmap_corrupt": "MeshMap CRC-Failed Frames",
     "meshmap_query": "MeshMap SQL Query",
     "meshmap_snapshot": "MeshMap Snapshot",
     "ble_sniff_start": "BLE Capture (Async Start)",

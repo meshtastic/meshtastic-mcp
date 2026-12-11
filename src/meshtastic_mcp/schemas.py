@@ -625,6 +625,10 @@ class MeshmapRelay(TypedDict):
         int, Field(description="redundant copies after one at 0 dB SNR or better")
     ]
     self_echoes: Annotated[int, Field(description="copies of our own packets")]
+    corrupt_copies: Annotated[
+        int,
+        Field(description="CRC-failed relayed copies via this byte that a good copy matched"),
+    ]
     redundant_fraction: float | None
     median_delay_ms: Annotated[
         float | None, Field(description="redundant copies, behind the first")
@@ -643,6 +647,9 @@ class MeshmapRelays(_MeshmapWindow):
 
     airtime_available: bool
     unknown_relay_copies: Annotated[int, Field(description="relayed copies with relay byte 0")]
+    corrupt_copies_unlisted: Annotated[
+        int, Field(description="matched CRC-failed copies via bytes with no good relayed copy")
+    ]
     relays: list[MeshmapRelay]
 
 
@@ -828,6 +835,171 @@ class MeshmapNoiseFloor(_MeshmapHeader):
     strong_copies: Annotated[int, Field(description="copies at or above snr_below, left out")]
     noise_dbm: Annotated[MeshmapStats | None, Field(description="rssi - snr; null without copies")]
     buckets: list[MeshmapNoiseBucket]
+
+
+class MeshmapCorruptCandidate(TypedDict):
+    sender: int
+    sender_id: str
+    packet_id: int
+    packet_id_hex: str
+    error_bits: Annotated[int, Field(description="bits that differ from its closest good copy")]
+    compared_bits: Annotated[int, Field(description="all but hop_limit, next_hop, relay_node")]
+
+
+class MeshmapCorruptBlock(TypedDict):
+    block: Annotated[int, Field(description="LoRa interleaver block; 0 holds the LoRa header")]
+    start_ms: Annotated[float, Field(description="from the start of the frame's preamble")]
+    end_ms: float
+    error_bits: int
+
+
+class MeshmapCollider(TypedDict):
+    kind: Literal["frame", "corrupt"]
+    rx_time_ms: int
+    start_ms: Annotated[int, Field(description="epoch ms: rx_time_ms minus its airtime")]
+    offset_ms: Annotated[float, Field(description="start minus the first error")]
+    overlaps: Annotated[bool, Field(description="on air during the errored blocks")]
+    sender: int | None
+    sender_id: str | None
+    packet_id: int | None
+    packet_id_hex: str | None
+    relay_byte: int | None
+    verified: Annotated[
+        bool, Field(description="identity from a good frame or a match; else as read")
+    ]
+    same_packet: bool
+    snr: float | None
+
+
+class MeshmapCorruptChecks(TypedDict):
+    from_in_nodedb: Annotated[bool | None, Field(description="null: no header to read")]
+    hops: Annotated[bool | None, Field(description="hop_limit <= hop_start <= 7")]
+    channel_hash_seen: Annotated[bool | None, Field(description="in a good rx_frame row")]
+    size: Annotated[bool, Field(description="at least the 16-byte header")]
+
+
+# `from` is a Python keyword, so the header as read uses the functional form.
+MeshmapHeaderAsRead = TypedDict(
+    "MeshmapHeaderAsRead",
+    {
+        "to": int,
+        "to_id": str,
+        "from": int,
+        "from_id": str,
+        "packet_id": int,
+        "packet_id_hex": str,
+        "hop_start": int,
+        "hop_limit": int,
+        "want_ack": bool,
+        "via_mqtt": bool,
+        "channel_hash": int,
+        "next_hop_byte": int,
+        "relay_byte": int,
+    },
+)
+
+
+class MeshmapCorruptFrame(TypedDict):
+    tier: Literal["matched", "unverified"]
+    rx_time_ms: int
+    rx_time_iso: str
+    size: Annotated[int, Field(description="the whole frame, header included")]
+    snr: float | None
+    rssi: int | None
+    radio_error: Annotated[int, Field(description="RadioLib state code")]
+    header_valid: Annotated[bool | None, Field(description="the LoRa header; null unknown")]
+    runner_up: Annotated[
+        MeshmapCorruptCandidate | None, Field(description="the next packet's closest copy")
+    ]
+    # matched
+    sender: NotRequired[int]
+    sender_id: NotRequired[str]
+    packet_id: NotRequired[int]
+    packet_id_hex: NotRequired[str]
+    compared_bits: NotRequired[int]
+    error_bits: NotRequired[int]
+    header_error_bits: NotRequired[int]
+    payload_error_bits: NotRequired[int]
+    error_bit_offsets: NotRequired[
+        Annotated[list[int], Field(description="byte * 8 + bit, bit 0 least significant")]
+    ]
+    error_byte_offsets: NotRequired[list[int]]
+    hop_start: NotRequired[Annotated[int | None, Field(description="from the good copy")]]
+    hop_limit: NotRequired[Annotated[int, Field(description="as read")]]
+    hop_limit_suspect: NotRequired[
+        Annotated[bool, Field(description="its block holds errors: it may be wrong")]
+    ]
+    relay_byte: NotRequired[Annotated[int, Field(description="as read")]]
+    relay_byte_suspect: NotRequired[
+        Annotated[bool, Field(description="its block holds errors: it may be wrong")]
+    ]
+    relay_byte_seen: NotRequired[
+        Annotated[bool, Field(description="a good copy of the packet carried this relay byte")]
+    ]
+    near_miss: NotRequired[
+        Annotated[bool, Field(description="a relay's copy no good copy shows: else missed")]
+    ]
+    airtime_ms: NotRequired[float | None]
+    airtime_source: NotRequired[Literal["recorded", "computed"] | None]
+    frame_start_ms: NotRequired[
+        Annotated[int | None, Field(description="epoch ms: rx_time_ms minus the airtime")]
+    ]
+    blocks: NotRequired[list[MeshmapCorruptBlock]]
+    first_error_ms: NotRequired[Annotated[int | None, Field(description="epoch ms")]]
+    first_error_iso: NotRequired[str | None]
+    pattern: NotRequired[
+        Annotated[
+            Literal["burst", "scattered", "mixed", "clean"] | None,
+            Field(description="null without the session's modem settings"),
+        ]
+    ]
+    collider: NotRequired[
+        Annotated[
+            Literal["same_packet", "other", "unheard"] | None,
+            Field(description="null without errors or timing"),
+        ]
+    ]
+    colliders: NotRequired[list[MeshmapCollider]]
+    # unverified
+    reason: NotRequired[Literal["no_candidate", "too_far", "ambiguous"]]
+    candidates: NotRequired[Annotated[int, Field(description="packets of its length nearby")]]
+    best: NotRequired[MeshmapCorruptCandidate | None]
+    maybe: NotRequired[
+        Annotated[
+            MeshmapHeaderAsRead | None,
+            Field(description="the header as read, unconfirmed; null under 16 bytes"),
+        ]
+    ]
+    checks: NotRequired[MeshmapCorruptChecks]
+    plausible: NotRequired[Annotated[bool, Field(description="every check passed")]]
+
+
+class MeshmapCorruptBucket(TypedDict):
+    start_ms: int
+    start_iso: str
+    corrupt: Annotated[int, Field(description="rx_corrupt rows, every tier")]
+    good: Annotated[int, Field(description="rx_frame rows heard over LoRa")]
+    corrupt_ratio: Annotated[float, Field(description="corrupt / (corrupt + good)")]
+
+
+class MeshmapCorrupt(_MeshmapWindow):
+    """`meshmap_corrupt` result."""
+
+    match_window_s: float
+    max_error_fraction: float
+    bucket_s: int
+    tiers: Annotated[
+        dict[str, int], Field(description="matched / unverified / header_error / no_bytes")
+    ]
+    patterns: Annotated[
+        dict[str, int], Field(description="matched frames: burst / scattered / mixed / clean")
+    ]
+    near_misses_by_relay_byte: Annotated[dict[str, int], Field(description="0xNN -> frames")]
+    same_packet_colliders: Annotated[
+        int, Field(description="matched frames a copy of their own packet collided with")
+    ]
+    buckets: list[MeshmapCorruptBucket]
+    frames: list[MeshmapCorruptFrame]
 
 
 class MeshmapCopy(TypedDict):

@@ -30,6 +30,15 @@ All notable changes are documented here. Format loosely follows
   with `repeat_in_packet` when one relay byte carried two copies of one packet; relays add
   `sole_copies` and `redundant_after_strong` and take airtime from `rx_frame.airtime_ms` when
   set; `meshmap_nodes` flags `all_undecoded` senders (a channel or key we do not share).
+- **MeshMap CRC-failed frames** - `meshmap_corrupt` (`meshmap corrupt`) reads the frames
+  meshtasticd logs to `rx_corrupt` when they fail the LoRa CRC. A frame is `matched` to its
+  packet only when a good copy with an encrypted `payload` confirms it bit for bit, leaving out
+  the bits relays change; it then reports the error bits, the LoRa blocks and times they fell
+  in, burst / scattered / mixed, copies heard that may have collided, and near misses (a
+  relay's copy no good frame shows). Other frames are `unverified`, their header as read with
+  plausibility checks, and count nowhere else; header errors are only counted.
+  `meshmap_relays` adds `corrupt_copies` per relay byte. Databases without `rx_corrupt` or
+  `rx_frame.payload` still read.
 
 ### Fixed
 - **`capture_display` on 480x320 TFTs** - a BaseUI mono frame may be up to 65535 bytes, the

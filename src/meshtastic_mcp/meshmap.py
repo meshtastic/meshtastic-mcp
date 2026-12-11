@@ -16,9 +16,10 @@ import os
 import re
 import sqlite3
 import statistics
+import struct
 import time
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -52,6 +53,7 @@ TABLES = (
     "position",
     "session",
     "nodedb",
+    "rx_corrupt",
 )
 CLUSTER_GAP_DB = 10.0  # a gap this wide in one relay byte's SNRs suggests two nodes
 SPLIT_TOLERANCE_DB = 3.0  # a candidate's own SNR this close to a cluster's mean claims it
@@ -62,6 +64,16 @@ NOISE_BUCKET_S = 3600
 REPEAT_EXAMPLES = 3
 # Nominal LoRa demodulation floor (SNR, dB) by spreading factor, from Semtech's datasheets.
 DECODE_FLOOR_DB = {7: -7.5, 8: -10.0, 9: -12.5, 10: -15.0, 11: -17.5, 12: -20.0}
+# CRC-failed frames (rx_corrupt): a good copy within CORRUPT_WINDOW_S that differs in at most
+# CORRUPT_MAX_ERROR_FRACTION of the compared bits, with every other packet's best copy at least
+# CORRUPT_RUNNER_UP_FACTOR times as far, is the frame's packet.
+CORRUPT_WINDOW_S = 60.0
+CORRUPT_MAX_ERROR_FRACTION = 0.125
+CORRUPT_RUNNER_UP_FACTOR = 2
+CORRUPT_BUCKET_S = 3600
+BURST_DENSE_BITS = 3  # error bits in one LoRa block that make a burst on their own
+CORRUPT_TIERS = ("matched", "unverified", "header_error", "no_bytes")
+CORRUPT_PATTERNS = ("burst", "scattered", "mixed", "clean")
 
 _NO_SESSION_NOTE = (
     "no session row yet, so our own node and the modem settings are unknown (every self flag "
@@ -569,6 +581,149 @@ class _Resolver:
         return {k: r[k] for k in ("relay_byte", "resolved", "resolved_id", "method", "our_byte")}
 
 
+# ---------- CRC-failed frames -----------------------------------------------
+
+# The radio header (PacketHeader in firmware src/mesh/RadioInterface.h), little-endian: to, from,
+# id, flags, channel hash, next_hop, relay_node. flags: bits 0-2 hop_limit, bit 3 want_ack,
+# bit 4 via_mqtt, bits 5-7 hop_start.
+_PACKET_HEADER = struct.Struct("<IIIBBBB")
+_FLAGS_BYTE, _RELAY_BYTE = 12, 15
+# Bits a relay may change between copies of one packet: hop_limit, next_hop and relay_node.
+# Everything else in the header, and the encrypted payload byte for byte, is the same in every
+# copy, so a good copy predicts every other bit of a corrupt one.
+_HEADER_MASK = b"\xff" * 12 + b"\xf8"
+
+
+def _good_frame(r: sqlite3.Row) -> tuple[bytes, bytes]:
+    """A good copy's whole frame rebuilt from its header columns and `payload`, and the mask of
+    the bits every copy of its packet shares (the channel hash only when the row has it)."""
+    hop_start = r["hop_start"] or 0  # NULL: a pre-2.3 sender, whose header carries 0
+    flags = (
+        (hop_start << 5) & 0xE0 | (0x08 if r["want_ack"] else 0) | (0x10 if r["via_mqtt"] else 0)
+    )
+    channel = r["channel_hash"]
+    header = _PACKET_HEADER.pack(
+        r["destination"] & 0xFFFFFFFF,
+        r["sender"] & 0xFFFFFFFF,
+        r["packet_id"] & 0xFFFFFFFF,
+        flags,
+        (channel or 0) & 0xFF,
+        0,
+        0,
+    )
+    payload = bytes(r["payload"])
+    mask = _HEADER_MASK + bytes((0x00 if channel is None else 0xFF, 0, 0)) + b"\xff" * len(payload)
+    return header + payload, mask
+
+
+def _set_bits(diff: bytes) -> list[int]:
+    """Offsets of the set bits in `diff`: byte * 8 + bit, bit 0 the least significant."""
+    return [b * 8 + k for b, v in enumerate(diff) if v for k in range(8) if v >> k & 1]
+
+
+@dataclass(frozen=True)
+class LoraLayout:
+    """When each bit of a frame is on air, in LoRa explicit-header framing.
+
+    The preamble lasts `preamble_symbols` + 4.25 symbols. Block 0 is 8 symbols at CR 4/8 and
+    carries SF-2 nibbles: the 5 header nibbles, then the first SF-7 payload nibbles. Each later
+    block is 4+CR symbols (`coding_rate`, the x in 4/x) and carries SF-2*DE nibbles, DE being
+    low data rate optimisation (symbols over 16 ms). Each byte goes low nibble first. The
+    interleaver spreads a block's nibbles over all its symbols, so a block is the resolution."""
+
+    spread_factor: int
+    bandwidth_khz: float
+    coding_rate: int
+    preamble_symbols: int
+
+    @classmethod
+    def of(cls, session: dict[str, Any] | None) -> LoraLayout | None:
+        if session is None:
+            return None
+        return cls(
+            session["spread_factor"],
+            session["bandwidth_khz"],
+            session["coding_rate"],
+            session["preamble_symbols"],
+        )
+
+    @property
+    def symbol_ms(self) -> float:
+        return float(2**self.spread_factor / self.bandwidth_khz)
+
+    @property
+    def ldro(self) -> int:
+        return 1 if self.symbol_ms > 16.0 else 0
+
+    @property
+    def block_ms(self) -> float:
+        """A block after the first."""
+        return self.coding_rate * self.symbol_ms
+
+    def block_of_bit(self, bit: int) -> int:
+        """The block carrying frame bit `bit` (byte * 8 + bit, bit 0 least significant)."""
+        nibble = bit // 8 * 2 + (1 if bit % 8 >= 4 else 0)
+        first = max(self.spread_factor - 7, 0)
+        if nibble < first:
+            return 0
+        return 1 + (nibble - first) // (self.spread_factor - 2 * self.ldro)
+
+    def block_span_ms(self, block: int) -> tuple[float, float]:
+        """A block's start and end, in ms from the start of the frame's preamble."""
+        start = (self.preamble_symbols + 4.25) * self.symbol_ms
+        if block == 0:
+            return start, start + 8 * self.symbol_ms
+        start += (8 + (block - 1) * self.coding_rate) * self.symbol_ms
+        return start, start + self.block_ms
+
+
+def error_pattern(block_bits: dict[int, int]) -> str:
+    """`burst`: the errored blocks form one run of consecutive blocks, at least 2 long or with
+    at least BURST_DENSE_BITS error bits; `scattered`: single-bit errors in blocks none of which
+    are adjacent; `mixed` otherwise; `clean` with no errors."""
+    if not block_bits:
+        return "clean"
+    runs: list[list[int]] = []
+    for block in sorted(block_bits):
+        if runs and block == runs[-1][-1] + 1:
+            runs[-1].append(block)
+        else:
+            runs.append([block])
+    if len(runs) == 1 and (len(runs[0]) >= 2 or sum(block_bits.values()) >= BURST_DENSE_BITS):
+        return "burst"
+    if all(len(run) == 1 for run in runs) and all(v == 1 for v in block_bits.values()):
+        return "scattered"
+    return "mixed"
+
+
+def _packet_ref(sender: int, packet_id: int) -> dict[str, Any]:
+    return {
+        "sender": sender,
+        "sender_id": node_id(sender),
+        "packet_id": packet_id,
+        "packet_id_hex": f"0x{packet_id:08x}",
+    }
+
+
+def _header_as_read(raw: bytes) -> dict[str, Any]:
+    to, frm, pid, flags, channel, next_hop, relay = _PACKET_HEADER.unpack_from(raw)
+    return {
+        "to": to,
+        "to_id": node_id(to),
+        "from": frm,
+        "from_id": node_id(frm),
+        "packet_id": pid,
+        "packet_id_hex": f"0x{pid:08x}",
+        "hop_start": flags >> 5,
+        "hop_limit": flags & 0x07,
+        "want_ack": bool(flags & 0x08),
+        "via_mqtt": bool(flags & 0x10),
+        "channel_hash": channel,
+        "next_hop_byte": next_hop,
+        "relay_byte": relay,
+    }
+
+
 class MeshMap:
     """An open, read-only meshmap database. Use `open_db`, ideally as a context manager."""
 
@@ -582,6 +737,16 @@ class MeshMap:
         self._newest: int | None = None
         self._newest_read = False
         self._info: dict[int, dict[str, Any]] | None = None
+        # A v1 database written before MeshMap kept CRC-failed frames lacks both.
+        self.tables = frozenset(
+            r[0] for r in self._rows("SELECT name FROM sqlite_master WHERE type = 'table'")
+        )
+        self.has_corrupt = "rx_corrupt" in self.tables
+        self.has_payload = any(r[1] == "payload" for r in self._rows("PRAGMA table_info(rx_frame)"))
+        self._relay_bytes: dict[tuple[int, int], frozenset[int]] = {}
+        self._corrupt: dict[tuple[int, float, float], dict[str, Any]] = {}
+        self._nodedb_cache: frozenset[int] | None = None
+        self._channel_cache: frozenset[int] | None = None
 
     def __enter__(self) -> MeshMap:
         return self
@@ -648,6 +813,10 @@ class MeshMap:
         if recorded is not None:
             return float(recorded)
         return self.frame_airtime_ms(rx_time_ms, size)
+
+    def corrupt_airtime_ms(self, rx_time_ms: int, size: int, recorded: int | None) -> float | None:
+        """A CRC-failed frame's airtime; its `size` counts the whole frame, header included."""
+        return self.copy_airtime_ms(rx_time_ms, size - HEADER_BYTES, recorded)
 
     def newest_ms(self) -> int | None:
         """The newest frame's rx time: relative window bounds count back from it."""
@@ -771,7 +940,7 @@ class MeshMap:
     # ---- analyses
 
     def summary(self) -> dict[str, Any]:
-        tables = {t: self._one(f"SELECT COUNT(*) FROM {t}")[0] for t in TABLES}
+        tables = {t: self._one(f"SELECT COUNT(*) FROM {t}")[0] for t in TABLES if t in self.tables}
         span = self._one("SELECT MIN(rx_time_ms), MAX(rx_time_ms) FROM rx_frame")
         by_state = dict.fromkeys(DECODED_STATES.values(), 0)
         for r in self._rows("SELECT decoded, COUNT(*) FROM rx_frame GROUP BY decoded"):
@@ -801,8 +970,18 @@ class MeshMap:
             "frames_by_decoded": by_state,
             "senders": senders,
             "self_frames": self_frames,
-            "notes": self._notes(),
+            "notes": self._notes() + self._corrupt_notes(),
         }
+
+    def _corrupt_notes(self) -> list[str]:
+        if not self.has_corrupt:
+            return [
+                "no rx_corrupt table: this database predates MeshMap keeping CRC-failed frames,"
+                " so meshmap_corrupt has nothing to read"
+            ]
+        if not self.has_payload:
+            return ["rx_frame has no payload column, so no CRC-failed frame can be matched"]
+        return []
 
     def nodes(
         self, since: TimeArg = None, until: TimeArg = None, limit: int = DEFAULT_LIMIT
@@ -873,7 +1052,7 @@ class MeshMap:
             notes.append(
                 f"all_undecoded for {dark} of {len(ranked)} senders: no copy of their packets"
                 " decoded through any relay, so a channel or key we do not share (or PKI direct"
-                " messages), not a weak link; the radio drops frames failing CRC before MeshMap"
+                " messages), not a weak link; frames failing CRC go to rx_corrupt, never rx_frame"
             )
         return {
             **self._header(w),
@@ -1198,7 +1377,9 @@ class MeshMap:
                     spend(e, "redundant_airtime_ms", airtime)
 
         out = []
+        corrupt = self._corrupt_relay_counts(w)
         for e in relays.values():
+            e["corrupt_copies"] = corrupt.pop(e["relay_byte"], 0)
             heard = e["first_copies"] + e["redundant_copies"]
             delays = e.pop("_delays")
             snrs = e.pop("_snr")
@@ -1243,6 +1424,7 @@ class MeshMap:
             **self._header(w),
             "airtime_available": airtime_known,
             "unknown_relay_copies": unknown,
+            "corrupt_copies_unlisted": sum(corrupt.values()),
             "total": len(out),
             "truncated": len(out) > limit,
             "relays": out[:limit],
@@ -1532,7 +1714,7 @@ class MeshMap:
                     f"the window spans spreading factors {sorted(sfs)}; the nominal floor is"
                     f" SF{sf}'s, the newest"
                 )
-        # Every logged frame passed the radio's CRC, so each one demodulated.
+        # Every rx_frame row passed the radio's CRC, so each one demodulated.
         observed = min((r["snr"] for r in rows if r["snr"] is not None), default=None)
         floor, source = nominal, None if nominal is None else "nominal"
         if observed is not None and (nominal is None or observed < nominal):
@@ -1828,6 +2010,420 @@ class MeshMap:
             "truncated": len(rows) > limit,
             "packet_list": rows[:limit],
             "notes": self._notes(w),
+        }
+
+    # ---- CRC-failed frames
+
+    def _corrupt_rows(
+        self, start: int | None, end: int | None, *, newest_first: bool = True
+    ) -> list[sqlite3.Row]:
+        return list(
+            self._rows(
+                "SELECT rowid AS id, rx_time_ms, size, snr, rssi, airtime_ms, error, header_valid,"
+                f" raw FROM rx_corrupt WHERE {_in_window()}"
+                f" ORDER BY rx_time_ms {'DESC' if newest_first else 'ASC'}",
+                (start, start, end, end),
+            )
+        )
+
+    def _relay_bytes_of(self, sender: int, packet_id: int) -> frozenset[int]:
+        """The relay bytes of the good LoRa copies of one packet, over the whole database."""
+        key = (sender, packet_id)
+        got = self._relay_bytes.get(key)
+        if got is None:
+            got = self._relay_bytes[key] = frozenset(
+                r[0]
+                for r in self._rows(
+                    "SELECT DISTINCT relay_byte FROM rx_frame WHERE sender = ? AND packet_id = ?"
+                    f" AND relay_byte IS NOT NULL AND transport IN {LORA_TRANSPORTS}",
+                    key,
+                )
+            )
+        return got
+
+    def _nodedb_nums(self) -> frozenset[int]:
+        if self._nodedb_cache is None:
+            self._nodedb_cache = frozenset(r[0] for r in self._rows("SELECT nodenum FROM nodedb"))
+        return self._nodedb_cache
+
+    def _channel_hashes(self) -> frozenset[int]:
+        """Channel hashes of good frames, over the whole database."""
+        if self._channel_cache is None:
+            self._channel_cache = frozenset(
+                r[0]
+                for r in self._rows(
+                    "SELECT DISTINCT channel_hash FROM rx_frame WHERE channel_hash IS NOT NULL"
+                )
+            )
+        return self._channel_cache
+
+    def _match_raw(
+        self, raw: bytes, at_ms: int, window_ms: float, max_fraction: float
+    ) -> dict[str, Any]:
+        """Compare a CRC-failed frame bit by bit with every good copy of its length within
+        `window_ms`, leaving out the bits relays change (`_good_frame`); the corrupt header
+        chooses nothing. Copies of one packet count as one candidate, at their closest."""
+        value = int.from_bytes(raw, "big")
+        best: dict[tuple[int, int], tuple[int, int, int, int | None]] = {}
+        if self.has_payload and len(raw) >= HEADER_BYTES:
+            for r in self._rows(
+                "SELECT sender, destination, packet_id, channel_hash, hop_start, want_ack,"
+                " via_mqtt, payload FROM rx_frame WHERE payload IS NOT NULL"
+                f" AND length(payload) = ? AND transport IN {LORA_TRANSPORTS}"
+                " AND rx_time_ms BETWEEN ? AND ?",
+                (len(raw) - HEADER_BYTES, at_ms - window_ms, at_ms + window_ms),
+            ):
+                frame, mask = _good_frame(r)
+                bits = int.from_bytes(mask, "big")
+                diff = (value ^ int.from_bytes(frame, "big")) & bits
+                dist = diff.bit_count()
+                key = (r["sender"], r["packet_id"])
+                if key not in best or dist < best[key][0]:
+                    best[key] = (dist, bits.bit_count(), diff, r["hop_start"])
+        ranked = sorted(best.items(), key=lambda kv: (kv[1][0], kv[0]))
+
+        def ref(i: int) -> dict[str, Any] | None:
+            if i >= len(ranked):
+                return None
+            (sender, pid), (dist, bits, _, _) = ranked[i]
+            return {**_packet_ref(sender, pid), "error_bits": dist, "compared_bits": bits}
+
+        out: dict[str, Any] = {"candidates": len(ranked), "best": ref(0), "runner_up": ref(1)}
+        if not ranked:
+            out["status"] = "no_candidate"
+            return out
+        dist, bits, diff, hop_start = ranked[0][1]
+        runner = ranked[1][1][0] if len(ranked) > 1 else None
+        if dist > bits * max_fraction:
+            out["status"] = "too_far"
+        elif runner is not None and not (
+            runner >= CORRUPT_RUNNER_UP_FACTOR * dist and runner > dist
+        ):
+            out["status"] = "ambiguous"
+        else:
+            out["status"] = "matched"
+        out["_diff"], out["_hop_start"] = diff, hop_start
+        return out
+
+    def _analyse_corrupt(
+        self, row: sqlite3.Row, window_ms: float, max_fraction: float
+    ) -> dict[str, Any]:
+        """One rx_corrupt row: its tier and, when a good copy confirms its packet, where and when
+        its errors fell. Keys starting with `_` are internal."""
+        key = (row["id"], window_ms, max_fraction)
+        cached = self._corrupt.get(key)
+        if cached is not None:
+            return cached
+        t = row["rx_time_ms"]
+        e: dict[str, Any] = {
+            "_id": row["id"],
+            "rx_time_ms": t,
+            "rx_time_iso": iso_ms(t),
+            "size": row["size"],
+            "snr": row["snr"],
+            "rssi": row["rssi"],
+            "radio_error": row["error"],
+            "header_valid": None if row["header_valid"] is None else bool(row["header_valid"]),
+        }
+        if row["header_valid"] == 0:
+            e["tier"] = "header_error"
+        elif row["raw"] is None:
+            e["tier"] = "no_bytes"
+        else:
+            raw = bytes(row["raw"])
+            match = self._match_raw(raw, t, window_ms, max_fraction)
+            if match["status"] == "matched":
+                self._matched(e, raw, match, row["airtime_ms"])
+            else:
+                hdr = _header_as_read(raw) if len(raw) >= HEADER_BYTES else None
+                checks = {
+                    "from_in_nodedb": None if hdr is None else hdr["from"] in self._nodedb_nums(),
+                    "hops": None if hdr is None else hdr["hop_limit"] <= hdr["hop_start"] <= 7,
+                    "channel_hash_seen": None
+                    if hdr is None
+                    else hdr["channel_hash"] in self._channel_hashes(),
+                    "size": row["size"] >= HEADER_BYTES,
+                }
+                e.update(
+                    tier="unverified",
+                    reason=match["status"],
+                    candidates=match["candidates"],
+                    best=match["best"],
+                    runner_up=match["runner_up"],
+                    maybe=hdr,
+                    checks=checks,
+                    plausible=all(v is True for v in checks.values()),
+                )
+        self._corrupt[key] = e
+        return e
+
+    def _matched(
+        self, e: dict[str, Any], raw: bytes, match: dict[str, Any], recorded: int | None
+    ) -> None:
+        best = match["best"]
+        sender, pid = best["sender"], best["packet_id"]
+        bits = _set_bits(match["_diff"].to_bytes(len(raw), "big"))
+        header_bits = sum(1 for b in bits if b < HEADER_BYTES * 8)
+        t = e["rx_time_ms"]
+        layout = LoraLayout.of(self.session_at(t))
+        airtime = self.corrupt_airtime_ms(t, e["size"], recorded)
+        block_bits = Counter(layout.block_of_bit(b) for b in bits) if layout else None
+
+        def suspect(first_bit: int, end_bit: int) -> bool:
+            """Bits relays change are not compared: trust them only in a block with no errors."""
+            if layout is None or block_bits is None:
+                return header_bits > 0
+            return any(layout.block_of_bit(b) in block_bits for b in range(first_bit, end_bit))
+
+        relay = raw[_RELAY_BYTE]
+        relay_suspect = suspect(_RELAY_BYTE * 8, _RELAY_BYTE * 8 + 8)
+        seen = relay in self._relay_bytes_of(sender, pid)
+        frame_start = None if airtime is None else t - airtime
+        blocks = []
+        first_error = span = None
+        if layout is not None and block_bits:
+            for block in sorted(block_bits):
+                lo, hi = layout.block_span_ms(block)
+                blocks.append(
+                    {
+                        "block": block,
+                        "start_ms": round(lo, 1),
+                        "end_ms": round(hi, 1),
+                        "error_bits": block_bits[block],
+                    }
+                )
+            if frame_start is not None:
+                first_error = frame_start + layout.block_span_ms(min(block_bits))[0]
+                span = (first_error, frame_start + layout.block_span_ms(max(block_bits))[1])
+        if not bits:
+            pattern: str | None = "clean"
+        else:
+            pattern = None if block_bits is None else error_pattern(block_bits)
+        e.update(
+            tier="matched",
+            **_packet_ref(sender, pid),
+            compared_bits=best["compared_bits"],
+            runner_up=match["runner_up"],
+            error_bits=len(bits),
+            header_error_bits=header_bits,
+            payload_error_bits=len(bits) - header_bits,
+            error_bit_offsets=bits,
+            error_byte_offsets=sorted({b // 8 for b in bits}),
+            hop_start=match["_hop_start"],
+            hop_limit=raw[_FLAGS_BYTE] & 0x07,
+            hop_limit_suspect=suspect(_FLAGS_BYTE * 8, _FLAGS_BYTE * 8 + 3),
+            relay_byte=relay,
+            relay_byte_suspect=relay_suspect,
+            relay_byte_seen=seen,
+            near_miss=not seen and not relay_suspect,
+            airtime_ms=None if airtime is None else round(airtime, 1),
+            airtime_source=None
+            if airtime is None
+            else "recorded"
+            if recorded is not None
+            else "computed",
+            frame_start_ms=None if frame_start is None else round(frame_start),
+            blocks=blocks,
+            first_error_ms=None if first_error is None else round(first_error),
+            first_error_iso=None if first_error is None else iso_ms(round(first_error)),
+            pattern=pattern,
+            collider=None,
+            colliders=[],
+            _layout=layout,
+            _first_error=first_error,
+            _span=span,
+        )
+
+    def _colliders(
+        self, e: dict[str, Any], window_ms: float, max_fraction: float
+    ) -> list[dict[str, Any]]:
+        """Copies heard, good or corrupt, that started within a block of `e`'s first error or
+        were on air during its errored blocks, nearest start first."""
+        layout: LoraLayout = e["_layout"]
+        first, (lo, hi) = e["_first_error"], e["_span"]
+        tol = layout.block_ms
+        longest = lora_airtime_ms(
+            256,
+            layout.spread_factor,
+            layout.bandwidth_khz,
+            layout.coding_rate,
+            layout.preamble_symbols,
+        )
+        t_lo, t_hi = math.floor(first - tol), math.ceil(max(first + tol, hi) + longest)
+        out: list[dict[str, Any]] = []
+
+        def consider(
+            kind: str,
+            rx_ms: int,
+            airtime: float | None,
+            ref: dict[str, Any] | None,
+            verified: bool,
+            relay: int | None,
+            snr: float | None,
+        ) -> None:
+            if airtime is None:
+                return
+            start = rx_ms - airtime
+            overlaps = start < hi and rx_ms > lo
+            if not (abs(start - first) <= tol or overlaps):
+                return
+            ref = ref or dict.fromkeys(("sender", "sender_id", "packet_id", "packet_id_hex"))
+            out.append(
+                {
+                    "kind": kind,
+                    "rx_time_ms": rx_ms,
+                    "start_ms": round(start),
+                    "offset_ms": round(start - first, 1),
+                    "overlaps": overlaps,
+                    **ref,
+                    "relay_byte": relay,
+                    "verified": verified,
+                    "same_packet": verified
+                    and (ref["sender"], ref["packet_id"]) == (e["sender"], e["packet_id"]),
+                    "snr": snr,
+                }
+            )
+
+        for r in self._rows(
+            "SELECT rx_time_ms, sender, packet_id, relay_byte, size, airtime_ms, snr FROM rx_frame"
+            f" WHERE transport IN {LORA_TRANSPORTS} AND rx_time_ms BETWEEN ? AND ?",
+            (t_lo, t_hi),
+        ):
+            consider(
+                "frame",
+                r["rx_time_ms"],
+                self.copy_airtime_ms(r["rx_time_ms"], r["size"], r["airtime_ms"]),
+                _packet_ref(r["sender"], r["packet_id"]),
+                True,
+                r["relay_byte"],
+                r["snr"],
+            )
+        for r in self._corrupt_rows(t_lo, t_hi, newest_first=False):
+            if r["id"] == e["_id"]:
+                continue
+            other = self._analyse_corrupt(r, window_ms, max_fraction)
+            airtime = self.corrupt_airtime_ms(r["rx_time_ms"], r["size"], r["airtime_ms"])
+            maybe = other.get("maybe")
+            if other["tier"] == "matched":
+                ref: dict[str, Any] | None = _packet_ref(other["sender"], other["packet_id"])
+                relay, verified = other["relay_byte"], True
+            else:
+                ref = None if maybe is None else _packet_ref(maybe["from"], maybe["packet_id"])
+                relay, verified = (None if maybe is None else maybe["relay_byte"]), False
+            consider("corrupt", r["rx_time_ms"], airtime, ref, verified, relay, r["snr"])
+        out.sort(key=lambda c: (abs(c["offset_ms"]), c["rx_time_ms"]))
+        return out
+
+    def _corrupt_relay_counts(self, w: Window) -> Counter[int]:
+        """Matched CRC-failed relayed copies per relay byte, with the default match settings.
+        Only a relay byte and hop limit in blocks with no detected errors count."""
+        counts: Counter[int] = Counter()
+        if not self.has_corrupt:
+            return counts
+        for row in self._corrupt_rows(w.start, w.end):
+            e = self._analyse_corrupt(row, CORRUPT_WINDOW_S * 1000, CORRUPT_MAX_ERROR_FRACTION)
+            if e["tier"] != "matched" or e["relay_byte_suspect"] or e["hop_limit_suspect"]:
+                continue
+            hs = e["hop_start"]
+            if e["relay_byte"] and hs is not None and hs > e["hop_limit"]:
+                counts[e["relay_byte"]] += 1
+        return counts
+
+    def corrupt(
+        self,
+        since: TimeArg = None,
+        until: TimeArg = None,
+        limit: int = DEFAULT_LIMIT,
+        match_window_s: float = CORRUPT_WINDOW_S,
+        max_error_fraction: float = CORRUPT_MAX_ERROR_FRACTION,
+        bucket_s: int = CORRUPT_BUCKET_S,
+    ) -> dict[str, Any]:
+        """CRC-failed frames (rx_corrupt): matched to a good copy where one confirms the packet,
+        with where and when the errors fell and what may have collided; the rest unverified."""
+        _check_limit(limit)
+        if not 0 < match_window_s <= 3600:
+            raise MeshMapError(
+                f"match_window_s must be above 0 and at most 3600, got {match_window_s}"
+            )
+        if not 0 < max_error_fraction <= 0.5:
+            raise MeshMapError(
+                f"max_error_fraction must be above 0 and at most 0.5, got {max_error_fraction}"
+            )
+        if not 60 <= bucket_s <= 604_800:
+            raise MeshMapError(f"bucket_s must be between 60 and 604800, got {bucket_s}")
+        w = self.window(since, until)
+        window_ms = match_window_s * 1000
+        notes = self._notes(w) + self._corrupt_notes()
+        tiers = dict.fromkeys(CORRUPT_TIERS, 0)
+        patterns = dict.fromkeys(CORRUPT_PATTERNS, 0)
+        near: Counter[int] = Counter()
+        same_packet = untimed = 0
+        frames: list[dict[str, Any]] = []
+        span_ms = bucket_s * 1000
+        buckets: dict[int, dict[str, int]] = defaultdict(lambda: {"corrupt": 0, "good": 0})
+        for row in self._corrupt_rows(w.start, w.end) if self.has_corrupt else []:
+            e = self._analyse_corrupt(row, window_ms, max_error_fraction)
+            tiers[e["tier"]] += 1
+            buckets[row["rx_time_ms"] // span_ms * span_ms]["corrupt"] += 1
+            if e["tier"] == "matched":
+                if e["pattern"] is not None:
+                    patterns[e["pattern"]] += 1
+                if e["near_miss"]:
+                    near[e["relay_byte"]] += 1
+                if e["_first_error"] is not None:
+                    e["colliders"] = self._colliders(e, window_ms, max_error_fraction)
+                    e["collider"] = (
+                        "same_packet"
+                        if any(c["same_packet"] for c in e["colliders"])
+                        else "other"
+                        if e["colliders"]
+                        else "unheard"
+                    )
+                    same_packet += e["collider"] == "same_packet"
+                elif e["error_bits"] and e["_layout"] is None:
+                    untimed += 1
+            if e["tier"] in ("matched", "unverified"):
+                frames.append({k: v for k, v in e.items() if not k.startswith("_")})
+        if (
+            tiers["unverified"]
+            and not tiers["matched"]
+            and self.has_payload
+            and not list(self._rows("SELECT 1 FROM rx_frame WHERE payload IS NOT NULL LIMIT 1"))
+        ):
+            notes.append("no rx_frame row has a payload yet, so no frame can be matched")
+        if untimed:
+            notes.append(
+                f"{untimed} matched frames have no session row for their modem settings: their"
+                " blocks, pattern and colliders are unknown"
+            )
+        for r in self._rows(
+            f"SELECT rx_time_ms / {span_ms} * {span_ms} AS b, COUNT(*) FROM rx_frame"
+            f" WHERE transport IN {LORA_TRANSPORTS} AND {_in_window()} GROUP BY b",
+            w.params(),
+        ):
+            buckets[r[0]]["good"] += r[1]
+        return {
+            **self._header(w),
+            "match_window_s": match_window_s,
+            "max_error_fraction": max_error_fraction,
+            "bucket_s": bucket_s,
+            "tiers": tiers,
+            "patterns": patterns,
+            "near_misses_by_relay_byte": {f"0x{b:02x}": n for b, n in sorted(near.items())},
+            "same_packet_colliders": same_packet,
+            "buckets": [
+                {
+                    "start_ms": t,
+                    "start_iso": iso_ms(t),
+                    **b,
+                    "corrupt_ratio": round(b["corrupt"] / (b["corrupt"] + b["good"]), 3),
+                }
+                for t, b in sorted(buckets.items())
+            ],
+            "total": len(frames),
+            "truncated": len(frames) > limit,
+            "frames": frames[:limit],
+            "notes": notes,
         }
 
     def query(self, sql: str, limit: int = 200) -> dict[str, Any]:

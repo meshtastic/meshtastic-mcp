@@ -25,7 +25,9 @@ preamble) a 90+16 byte frame lasts 1050.624 ms and a 200+16 byte one 1869.824 ms
 from __future__ import annotations
 
 import asyncio
+import random
 import sqlite3
+import struct
 from pathlib import Path
 
 import pytest
@@ -185,6 +187,7 @@ def test_summary_counts_tables_decode_states_senders_and_self_frames(mm_db) -> N
     assert s["sessions"][0]["modem_preset_name"] == "LONG_FAST"
     assert s["tables"]["rx_frame"] == len(FRAMES)
     assert s["tables"]["route_hop"] == len(HOPS)
+    assert set(s["tables"]) == set(meshmap.TABLES) and s["tables"]["rx_corrupt"] == 0
     assert s["frames_by_decoded"] == {"no_channel": 1, "decoded": 10, "decode_failed": 1}
     assert s["senders"] == 3
     assert s["self_frames"] == 2
@@ -1280,6 +1283,379 @@ def test_traceroute_rows_mark_our_own_node(bytes_db) -> None:
     assert (us_to_d["src_self"], us_to_d["dst"], us_to_d["snr"]["mean"]) == (True, D, -8.0)
 
 
+# ---------- CRC-failed frames ----------------------------------------------------
+#
+# A capture with encrypted payloads and rx_corrupt rows, on LongFast. Every frame is 16 + 40
+# bytes and lasts 681.984 ms: 8.192 ms symbols, a 165.888 ms preamble, block 0 (8 symbols,
+# frame bytes 0-1) to 231.424 ms, then 11 blocks of 5 symbols (40.96 ms) with 11 nibbles each,
+# so block b >= 1 carries frame nibbles 4 + 11 (b - 1) to 14 + 11 (b - 1), low nibble first.
+# Each corrupt frame is a good frame with chosen bits flipped:
+#
+# - C1: packet 0x1001 via 0xb2 (no good copy came via 0xb2), one bit flipped.
+# - C2: packet 0x1002 via 0xa1, a 20-bit burst over the last 10 bytes; the only other copy
+#   heard near it, B's packet 0x4000, started 100 ms after C2 ended.
+# - C3: packet 0x3001's sender B with 3 bits of the from field and 1 bit of the first payload
+#   byte flipped; that byte shares block 3 with the relay byte.
+# - C4: packet 0x3000's header with 0x3001's payload, which differs from 0x3000's in one bit.
+# - C5: a frame no good copy explains, with an implausible header.
+# - C7: a LoRa header error, no bytes.
+# - C8: packet 0x2002 via 0xb2 with the same burst; 0x2002's copy via 0xc3 started 14.9 ms
+#   after C8's first error.
+
+B = 0x88880088
+C0 = T0 + 100_000
+CHAN = 0x08
+PAYLOAD_BYTES = 40
+LONGFAST_56_MS = 681.984
+SYMBOL_MS = 8.192
+BLOCK_MS = 5 * SYMBOL_MS
+BLOCK1_MS = (16 + 4.25 + 8) * SYMBOL_MS  # block 1 starts after the preamble and block 0
+
+SINGLE_BIT = 29 * 8 + 4  # high nibble of byte 29: nibble 59, block 6; its low nibble is block 5
+BURST = [b * 8 + k for b in range(46, 56) for k in (1, 6)]  # nibbles 92-111: blocks 9 and 10
+FROM_BITS = [4 * 8, 4 * 8 + 5, 5 * 8 + 5]
+PAYLOAD_BIT = 16 * 8 + 3  # nibble 32: block 3, which also carries the relay byte
+
+
+def _payload(seed: int) -> bytes:
+    return random.Random(seed).randbytes(PAYLOAD_BYTES)
+
+
+def _flip(data: bytes, *bits: int) -> bytes:
+    out = bytearray(data)
+    for bit in bits:
+        out[bit // 8] ^= 1 << (bit % 8)
+    return bytes(out)
+
+
+def _frame(
+    sender: int,
+    packet_id: int,
+    hop_start: int,
+    hop_limit: int,
+    relay: int,
+    payload: bytes,
+    channel: int = CHAN,
+) -> bytes:
+    flags = hop_start << 5 | hop_limit
+    return (
+        struct.pack("<IIIBBBB", 0xFFFFFFFF, sender, packet_id, flags, channel, 0, relay) + payload
+    )
+
+
+P1, P2, P3, P4, P6 = (_payload(n) for n in (1, 2, 3, 4, 6))
+P5 = _flip(P4, 20 * 8)
+# (dt_ms, sender, packet_id, hop_start, hop_limit, relay_byte, payload)
+GOOD = [
+    (0, A, 0x1001, 3, 3, 0x01, P1),
+    (400, A, 0x1001, 3, 2, 0xA1, P1),
+    (100_000, A, 0x1002, 3, 2, 0xA1, P2),
+    (130_782, B, 0x4000, 3, 3, 0x88, _payload(7)),
+    (200_000, B, 0x3001, 3, 2, 0xA1, P3),
+    (300_000, A, 0x3000, 3, 2, 0xA1, P4),
+    (300_500, A, 0x3001, 3, 2, 0xA1, P5),
+    (500_000, B, 0x2002, 3, 2, 0xA1, P6),
+    (530_574, B, 0x2002, 3, 1, 0xC3, P6),
+]
+C1 = _flip(_frame(A, 0x1001, 3, 2, 0xB2, P1), SINGLE_BIT)
+C2 = _flip(_frame(A, 0x1002, 3, 2, 0xA1, P2), *BURST)
+C3 = _flip(_frame(B, 0x3001, 3, 2, 0xA1, P3), *FROM_BITS, PAYLOAD_BIT)
+C4 = _frame(A, 0x3000, 3, 2, 0xA1, P5)
+C5 = _frame(0xDEADBEEF, 0x9999, 1, 5, 0x42, _payload(99), channel=0x77)
+C8 = _flip(_frame(B, 0x2002, 3, 1, 0xB2, P6), *BURST)
+# (dt_ms, header_valid, raw)
+CORRUPT = [
+    (20_000, 1, C1),
+    (130_000, 1, C2),
+    (230_000, None, C3),
+    (330_000, 1, C4),
+    (400_000, 1, C5),
+    (420_000, 0, None),
+    (530_000, 1, C8),
+]
+CORRUPT_NODEDB = [
+    (A, "Alpha", "A", 43, ROLE_CLIENT, 0, 1),
+    (B, "Bravo", "B", 43, ROLE_CLIENT, 0, 1),
+    (R1, "Router", "R1", 9, ROLE_ROUTER, 0, 1),
+    (R2, "Relay", "R2", 9, ROLE_CLIENT, 0, 1),
+]
+
+
+def _build_corrupt(path: Path, *, session: bool = True, corrupt: list[tuple] = CORRUPT) -> Path:
+    _build(path, session=session, frames=[], hops=[], reports=[], nodedb=CORRUPT_NODEDB)
+    conn = sqlite3.connect(path)
+    for dt, snd, pid, hs, hl, relay, payload in GOOD:
+        conn.execute(
+            "INSERT INTO rx_frame(rx_time_ms, sender, destination, packet_id, channel_hash,"
+            " hop_start, hop_limit, relay_byte, next_hop_byte, transport, snr, rssi, size,"
+            " decoded, payload) VALUES (?, ?, 4294967295, ?, ?, ?, ?, ?, 0, 1, -5.0, -100, ?, 0, ?)",
+            (C0 + dt, snd, pid, CHAN, hs, hl, relay, len(payload), payload),
+        )
+    for dt, valid, raw in corrupt:
+        conn.execute(
+            "INSERT INTO rx_corrupt VALUES (?, 56, -12.5, -110, NULL, -7, ?, ?)",
+            (C0 + dt, valid, raw),
+        )
+    conn.commit()
+    conn.close()
+    return path
+
+
+@pytest.fixture
+def corrupt_db(tmp_path) -> Path:
+    return _build_corrupt(tmp_path / "corrupt.db")
+
+
+def _corrupt_frames(db_path: Path, **kwargs) -> tuple[dict, dict[int, dict]]:
+    with meshmap.open_db(db_path) as db:
+        r = db.corrupt(**kwargs)
+    return r, {f["rx_time_ms"] - C0: f for f in r["frames"]}
+
+
+def test_lora_layout_maps_bits_to_blocks_low_nibble_first() -> None:
+    """Guards the bit-to-block map: on LongFast block 0 holds frame bytes 0-1 and each later
+    block 11 nibbles, low nibble first, so byte 7's low nibble ends block 1 and its high nibble
+    starts block 2; at SF12/125 kHz (DE on) block 0 holds 5 payload nibbles and later blocks
+    10; at SF7 block 0 holds none. The last block ends at the frame's airtime."""
+    lf = meshmap.LoraLayout(11, 250, 5, 16)
+    assert [lf.block_of_bit(b) for b in (0, 15, 16, 7 * 8, 7 * 8 + 4)] == [0, 0, 1, 1, 2]
+    assert lf.block_of_bit(SINGLE_BIT) == 6 and lf.block_of_bit(SINGLE_BIT - 4) == 5
+    assert lf.block_span_ms(0) == pytest.approx((165.888, BLOCK1_MS))
+    assert lf.block_span_ms(11)[1] == pytest.approx(LONGFAST_56_MS)
+    assert meshmap.lora_airtime_ms(56, 11, 250, 5, 16) == pytest.approx(LONGFAST_56_MS)
+    sf12 = meshmap.LoraLayout(12, 125, 8, 16)
+    assert sf12.ldro == 1
+    assert [sf12.block_of_bit(b) for b in (2 * 8, 2 * 8 + 4, 7 * 8 + 0, 7 * 8 + 4)] == [0, 1, 1, 2]
+    assert meshmap.LoraLayout(7, 125, 5, 16).block_of_bit(0) == 1
+
+
+@pytest.mark.parametrize(
+    ("blocks", "pattern"),
+    [
+        ({}, "clean"),
+        ({4: 1}, "scattered"),
+        ({2: 1, 6: 1}, "scattered"),
+        ({2: 1, 3: 1}, "burst"),
+        ({7: 3}, "burst"),
+        ({7: 2}, "mixed"),
+        ({1: 3, 9: 1}, "mixed"),
+    ],
+)
+def test_error_patterns_and_their_thresholds(blocks, pattern) -> None:
+    assert meshmap.error_pattern(blocks) == pattern
+
+
+def test_a_single_bit_flip_matches_its_packet_and_times_its_block(corrupt_db) -> None:
+    """Guards matching and timing: C1 differs from packet 0x1001 in one payload bit, which sits
+    in block 6; its relay byte 0xb2 carried no good copy of 0x1001, so it is a near miss."""
+    _, frames = _corrupt_frames(corrupt_db)
+    c1 = frames[20_000]
+    assert c1["tier"] == "matched"
+    assert (c1["sender_id"], c1["packet_id_hex"]) == ("!11110001", "0x00001001")
+    assert (c1["error_bits"], c1["error_bit_offsets"], c1["error_byte_offsets"]) == (
+        1,
+        [SINGLE_BIT],
+        [29],
+    )
+    assert (c1["header_error_bits"], c1["payload_error_bits"], c1["compared_bits"]) == (
+        0,
+        1,
+        13 * 8 - 3 + 8 + PAYLOAD_BYTES * 8,
+    )
+    assert (c1["relay_byte"], c1["hop_limit"], c1["hop_start"]) == (0xB2, 2, 3)
+    assert (c1["relay_byte_seen"], c1["relay_byte_suspect"], c1["near_miss"]) == (
+        False,
+        False,
+        True,
+    )
+    assert (c1["airtime_ms"], c1["airtime_source"]) == (round(LONGFAST_56_MS, 1), "computed")
+    start = BLOCK1_MS + 5 * BLOCK_MS
+    assert c1["blocks"] == [
+        {
+            "block": 6,
+            "start_ms": round(start, 1),
+            "end_ms": round(start + BLOCK_MS, 1),
+            "error_bits": 1,
+        }
+    ]
+    assert c1["first_error_ms"] == round(C0 + 20_000 - LONGFAST_56_MS + start)
+    assert (c1["pattern"], c1["collider"], c1["colliders"]) == ("scattered", "unheard", [])
+    assert c1["runner_up"] is None  # no other packet of its length within 60 s
+
+
+def test_a_trailing_burst_with_nothing_heard_nearby_has_an_unheard_collider(corrupt_db) -> None:
+    """Guards burst classification and the collider test: C2's 20 error bits fill blocks 9 and
+    10, a run of two; the next copy heard started after C2 ended, so no collider was heard."""
+    _, frames = _corrupt_frames(corrupt_db)
+    c2 = frames[130_000]
+    assert (c2["tier"], c2["packet_id_hex"], c2["error_bits"]) == ("matched", "0x00001002", 20)
+    assert [(b["block"], b["error_bits"]) for b in c2["blocks"]] == [(9, 11), (10, 9)]
+    assert (c2["pattern"], c2["collider"]) == ("burst", "unheard")
+    assert (c2["relay_byte_seen"], c2["near_miss"]) == (True, False)
+
+
+def test_a_flipped_from_field_still_matches_because_the_header_is_not_trusted(corrupt_db) -> None:
+    """Guards distrust of the header: C3's from field reads as another node, yet its bits match
+    B's packet 0x3001 but for 4, three of them in the header. Its relay byte shares block 3
+    with an error, so it is suspect and never a near miss."""
+    _, frames = _corrupt_frames(corrupt_db)
+    c3 = frames[230_000]
+    assert C3[4:8] != B.to_bytes(4, "little")
+    assert (c3["tier"], c3["sender"], c3["packet_id"]) == ("matched", B, 0x3001)
+    assert c3["header_valid"] is None
+    assert (c3["header_error_bits"], c3["payload_error_bits"]) == (3, 1)
+    assert c3["error_bit_offsets"] == [*FROM_BITS, PAYLOAD_BIT]
+    assert [b["block"] for b in c3["blocks"]] == [1, 3]
+    assert c3["pattern"] == "mixed"
+    assert (c3["relay_byte_suspect"], c3["hop_limit_suspect"], c3["near_miss"]) == (
+        True,
+        False,
+        False,
+    )
+
+
+def test_two_equally_close_packets_leave_a_frame_unverified(corrupt_db) -> None:
+    """Guards the runner-up rule: C4 is one bit from packet 0x3000 and one from 0x3001, so it
+    matches neither, though its header passes every plausibility check."""
+    _, frames = _corrupt_frames(corrupt_db)
+    c4 = frames[330_000]
+    assert (c4["tier"], c4["reason"], c4["candidates"]) == ("unverified", "ambiguous", 2)
+    assert (c4["best"]["error_bits"], c4["runner_up"]["error_bits"]) == (1, 1)
+    assert c4["plausible"] is True
+    assert "sender" not in c4 and "error_bits" not in c4
+
+
+def test_an_unmatched_frame_reports_each_plausibility_check_as_maybe(corrupt_db) -> None:
+    """Guards the unverified tier: C5 matches no good copy; its header as read sits under
+    `maybe`, and an unknown sender, hop_start below hop_limit and an unseen channel hash each
+    fail their check."""
+    _, frames = _corrupt_frames(corrupt_db)
+    c5 = frames[400_000]
+    assert (c5["tier"], c5["reason"], c5["best"]) == ("unverified", "no_candidate", None)
+    m = c5["maybe"]
+    assert (m["from_id"], m["packet_id_hex"], m["hop_start"], m["hop_limit"]) == (
+        "!deadbeef",
+        "0x00009999",
+        1,
+        5,
+    )
+    assert (m["channel_hash"], m["relay_byte"]) == (0x77, 0x42)
+    assert c5["checks"] == {
+        "from_in_nodedb": False,
+        "hops": False,
+        "channel_hash_seen": False,
+        "size": True,
+    }
+    assert c5["plausible"] is False
+
+
+def test_a_copy_of_the_same_packet_starting_at_the_burst_is_the_likely_collider(corrupt_db) -> None:
+    """Guards the collider search: C8's burst starts in block 9, and packet 0x2002's copy via
+    0xc3 started 14.9 ms later, within a block: the same packet, relayed by another node."""
+    _, frames = _corrupt_frames(corrupt_db)
+    c8 = frames[530_000]
+    assert (c8["tier"], c8["pattern"], c8["near_miss"]) == ("matched", "burst", True)
+    first = C0 + 530_000 - LONGFAST_56_MS + BLOCK1_MS + 8 * BLOCK_MS
+    assert c8["first_error_ms"] == round(first)
+    assert c8["collider"] == "same_packet"
+    [hit] = c8["colliders"]
+    assert (hit["kind"], hit["sender_id"], hit["packet_id_hex"], hit["relay_byte"]) == (
+        "frame",
+        "!88880088",
+        "0x00002002",
+        0xC3,
+    )
+    assert hit["offset_ms"] == round(C0 + 530_574 - LONGFAST_56_MS - first, 1) == 14.9
+    assert (hit["verified"], hit["same_packet"], hit["overlaps"]) == (True, True, True)
+
+
+def test_corrupt_summary_counts_tiers_patterns_near_misses_and_ratio(corrupt_db) -> None:
+    """Guards the summary: four matched, two unverified, one header error with no bytes
+    (counted, never listed); near misses per relay byte; one same-packet collider; and the
+    hour's 7 corrupt against 9 good frames."""
+    r, frames = _corrupt_frames(corrupt_db)
+    assert r["tiers"] == {"matched": 4, "unverified": 2, "header_error": 1, "no_bytes": 0}
+    assert r["patterns"] == {"burst": 2, "scattered": 1, "mixed": 1, "clean": 0}
+    assert r["near_misses_by_relay_byte"] == {"0xb2": 2}
+    assert r["same_packet_colliders"] == 1
+    assert 420_000 not in frames and r["total"] == 6
+    assert [f["rx_time_ms"] - C0 for f in r["frames"]][:2] == [530_000, 400_000]
+    [bucket] = r["buckets"]
+    assert (bucket["corrupt"], bucket["good"], bucket["corrupt_ratio"]) == (7, 9, 0.438)
+
+
+def test_corrupt_match_window_and_error_fraction_are_parameters(corrupt_db) -> None:
+    """Guards the parameters: a 10 s window leaves C1, 20 s from its good copies, with no
+    candidate, and a 1/50 error fraction turns C2's 20 of 429 bits too far."""
+    _, frames = _corrupt_frames(corrupt_db, match_window_s=10)
+    assert (frames[20_000]["tier"], frames[20_000]["reason"]) == ("unverified", "no_candidate")
+    _, frames = _corrupt_frames(corrupt_db, max_error_fraction=0.02)
+    assert (frames[130_000]["tier"], frames[130_000]["reason"]) == ("unverified", "too_far")
+    assert frames[20_000]["tier"] == "matched"
+    with (
+        meshmap.open_db(corrupt_db) as db,
+        pytest.raises(meshmap.MeshMapError, match="match_window_s"),
+    ):
+        db.corrupt(match_window_s=0)
+
+
+def test_without_a_session_row_matches_stand_but_timing_is_unknown(tmp_path) -> None:
+    """Guards the timing's dependency on the session: without modem settings a match still
+    stands, but blocks, pattern and collider are unknown and a note says so."""
+    r, frames = _corrupt_frames(_build_corrupt(tmp_path / "nosession.db", session=False))
+    c1 = frames[20_000]
+    assert (c1["tier"], c1["error_bits"], c1["blocks"], c1["pattern"]) == ("matched", 1, [], None)
+    assert (c1["airtime_ms"], c1["first_error_ms"], c1["collider"]) == (None, None, None)
+    assert any("no session row for their modem settings" in n for n in r["notes"])
+
+
+def test_relays_count_matched_corrupt_copies_per_relay_byte(corrupt_db) -> None:
+    """Guards corrupt_copies: C2 counts for 0xa1, C1 and C8 for 0xb2, which carried no good
+    relayed copy and so has no entry. C3's relay byte is suspect and C4 is unverified, so
+    neither counts, though both read 0xa1."""
+    with meshmap.open_db(corrupt_db) as db:
+        r = db.relays()
+    relays = _by(r["relays"], "relay_byte")
+    assert relays[0xA1]["corrupt_copies"] == 1
+    assert relays[0xC3]["corrupt_copies"] == 0
+    assert 0xB2 not in relays and r["corrupt_copies_unlisted"] == 2
+
+
+def test_a_database_without_rx_corrupt_or_payload_still_reads(tmp_path) -> None:
+    """Guards older v1 databases: one written before MeshMap kept CRC-failed frames has neither
+    rx_corrupt nor rx_frame.payload; summary and relays still read it and say so, and the
+    corrupt analysis comes back empty."""
+    path = tmp_path / "old.db"
+    ddl = (SCHEMA_DIR / "schema_v1.sql").read_text()
+    ddl = ddl.replace(",\n  payload BLOB)", ")").split("CREATE TABLE rx_corrupt")[0]
+    conn = sqlite3.connect(path)
+    conn.executescript(ddl)
+    conn.execute("PRAGMA user_version=1")
+    conn.close()
+    with meshmap.open_db(path) as db:
+        assert (db.has_corrupt, db.has_payload) == (False, False)
+        s, r, c = db.summary(), db.relays(), db.corrupt()
+    assert "rx_corrupt" not in s["tables"]
+    assert any("no rx_corrupt table" in n for n in s["notes"])
+    assert r["corrupt_copies_unlisted"] == 0
+    assert c["tiers"] == dict.fromkeys(meshmap.CORRUPT_TIERS, 0) and c["frames"] == []
+
+
+def test_cli_prints_corrupt_frames(corrupt_db, capsys) -> None:
+    from meshtastic_mcp import __main__ as cli
+
+    with pytest.raises(SystemExit) as exit_:
+        cli.main(["meshmap", "corrupt", "--db", str(corrupt_db)])
+    assert exit_.value.code == 0
+    out = capsys.readouterr().out
+    assert "matched 4  unverified 2  header errors 1  no bytes 0" in out
+    assert "!88880088 0x00002002  20 bits (header 0)  blocks [9,10]  burst  relay 0xb2" in out
+    assert "failed checks: from_in_nodedb, hops, channel_hash_seen" in out
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "relays", "--db", str(corrupt_db)])
+    assert "self 0  corrupt 1  airtime" in capsys.readouterr().out
+
+
 # ---------- guarded connection ----------------------------------------------
 
 
@@ -1444,6 +1820,7 @@ def _call(server, name: str, args: dict):
         ("meshmap_noise_floor", {"bucket_s": 600}),
         ("meshmap_packet", {"sender": "!11110001", "packet_id": 100}),
         ("meshmap_redundancy", {"until": T0 + 9000}),
+        ("meshmap_corrupt", {"bucket_s": 600}),
         ("meshmap_links", {}),
         ("meshmap_relays", {}),
         ("meshmap_traceroutes", {"unknown_only": True}),
@@ -1473,6 +1850,20 @@ def test_tool_results_on_the_pi_capture_satisfy_their_schemas(server, pi_capture
     direct-delivery ratios from the Pi capture validate against each tool's outputSchema."""
     result = _call(server, name, {"db": str(pi_capture_db)})
     assert result.is_error is False, result.content
+
+
+@pytest.mark.parametrize("session", [True, False])
+@pytest.mark.parametrize("name", ["meshmap_corrupt", "meshmap_relays", "meshmap_summary"])
+def test_tool_results_on_corrupt_frames_satisfy_their_schemas(
+    server, tmp_path, name, session
+) -> None:
+    """Guards the output schemas of every corrupt-frame tier: matched with blocks and colliders,
+    unverified with its header as read, and the untimed matches of a database with no session."""
+    db = _build_corrupt(tmp_path / "corrupt.db", session=session)
+    result = _call(server, name, {"db": str(db)})
+    assert result.is_error is False, result.content
+    if name == "meshmap_corrupt":
+        assert result.structured_content["tiers"]["matched"] == 4
 
 
 def test_snapshot_tool_result_satisfies_its_schema(server, mm_db, tmp_path) -> None:

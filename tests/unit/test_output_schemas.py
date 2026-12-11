@@ -38,6 +38,7 @@ TYPED = {
     "meshmap_noise_floor",
     "meshmap_packet",
     "meshmap_redundancy",
+    "meshmap_corrupt",
     "meshmap_query",
     "meshmap_snapshot",
 }

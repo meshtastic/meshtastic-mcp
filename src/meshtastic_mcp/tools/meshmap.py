@@ -16,6 +16,7 @@ from fastmcp.exceptions import ToolError
 
 from .. import meshmap as mm
 from ..schemas import (
+    MeshmapCorrupt,
     MeshmapLinkQuality,
     MeshmapLinks,
     MeshmapNodes,
@@ -72,7 +73,7 @@ def meshmap_nodes(
     their SNR and RSSI at our radio. A null in `hop_starts` means a pre-2.3 sender. Names,
     role and hardware come from the nodedb table ahead of NODEINFO. `all_undecoded` marks a
     sender none of whose packets decoded through any relay: a channel or key we do not share
-    (or PKI direct messages), not a weak link, since the radio drops frames failing CRC.
+    (or PKI direct messages), not a weak link, since frames failing CRC never reach rx_frame.
 
     Returns `{window_start_ms, window_end_ms, total, truncated, nodes: [{nodenum, node_id,
     role_name, hw_model_name, long_name, short_name, nodedb_last_heard_ms, first_heard_ms,
@@ -145,11 +146,14 @@ def meshmap_relays(
     redundant copies after one at 0 dB or better; copies of our own packets count as self
     echoes. Airtime is rx_frame.airtime_ms, else computed from the session row.
 
-    Returns `{airtime_available, unknown_relay_copies, total, truncated, relays: [{relay_byte,
-    resolved_id, method, candidates, possible_collision, collision_proven, repeat_in_packet,
-    snr_clusters, main_cluster, split, split_nodes, outlier_copies, our_byte, copies,
-    first_copies, sole_copies, redundant_copies, redundant_after_strong, self_echoes,
-    redundant_fraction, median_delay_ms, snr, hop_limit_left, airtime_ms,
+    `corrupt_copies` counts CRC-failed copies via the byte that a good copy matched (see
+    meshmap_corrupt); `corrupt_copies_unlisted` those via bytes with no good relayed copy.
+
+    Returns `{airtime_available, unknown_relay_copies, corrupt_copies_unlisted, total, truncated,
+    relays: [{relay_byte, resolved_id, method, candidates, possible_collision, collision_proven,
+    repeat_in_packet, snr_clusters, main_cluster, split, split_nodes, outlier_copies, our_byte,
+    copies, first_copies, sole_copies, redundant_copies, redundant_after_strong, self_echoes,
+    corrupt_copies, redundant_fraction, median_delay_ms, snr, hop_limit_left, airtime_ms,
     redundant_airtime_ms}], notes}`.
 
     Args:
@@ -353,12 +357,63 @@ def meshmap_redundancy(
 
 
 @app.tool()
+def meshmap_corrupt(
+    since: str | int | None = None,
+    until: str | int | None = None,
+    limit: int = 50,
+    match_window_s: float = 60.0,
+    max_error_fraction: float = 0.125,
+    bucket_s: int = 3600,
+    db: str | None = None,
+) -> MeshmapCorrupt:
+    """Analyse the CRC-failed LoRa frames (rx_corrupt): which packet, where the bit errors fell,
+    when, and what collided.
+
+    Nothing in a corrupt frame is trusted unless a good copy confirms it. Tier `matched`: a good
+    rx_frame copy of the same length within `match_window_s` differs in at most
+    `max_error_fraction` of the compared bits (all but hop_limit, next_hop and relay_node) and
+    every other packet's best copy is at least twice as far; the error bits, their LoRa blocks
+    and times, `pattern` (burst / scattered / mixed / clean) and the `colliders` heard
+    (`collider` same_packet / other / unheard) follow. `near_miss` marks a copy via a relay
+    byte no good copy of the packet carried. Tier `unverified`: no match; the header as read
+    is under `maybe` with plausibility `checks`. `header_error` rows have no bytes and are only
+    counted. Newest first.
+
+    Returns `{tiers, patterns, near_misses_by_relay_byte, same_packet_colliders, buckets:
+    [{start_ms, corrupt, good, corrupt_ratio}], total, truncated, frames: [{tier, rx_time_ms,
+    sender_id, packet_id_hex, error_bits, error_bit_offsets, header_error_bits,
+    payload_error_bits, relay_byte, hop_limit, relay_byte_seen, near_miss, blocks: [{block,
+    start_ms, end_ms, error_bits}], first_error_ms, pattern, collider, colliders, reason, maybe,
+    checks, plausible}], notes}`.
+
+    Args:
+        since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
+            (no zone = UTC) or epoch ms; omit for the first frame.
+        until: Window end, in the same forms; omit for the newest frame.
+        limit: Most frames to list (1-1000).
+        match_window_s: Seconds either side of a corrupt frame to look for good copies (0-3600).
+        max_error_fraction: Most error bits a match may have, as a share of the bits compared
+            (0-0.5).
+        bucket_s: Bucket width in seconds for the corrupt-to-good ratio (60-604800).
+        db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
+            /var/lib/meshtasticd/meshmap.db.
+    """
+    return cast(
+        MeshmapCorrupt,
+        _run(
+            lambda m: m.corrupt(since, until, limit, match_window_s, max_error_fraction, bucket_s),
+            db,
+        ),
+    )
+
+
+@app.tool()
 def meshmap_query(sql: str, limit: int = 200, db: str | None = None) -> MeshmapQueryResult:
     """Run one read-only SQL SELECT against a MeshMap database.
 
     Only a single SELECT or WITH ... SELECT runs; writes, ATTACH and PRAGMA writes are
-    refused, and a query stops after 10 s. Tables: rx_frame, node, link, remote_report,
-    route_hop, position, session, nodedb. `*_ms` columns and nodedb.updated_at are
+    refused, and a query stops after 10 s. Tables: rx_frame, rx_corrupt, node, link,
+    remote_report, route_hop, position, session, nodedb. `*_ms` columns and nodedb.updated_at are
     epoch ms, other times epoch s.
 
     Returns `{columns, rows, row_count, truncated}`; BLOBs come back as hex.

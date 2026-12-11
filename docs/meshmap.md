@@ -49,18 +49,19 @@ authorizer that allows only SELECT; a live database in WAL mode reads while mesh
 | `meshmap_summary` | `meshmap summary` | Schema version, sessions (our node, firmware, region, modem settings), time span, row count per table, frames by decode state, distinct senders, our own echoes. |
 | `meshmap_nodes` | `meshmap nodes` | One entry per sender other than us: first and last heard, frames originated, direct receptions with SNR and RSSI, decode failures, packets and undecoded packets with `all_undecoded`, role and hardware model, `hop_start` values (null: a pre-2.3 sender). |
 | `meshmap_links` | `meshmap links` | Directed links with evidence `direct` (sender heard with no hops taken), `relay` (last relay of a relayed frame, named by its relay byte) or `traceroute` (consecutive route hops), each with sample count and SNR. |
-| `meshmap_relays` | `meshmap relays` | One entry per relay byte: candidate nodes and roles, collision evidence, copies split into first (and sole), redundant (and redundant after a strong copy) and self echoes, median delay behind the first copy, SNR, hop limit left, airtime of all and of redundant copies. |
+| `meshmap_relays` | `meshmap relays` | One entry per relay byte: candidate nodes and roles, collision evidence, copies split into first (and sole), redundant (and redundant after a strong copy) and self echoes, matched CRC-failed copies (`corrupt_copies`), median delay behind the first copy, SNR, hop limit left, airtime of all and of redundant copies. |
 | `meshmap_traceroutes` | `meshmap traceroutes` | Each traceroute copy with its forward and return routes from their origin, unknown hops marked, per-hop SNR. |
 | `meshmap_topology` | `meshmap topology` | A graph: `nodes` (kind `self`, `neighbour`, `ambiguous_neighbour`, `origin`, with role, hardware and names) and `links` (`neighbour` → self with inbound SNR, outbound SNR, frame counts, self echoes and collision evidence; `path` origin → neighbour with count and hops used). |
 | `meshmap_link_quality` | `meshmap link-quality` | One entry per neighbour heard transmitting, best first: SNR and RSSI statistics, saturation, margin over the decode floor, copies below the nominal floor, direct delivery, outbound SNR and asymmetry. |
 | `meshmap_noise_floor` | `meshmap noise-floor` | RSSI − SNR over weak copies, overall and per time bucket. `snr_below` (default −3 dB, CLI `--snr-below`) and `bucket_s` (default 3600, 60-604800, CLI `--bucket-s`). |
 | `meshmap_packet` | `meshmap packet SENDER ID` | Every copy of one packet: time, delay behind the first, direct or the resolved relay, hops used, SNR, RSSI, MQTT, decode state, self echo. |
 | `meshmap_redundancy` | `meshmap redundancy` | Copies per packet over LoRa: extra copies of all frames from other nodes, echoes of our own apart, a copies histogram, busiest packets first. |
+| `meshmap_corrupt` | `meshmap corrupt` | CRC-failed frames: each matched to its packet where a good copy confirms it, with its error bits, the LoRa blocks and times they fell in, burst / scattered / mixed, and the copies heard that may have collided; the rest unverified with plausibility checks. Totals by tier and pattern, near misses per relay byte, corrupt-to-good ratio per `bucket_s`. See CRC-failed frames. |
 | `meshmap_query` | `meshmap query SQL` | One SELECT or WITH ... SELECT, at most 1000 rows and 10 s. BLOBs come back as hex. |
 | `meshmap_snapshot` | `meshmap snapshot` | A consistent single-file copy via the SQLite backup API, by default under `<MCP data dir>/meshmap/`. Never overwrites. |
 
-`nodes`, `links`, `relays`, `traceroutes`, `topology`, `link_quality`, `noise_floor` and
-`redundancy` take a window:
+`nodes`, `links`, `relays`, `traceroutes`, `topology`, `link_quality`, `noise_floor`,
+`redundancy` and `corrupt` take a window:
 
 - `since` / `until` (CLI `--since` / `--until`), inclusive, each one of:
   - relative, `-2h`, `-30m`, `-1d`, `-45s` (the minus is optional; on the CLI write
@@ -145,7 +146,7 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   - `saturated`: median SNR above `saturation_db` (+5 dB); `rank_by` is then `rssi`. Links
     are listed saturated first by RSSI, then by median SNR.
   - `floor_db` / `floor_source`: the lowest SNR of any copy in the window (`observed`; every
-    logged frame passed the radio's CRC) when that is below the nominal floor for the session's
+    `rx_frame` row passed the radio's CRC) when that is below the nominal floor for the session's
     spreading factor, else the nominal one (`nominal`: SF7 −7.5, SF8 −10, SF9 −12.5, SF10 −15,
     SF11 −17.5, SF12 −20 dB). `margin_db` is the median SNR minus `floor_db`, a lower bound
     when saturated. `below_nominal_floor` counts copies under the nominal floor.
@@ -161,19 +162,91 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   on strong ones SNR is saturated and the difference means nothing. Buckets start on
   multiples of `bucket_s` since the epoch.
 - **Undecoded**: `undecoded_packets` counts a sender's packets of which no copy decoded
-  (`decoded` 0 or 2); `all_undecoded` is true when that is all of them. The radio drops frames
-  that fail CRC before MeshMap logs them, so this is a channel or key we do not share (or PKI
+  (`decoded` 0 or 2); `all_undecoded` is true when that is all of them. Frames that fail CRC go
+  to `rx_corrupt`, never `rx_frame`, so this is a channel or key we do not share (or PKI
   direct messages), not a weak link.
 - **Traceroute origin**: a request's forward route starts at its sender; a reply's forward
   route at the reply's destination and its return route at the reply's sender. Each hop's
   SNR was measured by that hop's node. A null node is a relay that did not add itself and
   never forms a link. A hop seen in both a request copy and its reply counts once.
 
+## CRC-failed frames
+
+meshtasticd writes a frame that fails the LoRa CRC to `rx_corrupt`, never to `rx_frame`.
+Nothing in a corrupt frame is trusted unless a good copy of its packet confirms it, and
+`meshmap_corrupt` is the only analysis that reads `rx_corrupt`: no links, relays, topology or
+other counts include corrupt frames, apart from `meshmap_summary`'s row count and
+`meshmap_relays`' `corrupt_copies` (matched frames only).
+
+Copies of one packet carry the same encrypted payload byte for byte, since relays rebroadcast
+it unchanged, and under AES-CTR a bit error in the ciphertext stays one bit. Between copies
+only hop_limit (the low 3 flag bits), next_hop and relay_node change. A good `rx_frame` copy,
+rebuilt as its header columns plus `payload`, therefore predicts every other bit of a corrupt
+copy, and the bits that differ are exactly the errors.
+
+Parameters: `match_window_s` (default 60, CLI `--match-window-s`), `max_error_fraction`
+(default 0.125, `--max-error-fraction`), `bucket_s` (default 3600, `--bucket-s`), `limit`.
+
+- **Tiers**:
+  - `matched`: the frame's bits are compared with every good copy with a `payload` of the same
+    total length within `match_window_s`, leaving out hop_limit, next_hop and relay_node (and
+    the channel hash when the copy has none). The corrupt header chooses no candidates.
+    Copies of one packet count as one candidate, at their closest. The closest packet matches
+    when it differs in at most `max_error_fraction` of the compared bits and every other
+    packet's closest copy is at least twice as far (or there is none).
+  - `unverified`: no match. `reason` is `no_candidate`, `too_far` or `ambiguous`, with the
+    closest two candidates. The header as read is under `maybe` (null under 16 bytes).
+    `checks`: `from_in_nodedb` (the from field is in the `nodedb` table), `hops`
+    (hop_limit ≤ hop_start ≤ 7; the 3-bit field cannot exceed 7), `channel_hash_seen` (in a
+    good `rx_frame` row), `size` (at least the 16-byte header); `plausible` when all pass.
+  - `header_error`: `header_valid` 0; no bytes, only counted. `no_bytes`: a row with no `raw`
+    though its header was valid, only counted.
+- **Errors** (matched): `error_bits`, `error_bit_offsets` (byte × 8 + bit, bit 0 least
+  significant, from the start of the frame), `error_byte_offsets`, split into
+  `header_error_bits` (bytes 0-15) and `payload_error_bits`. `relay_byte` and `hop_limit` are
+  as read. `relay_byte_suspect` / `hop_limit_suspect`: an error fell in the same LoRa block,
+  so they may be wrong (without a session row: any header error). `relay_byte_seen`: a good
+  copy of the packet carried that relay byte. `near_miss`: it did not, and the byte is not
+  suspect: a relay's copy no good frame shows, which we would otherwise have missed.
+- **Blocks**: from the session's spreading factor (SF), bandwidth, coding rate (CR) and
+  preamble, in LoRa explicit-header framing. A symbol lasts Ts = 2^SF / BW; low data rate
+  optimisation (DE) is on when Ts > 16 ms. The preamble lasts (preamble + 4.25) Ts. Block 0
+  is 8 symbols at CR 4/8 and carries SF−2 nibbles: the 5 LoRa header nibbles, then the first
+  SF−7 frame nibbles. Each later block is 4+CR symbols and carries SF−2·DE nibbles. Each byte
+  is sent low nibble first. The interleaver spreads a block over all its symbols, so a block
+  (5 symbols, 41 ms, at SF11 / 250 kHz / 4/5) is the resolution. `blocks` lists each errored
+  block with its start and end in ms from the start of the preamble. The frame started at
+  `rx_time_ms` minus its airtime (`airtime_ms` when written, else computed);
+  `first_error_ms` is the epoch ms of the first errored block. `rx_time_ms` is when
+  meshtasticd logged the frame, so every derived time carries its handling delay.
+- **Pattern**: `burst` when the errored blocks form one run of consecutive blocks at least 2
+  long, or a single block with at least 3 error bits; `scattered` when every errored block
+  has one error bit and no two are adjacent; `mixed` otherwise; `clean` when no compared bit
+  differs (the errors fell in hop_limit, next_hop, relay_node or the CRC itself). A burst
+  suggests a collision; scattered errors suggest a frame near the noise floor.
+- **Colliders**: every `rx_frame` LoRa copy or other `rx_corrupt` row whose start (its
+  `rx_time_ms` minus its airtime) is within one block of `first_error_ms`, or which was on air
+  during the errored blocks (`overlaps`). `offset_ms` is its start minus the first error. A
+  corrupt candidate carries its matched identity (`verified`), else its header as read.
+  `collider`: `same_packet` when a verified candidate is a copy of the frame's own packet
+  (another relay rebroadcasting it: a relay storm), `other`, or `unheard`; null without
+  errors or timing.
+- **Summary**: `tiers`, `patterns` (matched frames), `near_misses_by_relay_byte`,
+  `same_packet_colliders`, and per bucket the `rx_corrupt` rows (every tier), the `rx_frame`
+  rows heard over LoRa (`good`) and `corrupt_ratio` = corrupt / (corrupt + good).
+- **Relays**: `meshmap_relays` counts `corrupt_copies` per relay byte, because a relay byte is
+  all a corrupt copy names its relay by and the relays view is keyed by it; `link_quality`
+  ranks resolved neighbours by SNR statistics of good copies, which corrupt copies would skew.
+  Only matched, relayed copies (the good copy's hop_start above the hop_limit read) whose
+  relay byte and hop_limit are not suspect count, with the default match settings.
+  `corrupt_copies_unlisted` counts those via a byte with no good relayed copy in the window.
+
 ## Tables
 
 | Table | Rows |
 | --- | --- |
-| `rx_frame` | One per copy heard: `rx_time_ms`, sender, destination, packet id, channel hash, `hop_start`, `hop_limit`, `relay_byte`, `next_hop_byte` (null for pre-2.3 senders), transport, `snr`, `rssi` (LoRa only), `size`, `portnum`, `decoded` (0 no channel, 1 decoded, 2 decode failed). `airtime_ms` (used ahead of the computed airtime when set) and `our_action` are not written yet. |
+| `rx_frame` | One per copy heard: `rx_time_ms`, sender, destination, packet id, channel hash, `hop_start`, `hop_limit`, `relay_byte`, `next_hop_byte` (null for pre-2.3 senders), transport, `snr`, `rssi` (LoRa only), `size` (bytes after the 16-byte header), `portnum`, `decoded` (0 no channel, 1 decoded, 2 decode failed), `payload` (the encrypted bytes after the header, as received; null on older rows). `airtime_ms` (used ahead of the computed airtime when set) and `our_action` are not written yet. |
+| `rx_corrupt` | One per frame that failed the LoRa CRC: `rx_time_ms`, `size` (the whole frame, header included), `snr`, `rssi`, `airtime_ms`, `error` (RadioLib state), `header_valid` (1 valid LoRa header, 0 header error, null unknown), `raw` (the whole frame as read; null when `header_valid` is 0). Absent from databases written before MeshMap kept CRC-failed frames. |
 | `node` | One per sender: first and last heard (epoch s), role and hardware model from NODEINFO. |
 | `remote_report` | TRACEROUTE, NEIGHBORINFO, TELEMETRY and ROUTING payloads, once per copy, with `request_id`. |
 | `route_hop` | Traceroute routes: `direction` (0 towards, 1 back), `idx`, `nodenum` (null unknown), `snr_q4` (SNR x 4, null unknown). |
