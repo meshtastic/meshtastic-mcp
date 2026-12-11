@@ -203,8 +203,9 @@ Parameters: `match_window_s` (default 60, CLI `--match-window-s`), `max_error_fr
     `checks`: `from_in_nodedb` (the from field is in the `nodedb` table), `hops`
     (hop_limit ≤ hop_start ≤ 7; the 3-bit field cannot exceed 7), `channel_hash_seen` (in a
     good `rx_frame` row), `size` (at least the 16-byte header); `plausible` when all pass.
-  - `header_error`: `header_valid` 0; no bytes, only counted. `no_bytes`: a row with no `raw`
-    though its header was valid, only counted.
+  - `header_error`: `header_valid` 0; no bytes, only counted. `no_bytes`: a row whose header
+    was valid or unknown but whose `raw` is NULL or empty (the radio read failed before
+    filling the buffer, e.g. an SPI error); never matched, only counted.
 - **Errors** (matched): `error_bits`, `error_bit_offsets` (byte × 8 + bit, bit 0 least
   significant, from the start of the frame), `error_byte_offsets`, split into
   `header_error_bits` (bytes 0-15) and `payload_error_bits`. `relay_byte` and `hop_limit` are
@@ -220,7 +221,7 @@ Parameters: `match_window_s` (default 60, CLI `--match-window-s`), `max_error_fr
   is sent low nibble first. The interleaver spreads a block over all its symbols, so a block
   (5 symbols, 41 ms, at SF11 / 250 kHz / 4/5) is the resolution. `blocks` lists each errored
   block with its start and end in ms from the start of the preamble. The frame started at
-  `rx_time_ms` minus its airtime (`airtime_ms` when written, else computed);
+  `rx_time_ms` minus its airtime (`rx_corrupt.airtime_ms` when written, else computed);
   `first_error_ms` is the epoch ms of the first errored block. `rx_time_ms` is when
   meshtasticd logged the frame, so every derived time carries its handling delay.
 - **Pattern**: `burst` when the errored blocks form one run of consecutive blocks at least 2
@@ -230,7 +231,11 @@ Parameters: `match_window_s` (default 60, CLI `--match-window-s`), `max_error_fr
   suggests a collision; scattered errors suggest a frame near the noise floor.
 - **Colliders**: every `rx_frame` LoRa copy or other `rx_corrupt` row whose start (its
   `rx_time_ms` minus its airtime) is within one block of `first_error_ms`, or which was on air
-  during the errored blocks (`overlaps`). `offset_ms` is its start minus the first error. A
+  during the errored blocks (`overlaps`). meshtasticd never writes `rx_frame.airtime_ms`, so a
+  good copy's airtime is computed from the session. Its `rx_time_ms` is stamped where the
+  router takes the packet, slightly after an `rx_corrupt` row's, which is stamped in the
+  radio's error path: a good copy's start reads late by the queue delay (a few ms on native),
+  one reason the tolerance is a whole block. `offset_ms` is its start minus the first error. A
   corrupt candidate carries its matched identity (`verified`), else its header as read.
   `collider`: `same_packet` when a verified candidate is a copy of the frame's own packet
   (another relay rebroadcasting it: a relay storm), `other`, or `unheard`; null without

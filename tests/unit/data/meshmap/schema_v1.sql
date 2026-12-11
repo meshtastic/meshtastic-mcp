@@ -24,6 +24,16 @@ CREATE TABLE rx_frame(
   payload BLOB);
 CREATE INDEX rx_frame_packet ON rx_frame(sender, packet_id);
 CREATE INDEX rx_frame_time ON rx_frame(rx_time_ms);
+CREATE TABLE rx_corrupt(
+  rx_time_ms INTEGER NOT NULL,
+  size INTEGER NOT NULL,
+  snr REAL,
+  rssi INTEGER,
+  airtime_ms INTEGER,
+  error INTEGER NOT NULL /*RadioLib state*/,
+  header_valid INTEGER /*1 valid LoRa header, 0 header error, NULL unknown*/,
+  raw BLOB /*the whole frame as read, PacketHeader included; NULL when header_valid = 0*/);
+CREATE INDEX rx_corrupt_time ON rx_corrupt(rx_time_ms);
 CREATE TABLE node(
   nodenum INTEGER PRIMARY KEY,
   first_heard INTEGER NOT NULL,
@@ -100,13 +110,3 @@ CREATE TABLE nodedb(
   via_mqtt INTEGER NOT NULL,
   heard_rf INTEGER NOT NULL);
 CREATE INDEX nodedb_heard ON nodedb(last_heard);
-CREATE TABLE rx_corrupt(
-  rx_time_ms INTEGER NOT NULL,
-  size INTEGER NOT NULL,
-  snr REAL,
-  rssi INTEGER,
-  airtime_ms INTEGER,
-  error INTEGER NOT NULL /*RadioLib state*/,
-  header_valid INTEGER /*1 valid LoRa header, 0 header error, NULL unknown*/,
-  raw BLOB /*the whole frame as read, PacketHeader included; NULL when header_valid = 0*/);
-CREATE INDEX rx_corrupt_time ON rx_corrupt(rx_time_ms);

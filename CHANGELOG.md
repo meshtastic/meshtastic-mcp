@@ -39,7 +39,8 @@ All notable changes are documented here. Format loosely follows
   the bits relays change; it then reports the error bits, the LoRa blocks and times they fell
   in, burst / scattered / mixed, copies heard that may have collided, and near misses (a
   relay's copy no good frame shows). Other frames are `unverified`, their header as read with
-  plausibility checks, and count nowhere else; header errors are only counted.
+  plausibility checks, and count nowhere else; header errors and rows with no bytes (a failed
+  radio read) are only counted.
   `meshmap_relays` adds `corrupt_copies` per relay byte. Databases without `rx_corrupt` or
   `rx_frame.payload` still read.
 

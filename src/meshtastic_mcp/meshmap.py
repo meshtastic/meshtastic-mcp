@@ -2180,7 +2180,8 @@ class MeshMap:
         }
         if row["header_valid"] == 0:
             e["tier"] = "header_error"
-        elif row["raw"] is None:
+        elif not row["raw"]:
+            # The firmware read no bytes (readData() failed, e.g. an SPI error): nothing to match.
             e["tier"] = "no_bytes"
         else:
             raw = bytes(row["raw"])

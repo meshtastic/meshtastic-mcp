@@ -377,8 +377,8 @@ def meshmap_corrupt(
     and times, `pattern` (burst / scattered / mixed / clean) and the `colliders` heard
     (`collider` same_packet / other / unheard) follow. `near_miss` marks a copy via a relay
     byte no good copy of the packet carried. Tier `unverified`: no match; the header as read
-    is under `maybe` with plausibility `checks`. `header_error` rows have no bytes and are only
-    counted. Newest first.
+    is under `maybe` with plausibility `checks`. `header_error` rows (and `no_bytes` rows, whose
+    radio read failed) have no bytes and are only counted. Newest first.
 
     Returns `{tiers, patterns, near_misses_by_relay_byte, same_packet_colliders, buckets:
     [{start_ms, corrupt, good, corrupt_ratio}], total, truncated, frames: [{tier, rx_time_ms,

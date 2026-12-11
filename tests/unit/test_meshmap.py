@@ -1685,6 +1685,26 @@ def test_corrupt_summary_counts_tiers_patterns_near_misses_and_ratio(corrupt_db)
     assert (bucket["corrupt"], bucket["good"], bucket["corrupt_ratio"]) == (7, 9, 0.438)
 
 
+def test_corrupt_rows_with_a_valid_header_but_no_bytes_are_counted_never_matched(
+    tmp_path,
+) -> None:
+    """Guards the no_bytes tier: the firmware leaves raw NULL when the radio read failed before
+    filling the buffer (header_valid 1, or unknown), and SQLite stores a zero-length read as an
+    empty blob. Both rows, beside good copies they could otherwise be compared with, count as
+    no_bytes, are not listed, and add nothing to a relay's corrupt_copies."""
+    path = _build_corrupt(
+        tmp_path / "no-bytes.db", corrupt=[*CORRUPT, (300_100, 1, None), (300_200, None, b"")]
+    )
+    with meshmap.open_db(path) as db:
+        r = db.corrupt()
+        relays = _by(db.relays()["relays"], "relay_byte")
+    assert r["tiers"] == {"matched": 4, "unverified": 2, "header_error": 1, "no_bytes": 2}
+    assert {300_100, 300_200}.isdisjoint(f["rx_time_ms"] - C0 for f in r["frames"])
+    assert r["total"] == 6
+    assert sum(b["corrupt"] for b in r["buckets"]) == len(CORRUPT) + 2
+    assert relays[0xA1]["corrupt_copies"] == 1
+
+
 def test_corrupt_match_window_and_error_fraction_are_parameters(corrupt_db) -> None:
     """Guards the parameters: a 10 s window leaves C1, 20 s from its good copies, with no
     candidate, and a 1/50 error fraction turns C2's 20 of 429 bits too far."""
@@ -1728,7 +1748,10 @@ def test_a_database_without_rx_corrupt_or_payload_still_reads(tmp_path) -> None:
     corrupt analysis comes back empty."""
     path = tmp_path / "old.db"
     ddl = (SCHEMA_DIR / "schema_v1.sql").read_text()
-    ddl = ddl.replace(",\n  payload BLOB)", ")").split("CREATE TABLE rx_corrupt")[0]
+    ddl = ddl.replace(",\n  payload BLOB)", ")")
+    start = ddl.index("CREATE TABLE rx_corrupt")
+    end = ddl.index("\n", ddl.index("CREATE INDEX rx_corrupt_time")) + 1
+    ddl = ddl[:start] + ddl[end:]
     conn = sqlite3.connect(path)
     conn.executescript(ddl)
     conn.execute("PRAGMA user_version=1")
