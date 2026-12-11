@@ -1233,6 +1233,12 @@ class MeshmapMobilityThresholds(TypedDict):
     coarse_precision_bits: Annotated[
         int, Field(description="precision_bits up to this: a cell of hundreds of m or more")
     ]
+    propagation_min_r: Annotated[
+        float, Field(description="Pearson r with a declared-fixed node's medians: moves with it")
+    ]
+    propagation_min_shared_buckets: Annotated[
+        int, Field(description="counted buckets both need for moves_with")
+    ]
 
 
 class MeshmapMobilityPosition(TypedDict):
@@ -1250,6 +1256,12 @@ class MeshmapMobilityPosition(TypedDict):
         float | None, Field(description="m/s over its fixes that report a ground speed")
     ]
     speed_fixes: Annotated[int, Field(description="its fixes that report a ground speed")]
+
+
+class MeshmapMovesWith(TypedDict):
+    id: str
+    r: Annotated[float, Field(description="Pearson r of the shared counted bucket medians")]
+    shared_buckets: int
 
 
 class MeshmapDeclared(TypedDict):
@@ -1382,6 +1394,13 @@ class MeshmapMobilityNode(TypedDict):
     ]
     declared_fixed: Annotated[
         MeshmapDeclared | None, Field(description="the operator declared it fixed; else null")
+    ]
+    moves_with: Annotated[
+        list[MeshmapMovesWith],
+        Field(
+            description="declared-fixed nodes whose bucket medians it rises and falls with"
+            " (propagation_min_r over propagation_min_shared_buckets), strongest first"
+        ),
     ]
 
 

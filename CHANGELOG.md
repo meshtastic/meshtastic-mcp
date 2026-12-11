@@ -83,6 +83,9 @@ All notable changes are documented here. Format loosely follows
   Nodes declared fixed by `known_fixed` (`--known-fixed`) or in `meshmap-known.json` beside
   the database (node id to a free-text note; missing is fine, malformed refused, never
   written) read `fixed (declared)`, their signal change reported as propagation variation.
+  An undeclared node whose signal moves with a declared one's (r >= 0.7 over 4+ shared hourly
+  buckets) cites it in `moves_with` and its caveat ("likely propagation: moves with ...
+  (declared fixed), r=0.8"), and a drifting or mobile verdict drops a confidence step.
 - **MeshMap CRC-failed frames** - `meshmap_corrupt` (`meshmap corrupt`) reads the frames
   meshtasticd logs to `rx_corrupt` when they fail the LoRa CRC. A frame is `matched` to its
   packet only when a good copy with an encrypted `payload` confirms it bit for bit, leaving out

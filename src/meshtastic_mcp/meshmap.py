@@ -124,6 +124,13 @@ SIGNAL_VARYING = "signal varying"
 # is propagation variation, never drift or movement. Nothing is ever written to the file.
 KNOWN_FILE = "meshmap-known.json"
 DECLARED_FIXED = "fixed (declared)"
+# Declared-fixed nodes as reference links: an undeclared node whose counted bucket medians rise
+# and fall with a declared node's (Pearson r of at least PROPAGATION_MIN_R over at least
+# PROPAGATION_MIN_SHARED_BUCKETS buckets both counted) is likely seeing the same propagation.
+# The caveat cites them; a drifting or mobile verdict then drops one confidence step. Never
+# raises confidence.
+PROPAGATION_MIN_R = 0.7
+PROPAGATION_MIN_SHARED_BUCKETS = 4
 SIGNAL_ONLY_NOTE = (
     "its signal alone says mobile; with no position, hop change or sustained ground speed"
     " behind it, that is signal variation, not movement"
@@ -1033,6 +1040,46 @@ def _declare_fixed(e: dict[str, Any], note: str | None, source: str) -> None:
             " variation"
         )
     e.update(verdict=DECLARED_FIXED, basis="declared", confidence="high", caveat=caveat)
+
+
+def _moves_with_declared(entries: list[dict[str, Any]]) -> None:
+    """Cite the declared-fixed nodes each undeclared, changing node's signal moves with
+    (PROPAGATION_*): `moves_with` [{id, r, shared_buckets}], strongest first, and a caveat."""
+
+    def medians(e: dict[str, Any]) -> dict[int, float]:
+        return {b["start_ms"]: b["median"] for b in e["buckets"] if b["counted"]}
+
+    refs = [(e["id"], medians(e)) for e in entries if e["declared_fixed"] is not None]
+    if not refs:
+        return
+    for e in entries:
+        # Declared nodes are "fixed (declared)"; a change their fixes show is not propagation.
+        if e["basis"] == "position" or e["verdict"] not in (SIGNAL_VARYING, "drifting", "mobile"):
+            continue
+        mine = medians(e)
+        found = []
+        for ref_id, ref in refs:
+            shared = sorted(set(mine) & set(ref))
+            if len(shared) < PROPAGATION_MIN_SHARED_BUCKETS:
+                continue
+            try:
+                r = statistics.correlation([mine[t] for t in shared], [ref[t] for t in shared])
+            except statistics.StatisticsError:  # a constant series has no correlation
+                continue
+            if r >= PROPAGATION_MIN_R:
+                found.append({"id": ref_id, "r": round(r, 2), "shared_buckets": len(shared)})
+        if not found:
+            continue
+        found.sort(key=lambda m: (-m["r"], m["id"]))
+        e["moves_with"] = found
+        cited = ", ".join(f"{m['id']} (declared fixed), r={m['r']:g}" for m in found)
+        e["caveat"] = "; ".join(
+            filter(None, [e["caveat"], f"likely propagation: moves with {cited}"])
+        )
+        if e["verdict"] in ("drifting", "mobile"):
+            e["confidence"] = {"high": "medium", "medium": "low"}.get(
+                e["confidence"], e["confidence"]
+            )
 
 
 class MeshMap:
@@ -2783,6 +2830,7 @@ class MeshMap:
             if num in known:
                 _declare_fixed(e, **known[num])
             out.append(e)
+        _moves_with_declared(out)
         order = {
             "mobile": 0,
             "drifting": 1,
@@ -2815,6 +2863,8 @@ class MeshMap:
                 "speed_min_fixes": SPEED_MIN_FIXES,
                 "speed_sustained_m_s": SPEED_SUSTAINED_M_S,
                 "coarse_precision_bits": COARSE_PRECISION_BITS,
+                "propagation_min_r": PROPAGATION_MIN_R,
+                "propagation_min_shared_buckets": PROPAGATION_MIN_SHARED_BUCKETS,
             },
             "known_file": str(known_path),
             "known_file_found": known_found,
@@ -2885,6 +2935,7 @@ class MeshMap:
         signal, conf = e["verdict"], e["signal_confidence"]
         e["signal_verdict"] = signal
         e["declared_fixed"] = None
+        e["moves_with"] = []
         latest = fixes[-1] if fixes else stored
         speeds = [f["ground_speed"] for f in fixes if f["ground_speed"] is not None]
         median = statistics.median(speeds) if speeds else None

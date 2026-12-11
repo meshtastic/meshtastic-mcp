@@ -2747,7 +2747,7 @@ def _mobility_db(
     hopper_snr: tuple[float, float, float, float] = (-6.0, -6.0, -6.0, -6.0),
     positions: list[tuple] = (),
     nodedb_positions: dict[int, tuple] | None = None,
-    extra: dict[int, list[float]] | None = None,
+    extra: dict[int, list] | None = None,
     extra_rssi: dict[int, list[int]] | None = None,
     roles: dict[int, int] | None = None,
 ) -> Path:
@@ -2800,8 +2800,8 @@ def _mobility_db(
     for h in (0, 1):
         hour(h, SILENT, -17.0)
     for num, medians in (extra or {}).items():
-        for h, m in enumerate(medians):
-            hour(h, num, m)
+        for h, m in enumerate(medians):  # a (median, n) pair sends n frames that hour
+            hour(h, num, *m) if isinstance(m, tuple) else hour(h, num, m)
     for num, rssis in (extra_rssi or {}).items():
         for h, r in enumerate(rssis):  # SNR saturated at +8 dB, so judged on RSSI
             hour(h, num, 8.0, rssi=[r - 1, r, r, r + 1])
@@ -2831,9 +2831,9 @@ def _mobility_db(
     )
 
 
-def _mobility(path: Path, **kw) -> dict:
+def _mobility(path: Path, known_fixed: list[int] | None = None, **kw) -> dict:
     with meshmap.open_db(_mobility_db(path, **kw)) as db:
-        return _by(db.mobility()["nodes"], "nodenum")
+        return _by(db.mobility(known_fixed=known_fixed)["nodes"], "nodenum")
 
 
 def test_mobility_judges_each_neighbour_from_its_hourly_median_snr(tmp_path) -> None:
@@ -2856,6 +2856,8 @@ def test_mobility_judges_each_neighbour_from_its_hourly_median_snr(tmp_path) -> 
     ]
     assert r["thresholds"]["stationary_spread_db"] == 3.0
     assert r["thresholds"]["mobile_spread_db"] == 10.0
+    assert r["thresholds"]["propagation_min_r"] == 0.7
+    assert r["thresholds"]["propagation_min_shared_buckets"] == 4
 
     stay = nodes[STAY]
     assert (stay["verdict"], stay["metric"], stay["spread_db"]) == ("stationary", "snr", 0.75)
@@ -3623,6 +3625,78 @@ def test_mobility_tool_takes_known_fixed(server, tmp_path) -> None:
     r = result.structured_content
     assert [k["id"] for k in r["known_fixed"]] == ["!5a5a0002"]
     assert _by(r["nodes"], "nodenum")[DRIFT]["verdict"] == "fixed (declared)"
+
+
+REF, CORR, UNCORR, SHORT = 0x5A5A0E01, 0x5A5A0E02, 0x5A5A0E03, 0x5A5A0E04
+CLOSE, LOOSE = 0x5A5A0E05, 0x5A5A0E06
+# REF, declared fixed, dips 4 dB and recovers over 5 buckets; CORR follows it 5 dB higher
+# (r = 1); CLOSE dips a bucket early (r = 0.76, over the 0.7 floor); LOOSE dips twice
+# (r = 0.6, under it); UNCORR swings every other bucket (r = 0.22); SHORT follows it for 5,
+# but sends 2 frames in the last two, too few to count, so they share only 3.
+REF_MEDIANS = [-10.0, -12.0, -14.0, -12.0, -10.0]
+
+
+def test_a_node_that_moves_with_a_declared_fixed_one_cites_it(tmp_path) -> None:
+    """Guards declared-fixed nodes as reference links: CORR's medians rise and fall with REF's
+    (r = 1 over 5 shared buckets), so its likely-propagation caveat cites REF, as does CLOSE's
+    (r 0.76); LOOSE (r 0.6), UNCORR (r 0.22) and SHORT (3 counted shared buckets, under 4)
+    cite nothing. All of them stay signal varying."""
+    nodes = _mobility(
+        tmp_path / "m.db",
+        extra={
+            REF: REF_MEDIANS,
+            CORR: [-5.0, -7.0, -9.0, -7.0, -5.0],
+            UNCORR: [-5.0, -9.0, -5.0, -9.0, -5.0],
+            SHORT: [-5.0, -7.0, -9.0, (-7.0, 2), (-5.0, 2)],
+            CLOSE: [-5.0, -9.0, -9.0, -5.0, -5.0],
+            LOOSE: [-5.0, -9.0, -7.0, -9.0, -5.0],
+        },
+        known_fixed=[REF],
+    )
+    corr = nodes[CORR]
+    assert corr["moves_with"] == [{"id": "!5a5a0e01", "r": 1.0, "shared_buckets": 5}]
+    assert corr["caveat"].endswith(
+        "; likely propagation: moves with !5a5a0e01 (declared fixed), r=1"
+    )
+    assert (corr["verdict"], corr["confidence"]) == ("signal varying", "medium")
+    assert nodes[CLOSE]["moves_with"] == [{"id": "!5a5a0e01", "r": 0.76, "shared_buckets": 5}]
+    assert nodes[CLOSE]["caveat"].endswith("moves with !5a5a0e01 (declared fixed), r=0.76")
+    for num in (UNCORR, SHORT, LOOSE):
+        assert nodes[num]["moves_with"] == []
+        assert "moves with" not in (nodes[num]["caveat"] or "")
+        assert nodes[num]["verdict"] == "signal varying"
+    assert nodes[REF]["moves_with"] == []
+
+
+def test_moving_with_a_declared_node_lowers_a_hop_backed_verdict(tmp_path) -> None:
+    """Guards the confidence rule: HOPPER, drifting at high confidence on a 6 dB swing backed by
+    its hop change, moves with REF over 4 shared buckets (r 1), so its confidence drops to
+    medium; without the declaration it stays high. It never rises."""
+    kw = {"extra": {REF: REF_MEDIANS}, "hopper_snr": (-5.0, -8.0, -11.0, -8.0)}
+    plain = _mobility(tmp_path / "a.db", **kw)[HOPPER]
+    cited = _mobility(tmp_path / "b.db", known_fixed=[REF], **kw)[HOPPER]
+    assert (plain["verdict"], plain["basis"], plain["confidence"]) == (
+        "drifting",
+        "signal+hops",
+        "high",
+    )
+    assert (cited["verdict"], cited["confidence"]) == ("drifting", "medium")
+    assert cited["moves_with"] == [{"id": "!5a5a0e01", "r": 1.0, "shared_buckets": 4}]
+
+
+def test_a_node_its_fixes_show_moving_cites_no_declared_node(tmp_path) -> None:
+    """Guards position over correlation: DRIFT's fixes are 1112 m apart, so it is mobile on its
+    position at high confidence; though its SNR rises with REF's (r = 1), it cites nothing and
+    keeps its confidence, because the fixes, not the signal, decided it."""
+    nodes = _mobility(
+        tmp_path / "p.db",
+        extra={REF: [-16.0, -15.0, -14.0, -12.75]},
+        positions=[_fix(0, DRIFT, 1), _fix(2, DRIFT, 2, 100_000)],
+        known_fixed=[REF],
+    )
+    drift = nodes[DRIFT]
+    assert (drift["verdict"], drift["basis"], drift["confidence"]) == ("mobile", "position", "high")
+    assert drift["moves_with"] == []
 
 
 def test_cli_declares_nodes_fixed(tmp_path, capsys) -> None:

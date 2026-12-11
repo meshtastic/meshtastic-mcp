@@ -180,7 +180,10 @@ it arrives. `meshmap_nodes` and `meshmap_topology` carry `mqtt_gateways` per nod
   change backs a drifting or mobile one. Speeds that were ignored leave the basis `signal`.
   When the operator says a node is a permanent install, pass it in `known_fixed` (or have
   them list it in `meshmap-known.json` beside the database): it reads `fixed (declared)` and
-  its signal change is reported as propagation variation.
+  its signal change is reported as propagation variation. A changing node whose signal rises
+  and falls with a declared one's (r >= 0.7 over 4+ shared buckets) cites it in `moves_with`
+  and its caveat ("likely propagation: moves with !... (declared fixed), r=0.8"); drifting or
+  mobile then drops a confidence step. Declaring a few known installs sharpens the rest.
 - `meshmap_reach(tz_offset_min=...)` counts, by local hour and distance band (default <10,
   10-40, >=40 km; `units="mi"` gives 6 and 25 mi), the packets that reached us via the mesh
   by their origin's distance, with distinct origins and the fewest and median hops: far bands

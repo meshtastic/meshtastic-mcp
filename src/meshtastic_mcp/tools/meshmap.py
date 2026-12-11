@@ -435,7 +435,11 @@ def meshmap_mobility(
     install"}; a missing file is fine, a malformed one an error; nothing is written to it),
     read `fixed (declared)` (`basis` `declared`, `declared_fixed` {note, source}): any signal
     change is propagation variation ("RSSI varied 7 dB over 12 h"), never drift or movement.
-    Their evidence and signal fields stay.
+    Their evidence and signal fields stay. An undeclared signal varying, drifting or mobile
+    node not decided by position whose bucket medians correlate with a declared node's
+    (Pearson r >= 0.7 over >= 4 shared counted buckets) lists it in `moves_with` [{id, r,
+    shared_buckets}] and its caveat ("likely propagation: moves with !... (declared fixed),
+    r=0.8"); drifting or mobile then drops one confidence step. It never raises confidence.
 
     Returns `{bucket_s, thresholds, known_file, known_file_found, known_fixed: [{id, note,
     source, heard}], total, truncated, nodes: [{id, short_name, role_name,
@@ -443,8 +447,8 @@ def meshmap_mobility(
     frames, via_mqtt_copies, first_ms, last_ms, covered_h, silent_h, buckets: [{start_iso, n,
     median, counted}], spread_db, trend_db_per_h, trend_change_db, trend_r2, drift_db,
     signal_flat, hops_used: {packets, values, variance, fewest_per_bucket}, relays: [{via, copies}],
-    heard_us_after, signal_verdict, basis, declared_fixed, position: {fixes, latest, moved_m,
-    allowed_m, max_ground_speed, median_ground_speed, speed_fixes}}], notes}`.
+    heard_us_after, signal_verdict, basis, declared_fixed, moves_with, position: {fixes, latest,
+    moved_m, allowed_m, max_ground_speed, median_ground_speed, speed_fixes}}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601

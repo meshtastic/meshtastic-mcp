@@ -309,6 +309,8 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   | `trend_min_buckets` | 5 | counted buckets a consistent trend needs |
   | `trend_min_db` | 2.0 | `trend_change_db` a consistent trend needs |
   | `trend_min_r2` | 0.6 | `trend_r2` (R² of the linear fit to the bucket medians) a consistent trend needs |
+  | `propagation_min_r` | 0.7 | Pearson r of a node's bucket medians with a declared-fixed node's that cites it in `moves_with` |
+  | `propagation_min_shared_buckets` | 4 | counted buckets the two must share for that |
   | `silent_after_s` | 7200 | not heard this long before the window's last frame: said in `evidence` |
   | `fixed_roles` | ROUTER, ROUTER_LATE, CLIENT_BASE | reported as `role_hint` `fixed` |
   | `position_slack_m` | 30.0 | added to two fixes' `uncertainty_m` before they count as movement |
@@ -389,6 +391,15 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   install); RSSI varied 7 dB over 12 h: propagation variation"), never drift or movement. Its
   evidence and signal fields stay. The result lists `known_fixed` (`{id, note, source,
   heard}`), `known_file` and `known_file_found`; the CLI prints "declared fixed: ..." first.
+
+  Declared nodes are reference links. An undeclared node that is `signal varying`, `drifting`
+  or `mobile` on anything but its position, and whose counted bucket medians rise and fall
+  with a declared node's (Pearson r of at least `propagation_min_r`, 0.7, over at least
+  `propagation_min_shared_buckets`, 4, buckets both counted), lists it in `moves_with`
+  (`{id, r, shared_buckets}`, strongest first) and its caveat ends "likely propagation: moves
+  with !0e807cf0 (declared fixed), r=0.8". A `drifting` or `mobile` verdict then drops one
+  confidence step; the verdict itself and `signal varying`'s confidence stay. It never raises
+  confidence.
 - **Reach**: `mode` says what counts (`mode_label` says it in words, and so does the CLI's
   first line):
 
