@@ -11,14 +11,15 @@ All notable changes are documented here. Format loosely follows
   `meshmap_query` and `meshmap_snapshot` (toolset `meshmap`) and `meshtastic-mcp meshmap` read
   the SQLite database meshtasticd's MeshMap module records: direct, relay and traceroute links
   with SNR, relay bytes resolved to nodes with the method and a collision check (a byte whose
-  SNR clusters match two nodes' own SNRs is split between them), relays ranked
-  by the airtime they spend on copies we already had, a {nodes, links} graph of our
-  neighbours and the origins they carry, every copy of one packet, extra-copy counts,
-  traceroute routes with unknown hops, and single SELECTs behind a read-only authorizer.
-  Windows take `since` / `until` as relative times, ISO 8601 or epoch ms; our own node is
-  labelled in every result. Schema v1 to v3 are read; a newer one is refused. The
-  `meshtastic-meshmap` skill holds the caveats and recipes, and `doctor` reports the
-  database. See docs/meshmap.md.
+  SNR clusters match two nodes' own SNRs is split between them), relays ranked by the airtime
+  they spend on copies we already had, a {nodes, links} graph of our neighbours and the
+  origins they carry, every copy of one packet, extra-copy counts, traceroute routes with
+  unknown hops, and single SELECTs behind a read-only authorizer. Windows take `since` /
+  `until` as relative times, ISO 8601 or epoch ms; our own node is labelled in every result.
+  Only MeshMap schema v1 is read; any other version, such as a v2 or v3 file from a
+  pre-release meshtasticd build, is refused with how to recollect it. The `meshtastic-meshmap`
+  skill holds the caveats and recipes, and `doctor` reports the database and its schema. See
+  docs/meshmap.md.
 
 ### Fixed
 - **`capture_display` on 480x320 TFTs** - a BaseUI mono frame may be up to 65535 bytes, the

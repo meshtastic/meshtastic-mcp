@@ -1,6 +1,6 @@
 -- SPDX-FileCopyrightText: Meshtastic contributors
 -- SPDX-License-Identifier: GPL-3.0-only
--- Copy of meshtasticd's MeshMap migration v1 (src/modules/Native/MeshMapModule.cpp, MIGRATIONS).
+-- Copy of meshtasticd's MeshMap schema v1, the only migration (src/modules/Native/MeshMapModule.cpp, MIGRATIONS).
 CREATE TABLE rx_frame(
   rx_time_ms INTEGER NOT NULL,
   sender INTEGER NOT NULL,
@@ -73,3 +73,29 @@ CREATE TABLE position(
   altitude INTEGER,
   precision_bits INTEGER);
 CREATE INDEX position_node ON position(nodenum, rx_time);
+CREATE TABLE session(
+  started_at INTEGER NOT NULL,
+  our_nodenum INTEGER NOT NULL,
+  firmware TEXT NOT NULL,
+  region INTEGER NOT NULL,
+  modem_preset INTEGER,
+  frequency_mhz REAL,
+  bandwidth_khz REAL NOT NULL,
+  spread_factor INTEGER NOT NULL,
+  coding_rate INTEGER NOT NULL,
+  preamble_symbols INTEGER NOT NULL);
+CREATE INDEX session_time ON session(started_at);
+CREATE TABLE nodedb(
+  nodenum INTEGER PRIMARY KEY,
+  updated_at INTEGER NOT NULL,
+  last_heard INTEGER,
+  long_name TEXT,
+  short_name TEXT,
+  hw_model INTEGER,
+  role INTEGER,
+  hops_away INTEGER,
+  next_hop INTEGER,
+  snr REAL,
+  via_mqtt INTEGER NOT NULL,
+  heard_rf INTEGER NOT NULL);
+CREATE INDEX nodedb_heard ON nodedb(last_heard);

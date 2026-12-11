@@ -14,7 +14,8 @@ meshtastic-mcp.
 ## Start
 
 1. `meshmap_summary()` — schema version, our node, modem settings, time span, row counts.
-   Read `notes`: schema v1 means our node, self echoes and airtime are unknown.
+   Read `notes`: with no session row yet, our node, self echoes and airtime are unknown.
+   Only schema v1 opens; a v2/v3 file is from a pre-release build: move it aside, recollect.
 2. Not found or permission denied: pass `db=` (a file or its directory), set
    `MESHTASTIC_MCP_MESHMAP_DB`, or take a copy: `meshmap_snapshot()` (or
    `sudo sqlite3 /var/lib/meshtasticd/meshmap.db '.backup /tmp/meshmap.db'`) and pass its path.
@@ -28,10 +29,10 @@ and ISO. Lists are capped by `limit`; check `truncated`.
 ## What is and is not recorded
 
 - Recorded: every copy (sender, packet id, hop start/limit, relay byte, next-hop byte, SNR,
-  RSSI, size, port, decode state); roles and hardware from NODEINFO; from schema v3, a
+  RSSI, size, port, decode state); roles and hardware from NODEINFO; a
   snapshot of meshtasticd's NodeDB (`nodedb`: names, role, hops away, heard over RF); TRACEROUTE,
   NEIGHBORINFO, TELEMETRY and ROUTING payloads in `remote_report`; traceroute routes in
-  `route_hop`; from schema v2, a `session` row per start or radio change.
+  `route_hop`; a `session` row per start or radio change.
 - Not yet: positions (`position` is empty), the `link` table, `rx_frame.airtime_ms` and
   `rx_frame.our_action`. Use the computed airtime from `meshmap_relays` instead.
 - `remote_report` stores a payload once per copy heard, so count distinct
@@ -42,18 +43,20 @@ and ISO. Lists are capped by `limit`; check `truncated`.
 - **Relay bytes are one byte.** The relay of a relayed copy is known only by the low byte of
   its node number. `resolved` names the node and `method` says how sure: `traceroute`
   (confirmed by full node number) > `direct_sender` (the only candidate heard with 0 hops) >
-  `nodedb_direct` (v3: the only 0-hop radio neighbour in meshtasticd's NodeDB) >
+  `nodedb_direct` (the only 0-hop radio neighbour in meshtasticd's NodeDB) >
   `sole_candidate` (the only known node with that byte). `ambiguous` / `no_candidate` leave
   it null. Treat `possible_collision` as two nodes sharing the byte; `snr_clusters` shows the
   two SNR groups. When each group lines up with a different candidate's own SNR, the byte is
   split (`split`, `split_nodes`, method `snr_split`) and links follow the split; otherwise
   `outlier_copies` / `outlier_frames` count the copies left out of the link's SNR. Byte 0
-  means unknown. Before schema v3, relays that never send a frame of their own rarely resolve.
+  means unknown. Until NodeDB is first snapshotted, relays that never send a frame of their
+  own rarely resolve.
 - **Our own node.** Never read our node as a remote one: rows carry `self`, `*_self`,
-  `self_echo` or kind `self`, from the session table (schema v2+). On v1 every flag is false;
-  `notes` says so.
+  `self_echo` or kind `self`, from the session table. With no session row every flag is
+  false; `notes` says so.
 - **Self echoes.** Copies of our own packets coming back from relays are `self_echoes`, not
-  redundant copies; they show a relay forwarding us. Schema v1 cannot tell them apart.
+  redundant copies; they show a relay forwarding us. Without a session row they cannot be
+  told apart.
 - **SNR is measured by the receiver.** A direct or relay link's SNR is what our radio measured;
   a traceroute hop's SNR is what that hop's node measured from the hop before. Links are
   directed; A→B and B→A differ.

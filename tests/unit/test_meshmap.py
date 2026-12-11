@@ -3,8 +3,8 @@
 
 """MeshMap database access and the analyses the meshmap tools run.
 
-The fixture databases are built from `data/meshmap/schema_v*.sql`, copies of meshtasticd's
-MeshMap migrations, and filled with a small synthetic capture heard by our node US:
+The fixture databases are built from `data/meshmap/schema_v1.sql`, a copy of meshtasticd's
+MeshMap schema, and filled with a small synthetic capture heard by our node US:
 
 - A sends packet 100, heard direct (6 dB), then via the ROUTER R1 400 ms later and via R2
   900 ms later: two redundant copies.
@@ -89,8 +89,8 @@ REPORTS = [(20000, A, T, 400, 0), (21000, T, A, 401, 400)]
 
 def _build(
     path: Path,
-    version: int,
     *,
+    session: bool = True,
     frames: list[tuple] = FRAMES,
     nodes: list[tuple] = NODES,
     hops: list[tuple] = HOPS,
@@ -99,24 +99,21 @@ def _build(
 ) -> Path:
     conn = sqlite3.connect(path)
     conn.executescript((SCHEMA_DIR / "schema_v1.sql").read_text())
-    if version >= 2:
-        conn.executescript((SCHEMA_DIR / "schema_v2.sql").read_text())
+    conn.execute("PRAGMA user_version=1")
+    if session:
         conn.execute(
             "INSERT INTO session VALUES (?, ?, '2.8.0.test', 1, 0, 906.875, 250, 11, 5, 16)",
             (T0 // 1000 - 100, US),
         )
-    if version >= 3:
-        conn.executescript((SCHEMA_DIR / "schema_v3.sql").read_text())
-        # (num, long, short, hw, role, hops_away, heard_rf[, snr[, last_heard]])
-        for row in nodedb:
-            num, long_name, short_name, hw, role, hops_away, heard_rf = row[:7]
-            snr = row[7] if len(row) > 7 else None
-            last_heard = row[8] if len(row) > 8 else T0 // 1000
-            conn.execute(
-                "INSERT INTO nodedb VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, ?)",
-                (num, T0, last_heard, long_name, short_name, hw, role, hops_away, snr, heard_rf),
-            )
-    conn.execute(f"PRAGMA user_version={version}")
+    # (num, long, short, hw, role, hops_away, heard_rf[, snr[, last_heard]])
+    for row in nodedb:
+        num, long_name, short_name, hw, role, hops_away, heard_rf = row[:7]
+        snr = row[7] if len(row) > 7 else None
+        last_heard = row[8] if len(row) > 8 else T0 // 1000
+        conn.execute(
+            "INSERT INTO nodedb VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, ?)",
+            (num, T0, last_heard, long_name, short_name, hw, role, hops_away, snr, heard_rf),
+        )
     for dt, snd, dst, pid, hs, hl, relay, snr, rssi, size, dec, port in frames:
         next_hop = None if hs is None else 0
         conn.execute(
@@ -146,13 +143,14 @@ def _build(
 
 
 @pytest.fixture
-def v2_db(tmp_path) -> Path:
-    return _build(tmp_path / "meshmap.db", 2)
+def mm_db(tmp_path) -> Path:
+    return _build(tmp_path / "meshmap.db")
 
 
 @pytest.fixture
-def v1_db(tmp_path) -> Path:
-    return _build(tmp_path / "meshmap-v1.db", 1)
+def no_session_db(tmp_path) -> Path:
+    """A database meshtasticd has not yet written a session row to."""
+    return _build(tmp_path / "meshmap-nosession.db", session=False)
 
 
 def _by(items: list[dict], key: str) -> dict:
@@ -178,10 +176,10 @@ def test_lora_airtime_turns_on_low_data_rate_optimization_above_16ms_symbols() -
 # ---------- summary ----------------------------------------------------------
 
 
-def test_summary_counts_tables_decode_states_senders_and_self_frames(v2_db) -> None:
-    with meshmap.open_db(v2_db) as db:
+def test_summary_counts_tables_decode_states_senders_and_self_frames(mm_db) -> None:
+    with meshmap.open_db(mm_db) as db:
         s = db.summary()
-    assert s["schema_version"] == 2
+    assert s["schema_version"] == 1
     assert s["our_nodenums"] == [US]
     assert s["sessions"][0]["our_node_id"] == "!cd9e2dda"
     assert s["sessions"][0]["modem_preset_name"] == "LONG_FAST"
@@ -192,24 +190,25 @@ def test_summary_counts_tables_decode_states_senders_and_self_frames(v2_db) -> N
     assert s["self_frames"] == 2
     assert s["span_hours"] == round(21000 / 3_600_000, 2)
     assert s["last_rx_iso"] == "2023-11-14T22:15:21.000Z"
-    assert [n for n in s["notes"] if "no nodedb table" not in n] == []
+    assert s["notes"] == []
 
 
-def test_v1_summary_says_our_node_and_self_frames_are_unknown(v1_db) -> None:
-    with meshmap.open_db(v1_db) as db:
+def test_summary_without_a_session_row_says_our_node_and_self_frames_are_unknown(
+    no_session_db,
+) -> None:
+    with meshmap.open_db(no_session_db) as db:
         s = db.summary()
-    assert s["schema_version"] == 1
     assert s["sessions"] == []
     assert s["self_frames"] is None
     assert s["senders"] == 4
-    assert any("schema v1" in n for n in s["notes"])
+    assert any("no session row" in n for n in s["notes"])
 
 
 # ---------- nodes ------------------------------------------------------------
 
 
-def test_nodes_drop_self_and_report_direct_failures_and_old_firmware(v2_db) -> None:
-    with meshmap.open_db(v2_db) as db:
+def test_nodes_drop_self_and_report_direct_failures_and_old_firmware(mm_db) -> None:
+    with meshmap.open_db(mm_db) as db:
         r = db.nodes()
     assert [n["nodenum"] for n in r["nodes"]] == [A, OLD, T]
     a = r["nodes"][0]
@@ -227,24 +226,24 @@ def test_nodes_drop_self_and_report_direct_failures_and_old_firmware(v2_db) -> N
     assert old["direct"] == {"count": 0, "snr": None, "rssi": None}
 
 
-def test_nodes_limit_truncates(v2_db) -> None:
-    with meshmap.open_db(v2_db) as db:
+def test_nodes_limit_truncates(mm_db) -> None:
+    with meshmap.open_db(mm_db) as db:
         r = db.nodes(limit=1)
     assert r["total"] == 3
     assert r["truncated"] is True
     assert len(r["nodes"]) == 1
 
 
-def test_v1_nodes_cannot_drop_our_own_node(v1_db) -> None:
-    with meshmap.open_db(v1_db) as db:
+def test_nodes_without_a_session_row_cannot_drop_our_own_node(no_session_db) -> None:
+    with meshmap.open_db(no_session_db) as db:
         assert US in {n["nodenum"] for n in db.nodes()["nodes"]}
 
 
 # ---------- links ------------------------------------------------------------
 
 
-def test_links_from_direct_relay_and_traceroute_evidence(v2_db) -> None:
-    with meshmap.open_db(v2_db) as db:
+def test_links_from_direct_relay_and_traceroute_evidence(mm_db) -> None:
+    with meshmap.open_db(mm_db) as db:
         r = db.links()
     by_kind: dict[str, list[dict]] = {}
     for link in r["links"]:
@@ -279,8 +278,8 @@ def test_links_from_direct_relay_and_traceroute_evidence(v2_db) -> None:
     assert trace[(R1, T)]["snr"]["mean"] == 3.0
 
 
-def test_v1_links_leave_our_node_unknown(v1_db) -> None:
-    with meshmap.open_db(v1_db) as db:
+def test_links_without_a_session_row_leave_our_node_unknown(no_session_db) -> None:
+    with meshmap.open_db(no_session_db) as db:
         r = db.links()
     direct = [link for link in r["links"] if link["evidence"] == "direct"]
     assert {link["dst"] for link in direct} == {None}
@@ -289,8 +288,8 @@ def test_v1_links_leave_our_node_unknown(v1_db) -> None:
 # ---------- relays -----------------------------------------------------------
 
 
-def test_relays_split_first_redundant_and_self_echo_copies(v2_db) -> None:
-    with meshmap.open_db(v2_db) as db:
+def test_relays_split_first_redundant_and_self_echo_copies(mm_db) -> None:
+    with meshmap.open_db(mm_db) as db:
         r = db.relays()
     assert r["airtime_available"] is True
     assert r["unknown_relay_copies"] == 1
@@ -331,8 +330,8 @@ def test_relays_split_first_redundant_and_self_echo_copies(v2_db) -> None:
     assert amb["redundant_airtime_ms"] == round(LONGFAST_216_MS, 1)
 
 
-def test_v1_relays_have_no_airtime_or_self_echoes(v1_db) -> None:
-    with meshmap.open_db(v1_db) as db:
+def test_relays_without_a_session_row_have_no_airtime_or_self_echoes(no_session_db) -> None:
+    with meshmap.open_db(no_session_db) as db:
         r = db.relays()
     assert r["airtime_available"] is False
     relay = _by(r["relays"], "relay_byte")
@@ -345,8 +344,8 @@ def test_v1_relays_have_no_airtime_or_self_echoes(v1_db) -> None:
 # ---------- traceroutes ------------------------------------------------------
 
 
-def test_traceroutes_decode_both_directions_and_mark_unknown_hops(v2_db) -> None:
-    with meshmap.open_db(v2_db) as db:
+def test_traceroutes_decode_both_directions_and_mark_unknown_hops(mm_db) -> None:
+    with meshmap.open_db(mm_db) as db:
         r = db.traceroutes()
     reply, request = r["traceroutes"]
     assert (request["packet_id"], request["is_reply"], request["back"]) == (400, False, None)
@@ -369,8 +368,8 @@ def test_traceroutes_decode_both_directions_and_mark_unknown_hops(v2_db) -> None
     assert reply["unknown_hops"] == 1
 
 
-def test_traceroutes_unknown_only_keeps_copies_with_unknown_hops(v2_db) -> None:
-    with meshmap.open_db(v2_db) as db:
+def test_traceroutes_unknown_only_keeps_copies_with_unknown_hops(mm_db) -> None:
+    with meshmap.open_db(mm_db) as db:
         r = db.traceroutes(unknown_only=True)
     assert [t["packet_id"] for t in r["traceroutes"]] == [401]
 
@@ -397,8 +396,8 @@ def _iso(ms: int, zone: str = "Z") -> str:
         str(T0 + 19000),
     ],
 )
-def test_since_accepts_relative_iso_and_epoch_ms(v2_db, since) -> None:
-    with meshmap.open_db(v2_db) as db:
+def test_since_accepts_relative_iso_and_epoch_ms(mm_db, since) -> None:
+    with meshmap.open_db(mm_db) as db:
         r = db.nodes(since=since)
     assert r["window_start_ms"] == T0 + 19000
     assert r["window_start_iso"] == _iso(T0 + 19000)
@@ -406,8 +405,8 @@ def test_since_accepts_relative_iso_and_epoch_ms(v2_db, since) -> None:
     assert [(n["nodenum"], n["frames_originated"]) for n in r["nodes"]] == [(A, 1), (T, 1)]
 
 
-def test_window_notes_say_how_relative_and_zoneless_times_were_read(v2_db) -> None:
-    with meshmap.open_db(v2_db) as db:
+def test_window_notes_say_how_relative_and_zoneless_times_were_read(mm_db) -> None:
+    with meshmap.open_db(mm_db) as db:
         rel = db.nodes(since="-2s")["notes"]
         bare = db.nodes(since=_iso(T0 + 19000, ""))["notes"]
         zoned = db.nodes(since=_iso(T0 + 19000))["notes"]
@@ -416,8 +415,8 @@ def test_window_notes_say_how_relative_and_zoneless_times_were_read(v2_db) -> No
     assert zoned == []
 
 
-def test_until_closes_the_window_inclusively(v2_db) -> None:
-    with meshmap.open_db(v2_db) as db:
+def test_until_closes_the_window_inclusively(mm_db) -> None:
+    with meshmap.open_db(mm_db) as db:
         r = db.nodes(since=T0 + 5000, until=T0 + 9000)
     assert (r["window_start_ms"], r["window_end_ms"]) == (T0 + 5000, T0 + 9000)
     assert [(n["nodenum"], n["frames_originated"]) for n in r["nodes"]] == [(A, 3)]
@@ -431,8 +430,8 @@ def test_until_closes_the_window_inclusively(v2_db) -> None:
         (T0 + 9000, T0 + 5000, "is after until"),
     ],
 )
-def test_bad_windows_are_refused(v2_db, since, until, match) -> None:
-    with meshmap.open_db(v2_db) as db, pytest.raises(meshmap.MeshMapError, match=match):
+def test_bad_windows_are_refused(mm_db, since, until, match) -> None:
+    with meshmap.open_db(mm_db) as db, pytest.raises(meshmap.MeshMapError, match=match):
         db.nodes(since=since, until=until)
 
 
@@ -474,7 +473,6 @@ BYTE_REPORTS = [(600, ORIG, 0x01020304, 900, 0), (900, D, US, 501, 500)]
 def bytes_db(tmp_path) -> Path:
     return _build(
         tmp_path / "bytes.db",
-        2,
         frames=BYTE_FRAMES,
         nodes=BYTE_NODES,
         hops=BYTE_HOPS,
@@ -528,7 +526,6 @@ def test_a_collision_no_candidate_explains_keeps_its_flags_on_the_topology_link(
     frames = [(*f[:7], 0.0, *f[8:]) if f[1] == N2 else f for f in BYTE_FRAMES]
     path = _build(
         tmp_path / "unsplit.db",
-        2,
         frames=frames,
         nodes=BYTE_NODES,
         hops=BYTE_HOPS,
@@ -556,13 +553,7 @@ def test_snr_clusters_split_only_at_a_gap_of_ten_db() -> None:
     assert meshmap.snr_clusters([5.0]) is None
 
 
-def test_without_a_nodedb_table_results_say_relay_resolution_is_limited(v2_db) -> None:
-    with meshmap.open_db(v2_db) as db:
-        assert any("no nodedb table" in n for n in db.relays()["notes"])
-        assert any("no nodedb table" in n for n in db.links()["notes"])
-
-
-# ---------- schema v3: nodedb -------------------------------------------------
+# ---------- nodedb ---------------------------------------------------------------
 
 # Main capture plus a nodedb: X1 is a 0-hop radio neighbour and X2 is 2 hops away, so relay
 # byte 0xc3 resolves to X1. X3 (also 0xc3) is 0 hops away but only over MQTT, so it does not
@@ -576,22 +567,22 @@ NODEDB = [
 
 
 @pytest.fixture
-def v3_db(tmp_path) -> Path:
-    return _build(tmp_path / "meshmap-v3.db", 3, nodedb=NODEDB)
+def nodedb_db(tmp_path) -> Path:
+    return _build(tmp_path / "meshmap-nodedb.db", nodedb=NODEDB)
 
 
-def test_v3_nodedb_resolves_a_relay_byte_no_frame_settles(v3_db) -> None:
-    with meshmap.open_db(v3_db) as db:
+def test_nodedb_resolves_a_relay_byte_no_frame_settles(nodedb_db) -> None:
+    with meshmap.open_db(nodedb_db) as db:
         r = db.relays()
         c3 = _by(r["relays"], "relay_byte")[0xC3]
     assert (c3["resolved"], c3["method"]) == (X1, "nodedb_direct")
     assert c3["candidates"][0]["hops_away"] == 0
     assert {c["nodenum"] for c in c3["candidates"]} == {X1, X2, 0x999900C3}
-    assert not any("no nodedb table" in n for n in r["notes"])
+    assert r["notes"] == []
 
 
-def test_v3_names_and_role_come_from_nodedb_ahead_of_nodeinfo(v3_db) -> None:
-    with meshmap.open_db(v3_db) as db:
+def test_names_and_role_come_from_nodedb_ahead_of_nodeinfo(nodedb_db) -> None:
+    with meshmap.open_db(nodedb_db) as db:
         a = _by(db.nodes()["nodes"], "nodenum")[A]
         topo = _by(db.topology()["nodes"], "id")
     assert (a["long_name"], a["short_name"], a["role_name"]) == ("Alpha base", "ALF", "ROUTER")
@@ -620,9 +611,7 @@ def pi_db(tmp_path) -> Path:
         (N2, "88f0 node", "88f0", 9, ROLE_CLIENT, 0, 1, -20.5),
         (US, "Our Pi", "OUR", 9, ROLE_CLIENT, 0, 1, None, 0),
     ]
-    return _build(
-        tmp_path / "pi.db", 3, frames=frames, nodes=[], hops=[], reports=[], nodedb=nodedb
-    )
+    return _build(tmp_path / "pi.db", frames=frames, nodes=[], hops=[], reports=[], nodedb=nodedb)
 
 
 def test_pi_relay_byte_0xf0_splits_48_to_1_by_nodedb_snr(pi_db) -> None:
@@ -659,12 +648,13 @@ def test_our_own_nodedb_row_names_us_and_is_never_a_candidate(pi_db) -> None:
     assert sum(1 for n in topo["nodes"] if n["self"]) == 1
 
 
-def test_nodedb_last_heard_zero_reads_as_unknown_not_1970(tmp_path) -> None:
+@pytest.mark.parametrize("unstamped", [None, 0])
+def test_nodedb_last_heard_null_or_zero_reads_as_unknown_not_1970(tmp_path, unstamped) -> None:
+    # meshtasticd writes NULL when NodeDB never stamped the node; 0 means the same.
     path = _build(
         tmp_path / "unstamped.db",
-        3,
         nodedb=[
-            (A, "Office-ish", "OFC", 9, ROLE_CLIENT, 0, 1, -17.5, 0),
+            (A, "Office-ish", "OFC", 9, ROLE_CLIENT, 0, 1, -17.5, unstamped),
             (R1, None, None, 9, ROLE_ROUTER, 1, 1, None, T0 // 1000 + 5),
         ],
     )
@@ -677,21 +667,56 @@ def test_nodedb_last_heard_zero_reads_as_unknown_not_1970(tmp_path) -> None:
     assert topo["!222200a1"]["nodedb_last_heard_ms"] == (T0 // 1000 + 5) * 1000
 
 
-def test_schema_v3_opens_and_v4_is_refused(v3_db) -> None:
-    with meshmap.open_db(v3_db) as db:
+def test_empty_session_and_nodedb_tables_read_as_empty(tmp_path) -> None:
+    path = _build(tmp_path / "bare.db", session=False, frames=[], nodes=[], hops=[], reports=[])
+    with meshmap.open_db(path) as db:
+        s = db.summary()
+        r = db.relays()
+    assert s["tables"] == dict.fromkeys(meshmap.TABLES, 0)
+    assert (s["sessions"], r["relays"]) == ([], [])
+
+
+@pytest.mark.parametrize("version", [2, 3, 4])
+def test_only_schema_v1_opens_and_pre_release_versions_are_refused(nodedb_db, version) -> None:
+    with meshmap.open_db(nodedb_db) as db:
         assert db.summary()["tables"]["nodedb"] == len(NODEDB)
-    conn = sqlite3.connect(v3_db)
-    conn.execute("PRAGMA user_version=4")
+    conn = sqlite3.connect(nodedb_db)
+    conn.execute(f"PRAGMA user_version={version}")
     conn.close()
-    with pytest.raises(meshmap.MeshMapError, match="schema v4"):
-        meshmap.open_db(v3_db)
+    with pytest.raises(meshmap.MeshMapError, match=f"schema v{version};.*pre-release"):
+        meshmap.open_db(nodedb_db)
+
+
+def test_user_version_0_is_not_a_meshmap_database(nodedb_db) -> None:
+    conn = sqlite3.connect(nodedb_db)
+    conn.execute("PRAGMA user_version=0")
+    conn.close()
+    with pytest.raises(meshmap.MeshMapError, match="not a meshmap database"):
+        meshmap.open_db(nodedb_db)
+
+
+def test_doctor_reports_the_schema_and_says_how_to_recollect_a_pre_release_db(
+    nodedb_db, monkeypatch
+) -> None:
+    from meshtastic_mcp import doctor
+
+    monkeypatch.setenv(meshmap.DB_ENV, str(nodedb_db))
+    ok = doctor._meshmap_check()
+    assert (ok.status, ok.detail) == (doctor.STATUS_OK, f"{nodedb_db} (schema v1)")
+    conn = sqlite3.connect(nodedb_db)
+    conn.execute("PRAGMA user_version=3")
+    conn.close()
+    refused = doctor._meshmap_check()
+    assert refused.status == doctor.STATUS_DEGRADED
+    assert "schema v3" in refused.detail
+    assert "move it aside" in refused.fix
 
 
 # ---------- topology ------------------------------------------------------------
 
 
-def test_topology_places_self_neighbours_ambiguous_relays_and_origins(v2_db) -> None:
-    with meshmap.open_db(v2_db) as db:
+def test_topology_places_self_neighbours_ambiguous_relays_and_origins(mm_db) -> None:
+    with meshmap.open_db(mm_db) as db:
         r = db.topology()
     nodes = _by(r["nodes"], "id")
     kinds = {k: n["kind"] for k, n in nodes.items()}
@@ -742,8 +767,8 @@ def test_topology_outbound_snr_comes_from_traceroute_hops_after_us(bytes_db) -> 
     assert link["self_echoes"] == 1
 
 
-def test_v1_topology_uses_a_placeholder_self_node(v1_db) -> None:
-    with meshmap.open_db(v1_db) as db:
+def test_topology_without_a_session_row_uses_a_placeholder_self_node(no_session_db) -> None:
+    with meshmap.open_db(no_session_db) as db:
         r = db.topology()
     nodes = _by(r["nodes"], "id")
     assert nodes["self"]["kind"] == "self"
@@ -758,8 +783,8 @@ def test_v1_topology_uses_a_placeholder_self_node(v1_db) -> None:
 @pytest.mark.parametrize(
     ("sender", "packet_id"), [(A, 100), ("!11110001", "100"), ("0x11110001", "0x64")]
 )
-def test_packet_lists_every_copy_with_delay_and_resolved_relay(v2_db, sender, packet_id) -> None:
-    with meshmap.open_db(v2_db) as db:
+def test_packet_lists_every_copy_with_delay_and_resolved_relay(mm_db, sender, packet_id) -> None:
+    with meshmap.open_db(mm_db) as db:
         r = db.packet(sender, packet_id)
     assert (r["sender"], r["packet_id_hex"], r["self"]) == (A, "0x00000064", False)
     assert (r["copy_count"], r["extra_copies"], r["relay_bytes"]) == (3, 2, [0xA1, 0xB2])
@@ -781,8 +806,8 @@ def test_packet_lists_every_copy_with_delay_and_resolved_relay(v2_db, sender, pa
     assert (via_r2["delay_ms"], via_r2["first"], via_r2["self_echo"]) == (900, False, False)
 
 
-def test_packet_marks_our_own_packet_and_its_echoes(v2_db) -> None:
-    with meshmap.open_db(v2_db) as db:
+def test_packet_marks_our_own_packet_and_its_echoes(mm_db) -> None:
+    with meshmap.open_db(mm_db) as db:
         r = db.packet(US, 200)
     assert (r["self"], r["extra_copies"]) == (True, 2)
     assert all(c["self_echo"] for c in r["copies"])
@@ -792,13 +817,13 @@ def test_packet_marks_our_own_packet_and_its_echoes(v2_db) -> None:
     ("sender", "packet_id", "match"),
     [("!zz", 1, "not a node number"), (A, "ten", "not a packet id"), (A, 999, "no copy")],
 )
-def test_packet_errors(v2_db, sender, packet_id, match) -> None:
-    with meshmap.open_db(v2_db) as db, pytest.raises(meshmap.MeshMapError, match=match):
+def test_packet_errors(mm_db, sender, packet_id, match) -> None:
+    with meshmap.open_db(mm_db) as db, pytest.raises(meshmap.MeshMapError, match=match):
         db.packet(sender, packet_id)
 
 
-def test_redundancy_counts_extra_copies_apart_from_our_echoes(v2_db) -> None:
-    with meshmap.open_db(v2_db) as db:
+def test_redundancy_counts_extra_copies_apart_from_our_echoes(mm_db) -> None:
+    with meshmap.open_db(mm_db) as db:
         r = db.redundancy()
     assert (r["frames"], r["packets"], r["extra_copies"], r["self_echo_frames"]) == (10, 7, 3, 2)
     assert r["extra_fraction"] == 0.3
@@ -841,14 +866,14 @@ def test_traceroute_rows_mark_our_own_node(bytes_db) -> None:
         "PRAGMA query_only = OFF",
     ],
 )
-def test_authorizer_denies_writes_attach_and_pragma_writes(v2_db, sql) -> None:
-    with meshmap.open_db(v2_db) as db, pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+def test_authorizer_denies_writes_attach_and_pragma_writes(mm_db, sql) -> None:
+    with meshmap.open_db(mm_db) as db, pytest.raises(sqlite3.DatabaseError, match="not authorized"):
         db.conn.execute(sql)
 
 
-def test_authorizer_allows_reading_pragmas(v2_db) -> None:
-    with meshmap.open_db(v2_db) as db:
-        assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 2
+def test_authorizer_allows_reading_pragmas(mm_db) -> None:
+    with meshmap.open_db(mm_db) as db:
+        assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 1
         assert db.conn.execute("PRAGMA table_info(rx_frame)").fetchall()
 
 
@@ -863,32 +888,32 @@ def test_authorizer_allows_reading_pragmas(v2_db) -> None:
         ("SELECT * FROM nope", "no such table"),
     ],
 )
-def test_query_rejects_anything_but_one_select(v2_db, sql, match) -> None:
-    with meshmap.open_db(v2_db) as db, pytest.raises(meshmap.MeshMapError, match=match):
+def test_query_rejects_anything_but_one_select(mm_db, sql, match) -> None:
+    with meshmap.open_db(mm_db) as db, pytest.raises(meshmap.MeshMapError, match=match):
         db.query(sql)
 
 
-def test_query_returns_rows_and_hex_blobs(v2_db) -> None:
-    with meshmap.open_db(v2_db) as db:
+def test_query_returns_rows_and_hex_blobs(mm_db) -> None:
+    with meshmap.open_db(mm_db) as db:
         r = db.query("/* first */ SELECT packet_id, payload FROM remote_report ORDER BY packet_id;")
     assert r["columns"] == ["packet_id", "payload"]
     assert r["rows"] == [[400, "0a00"], [401, "0a00"]]
     assert (r["row_count"], r["truncated"]) == (2, False)
 
 
-def test_query_row_cap_holds(v2_db) -> None:
+def test_query_row_cap_holds(mm_db) -> None:
     many = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000) SELECT i FROM n"
-    with meshmap.open_db(v2_db) as db:
+    with meshmap.open_db(mm_db) as db:
         r = db.query(many, limit=1000)
         assert (r["row_count"], r["truncated"], len(r["rows"])) == (1000, True, 1000)
         with pytest.raises(meshmap.MeshMapError, match="between 1 and 1000"):
             db.query(many, limit=1001)
 
 
-def test_query_time_limit_stops_a_runaway_query(v2_db, monkeypatch) -> None:
+def test_query_time_limit_stops_a_runaway_query(mm_db, monkeypatch) -> None:
     monkeypatch.setattr(meshmap, "QUERY_TIME_LIMIT_S", 0.0)
     forever = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT max(i) FROM n"
-    with meshmap.open_db(v2_db) as db, pytest.raises(meshmap.MeshMapError, match="stopped"):
+    with meshmap.open_db(mm_db) as db, pytest.raises(meshmap.MeshMapError, match="stopped"):
         db.query(forever)
 
 
@@ -911,10 +936,10 @@ def test_non_meshmap_files_are_refused(tmp_path) -> None:
         meshmap.open_db(junk)
 
 
-def test_unreadable_file_suggests_the_group_or_a_snapshot(v2_db, monkeypatch) -> None:
+def test_unreadable_file_suggests_the_group_or_a_snapshot(mm_db, monkeypatch) -> None:
     monkeypatch.setattr(meshmap.os, "access", lambda *_: False)
     with pytest.raises(meshmap.MeshMapError, match=r"usermod -aG .*backup"):
-        meshmap.open_db(v2_db)
+        meshmap.open_db(mm_db)
 
 
 def test_db_resolution_prefers_arg_then_env_then_default(tmp_path, monkeypatch) -> None:
@@ -926,7 +951,7 @@ def test_db_resolution_prefers_arg_then_env_then_default(tmp_path, monkeypatch) 
 
 
 def test_a_live_wal_database_reads_while_a_writer_holds_it(tmp_path) -> None:
-    db = _build(tmp_path / "meshmap.db", 2)
+    db = _build(tmp_path / "meshmap.db")
     writer = sqlite3.connect(db)
     writer.execute("PRAGMA journal_mode=WAL")
     writer.execute("DELETE FROM rx_frame WHERE sender = ?", (OLD,))
@@ -942,20 +967,20 @@ def test_a_live_wal_database_reads_while_a_writer_holds_it(tmp_path) -> None:
 # ---------- snapshot ---------------------------------------------------------
 
 
-def test_snapshot_writes_a_readable_single_file_copy(v2_db, tmp_path) -> None:
+def test_snapshot_writes_a_readable_single_file_copy(mm_db, tmp_path) -> None:
     dest = tmp_path / "copies" / "snap.db"
-    r = meshmap.snapshot(v2_db, dest)
-    assert (r["path"], r["schema_version"], r["frames"]) == (str(dest), 2, len(FRAMES))
+    r = meshmap.snapshot(mm_db, dest)
+    assert (r["path"], r["schema_version"], r["frames"]) == (str(dest), 1, len(FRAMES))
     assert not Path(f"{dest}-wal").exists()
     with meshmap.open_db(dest) as copy:
         assert copy.summary()["tables"]["rx_frame"] == len(FRAMES)
     with pytest.raises(meshmap.MeshMapError, match="already exists"):
-        meshmap.snapshot(v2_db, dest)
+        meshmap.snapshot(mm_db, dest)
 
 
-def test_snapshot_defaults_into_the_mcp_data_dir(v2_db, tmp_path, monkeypatch) -> None:
+def test_snapshot_defaults_into_the_mcp_data_dir(mm_db, tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("MESHTASTIC_MCP_DATA_DIR", str(tmp_path / "data"))
-    r = meshmap.snapshot(v2_db)
+    r = meshmap.snapshot(mm_db)
     assert Path(r["path"]).parent == tmp_path / "data" / "meshmap"
 
 
@@ -994,15 +1019,15 @@ def _call(server, name: str, args: dict):
         ("meshmap_query", {"sql": "SELECT * FROM remote_report"}),
     ],
 )
-@pytest.mark.parametrize("version", [1, 2, 3])
-def test_tool_results_satisfy_their_schemas(server, tmp_path, name, args, version) -> None:
-    db = _build(tmp_path / "meshmap.db", version)
+@pytest.mark.parametrize("session", [True, False])
+def test_tool_results_satisfy_their_schemas(server, tmp_path, name, args, session) -> None:
+    db = _build(tmp_path / "meshmap.db", session=session, nodedb=NODEDB)
     result = _call(server, name, {**args, "db": str(db)})
     assert result.is_error is False, result.content
 
 
-def test_snapshot_tool_result_satisfies_its_schema(server, v2_db, tmp_path) -> None:
-    result = _call(server, "meshmap_snapshot", {"db": str(v2_db), "dest": str(tmp_path / "s.db")})
+def test_snapshot_tool_result_satisfies_its_schema(server, mm_db, tmp_path) -> None:
+    result = _call(server, "meshmap_snapshot", {"db": str(mm_db), "dest": str(tmp_path / "s.db")})
     assert result.is_error is False, result.content
 
 

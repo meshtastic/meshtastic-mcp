@@ -335,8 +335,8 @@ def _sdk_cli_check() -> Check:
 
 
 def _meshmap_check() -> Check:
-    """MeshMap analysis (`meshmap_*` tools): needs a meshtasticd MeshMap database this user
-    can read, at $MESHTASTIC_MCP_MESHMAP_DB or /var/lib/meshtasticd/meshmap.db.
+    """MeshMap analysis (`meshmap_*` tools): needs a meshtasticd MeshMap database (schema v1)
+    this user can read, at $MESHTASTIC_MCP_MESHMAP_DB or /var/lib/meshtasticd/meshmap.db.
     """
     from . import meshmap
 
@@ -358,6 +358,19 @@ def _meshmap_check() -> Check:
     try:
         with meshmap.open_db(path) as db:
             version = db.version
+    except meshmap.SchemaVersionError as exc:
+        return Check(
+            "meshmap-db",
+            "meshmap",
+            STATUS_DEGRADED,
+            needed,
+            detail=str(exc),
+            fix=(
+                "pre-release v2/v3 database: stop meshtasticd, move it aside and start "
+                "meshtasticd again to collect a fresh one; newer schema: upgrade meshtastic-mcp"
+            ),
+            env_override=meshmap.DB_ENV,
+        )
     except meshmap.MeshMapError as exc:
         return Check("meshmap-db", "meshmap", STATUS_DEGRADED, needed, detail=str(exc))
     return Check("meshmap-db", "meshmap", STATUS_OK, needed, detail=f"{path} (schema v{version})")

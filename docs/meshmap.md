@@ -22,11 +22,11 @@ Every tool and subcommand takes a `db` path (a file, or a directory holding `mes
 Without one they use `$MESHTASTIC_MCP_MESHMAP_DB`, then `/var/lib/meshtasticd/meshmap.db`.
 `doctor` reports whether that database is readable and its schema version.
 
-Supported schema versions are 1, 2 and 3. A newer version is refused by number; upgrade
-meshtastic-mcp. Version 1 has no `session` table, so our own node, our own echoes and
-airtime are unknown, every `self` flag is false, and each result's `notes` says so. Before
-version 3 there is no `nodedb` table, so a relay that never originates a frame usually stays
-unresolved; `notes` says so.
+The database must be schema version 1 (`PRAGMA user_version`); any other version is refused.
+A version 2 or 3 database comes from a pre-release MeshMap build: stop meshtasticd, move the
+file aside and start meshtasticd again to collect a fresh one. Until meshtasticd writes its
+first `session` row, our own node, our own echoes and airtime are unknown, every `self` flag
+is false, and each result's `notes` says so.
 
 ## Permissions on a Pi
 
@@ -83,7 +83,7 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   1. `traceroute`: exactly one candidate was the last hop of a traceroute copy we heard via
      this byte (relays add themselves before rebroadcasting).
   2. `direct_sender`: exactly one candidate was heard with no hops used.
-  3. `nodedb_direct` (v3): exactly one candidate has a nodedb row with `hops_away` 0 and
+  3. `nodedb_direct`: exactly one candidate has a nodedb row with `hops_away` 0 and
      `heard_rf` 1.
   4. `sole_candidate`: exactly one candidate.
   5. `snr_split`: see below.
@@ -103,17 +103,17 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
   itself, so that is another node.
 - **Self**: frames, routes and hops of our own node (from the session table) carry
   `self`, `src_self` / `dst_self`, `sender_self` / `destination_self`, `origin_self` or
-  `self_echo`, and our node is kind `self` in the topology, named from its nodedb row (v3).
-  On schema v1 the flags are false.
+  `self_echo`, and our node is kind `self` in the topology, named from its nodedb row.
+  Without a session row the flags are false.
 - **Frame counts**: a node's `frames_originated` counts frames it sent; a topology neighbour
   link's `frames` counts every frame heard from that neighbour, its own direct frames plus the
   copies it relayed. `nodedb_last_heard_ms` is NodeDB's own last-heard time; null when there is
-  no nodedb row or NodeDB never stamped the node (0 in the table).
+  no nodedb row or NodeDB never stamped the node (`last_heard` NULL or 0).
 - **Topology**: a neighbour is a node heard with no hops used or a resolved relay byte; an
   unresolved byte is an `ambiguous_neighbour` with id `relay:0xNN`. An origin is a node heard
   only through relays. A neighbour link's `outbound_snr` is the SNR a traceroute hop recorded
-  at that neighbour right after our node: how it heard us. On schema v1 our node is the
-  placeholder `self`.
+  at that neighbour right after our node: how it heard us. Without a session row our node is
+  the placeholder `self`.
 - **Extra copies**: per (sender, packet id), every LoRa copy after the first; every copy of
   our own packet is an echo and counts apart. MQTT frames are left out.
 - **First / redundant copy**: per (sender, packet id), the earliest LoRa copy we heard is the
@@ -135,8 +135,8 @@ number or `0x...`). Every CLI subcommand takes `--db` and `--json`.
 | `node` | One per sender: first and last heard (epoch s), role and hardware model from NODEINFO. |
 | `remote_report` | TRACEROUTE, NEIGHBORINFO, TELEMETRY and ROUTING payloads, once per copy, with `request_id`. |
 | `route_hop` | Traceroute routes: `direction` (0 towards, 1 back), `idx`, `nodenum` (null unknown), `snr_q4` (SNR x 4, null unknown). |
-| `session` (v2) | One per daemon start or radio change: `our_nodenum`, firmware, region, modem preset (null custom), frequency, bandwidth, spreading factor, coding rate (x in 4/x), preamble. |
-| `nodedb` (v3) | meshtasticd's NodeDB, upserted every few minutes: `updated_at` (epoch ms), `last_heard`, `long_name`, `short_name`, `hw_model`, `role`, `hops_away`, `next_hop` (low byte), `snr`, `via_mqtt`, `heard_rf`. Names, role and hardware are taken from here ahead of `node`. Includes our own node. `last_heard` 0 means never stamped. |
+| `session` | One per daemon start or radio change: `our_nodenum`, firmware, region, modem preset (null custom), frequency, bandwidth, spreading factor, coding rate (x in 4/x), preamble. |
+| `nodedb` | meshtasticd's NodeDB, upserted every few minutes: `updated_at` (epoch ms), `last_heard`, `long_name`, `short_name`, `hw_model`, `role`, `hops_away`, `next_hop` (low byte), `snr`, `via_mqtt`, `heard_rf`. Names, role and hardware are taken from here ahead of `node`. Includes our own node. `last_heard` is NULL when NodeDB never stamped the node. |
 | `link`, `position` | Not written yet. |
 
 `*_ms` columns and `nodedb.updated_at` are epoch milliseconds; other times are epoch

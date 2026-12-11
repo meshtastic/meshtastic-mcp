@@ -397,7 +397,7 @@ class MeshmapCandidate(TypedDict):
         int, Field(description="traceroute copies this node relayed to us, by full nodenum")
     ]
     direct_evidence: Annotated[int, Field(description="frames we heard from it with 0 hops used")]
-    hops_away: Annotated[int | None, Field(description="from the nodedb table (v3); null unknown")]
+    hops_away: Annotated[int | None, Field(description="from the nodedb table; null unknown")]
     heard_rf: Annotated[bool | None, Field(description="nodedb: heard over radio; null without")]
 
 
@@ -431,7 +431,7 @@ _SPLIT = Annotated[
 ]
 _LAST_HEARD_NODEDB = Annotated[
     int | None,
-    Field(description="epoch ms from the nodedb table; null without one or never stamped"),
+    Field(description="epoch ms from the nodedb table; null without a row or never stamped"),
 ]
 
 
@@ -495,7 +495,9 @@ class MeshmapSummary(TypedDict):
         dict[str, int], Field(description="no_channel / decoded / decode_failed")
     ]
     senders: Annotated[int, Field(description="distinct senders other than our node")]
-    self_frames: Annotated[int | None, Field(description="our own echoes; null on schema v1")]
+    self_frames: Annotated[
+        int | None, Field(description="our own echoes; null without a session row")
+    ]
     notes: list[str]
 
 
@@ -512,7 +514,7 @@ class MeshmapNode(TypedDict):
     role_name: str | None
     hw_model: int | None
     hw_model_name: str | None
-    long_name: Annotated[str | None, Field(description="from the nodedb table (v3)")]
+    long_name: Annotated[str | None, Field(description="from the nodedb table")]
     short_name: str | None
     nodedb_last_heard_ms: _LAST_HEARD_NODEDB
     first_heard_ms: int
@@ -535,7 +537,7 @@ class MeshmapLink(TypedDict):
     src: Annotated[int | None, Field(description="null when a relay byte is unresolved")]
     src_id: str | None
     src_self: bool
-    dst: Annotated[int | None, Field(description="null when our node is unknown (schema v1)")]
+    dst: Annotated[int | None, Field(description="null when our node is unknown (no session row)")]
     dst_id: str | None
     dst_self: bool
     relay_byte: NotRequired[int]
@@ -637,7 +639,9 @@ class MeshmapTraceroutes(_MeshmapWindow):
 
 
 class MeshmapGraphNode(TypedDict):
-    id: Annotated[str, Field(description="!xxxxxxxx, relay:0xNN (unresolved) or self (v1)")]
+    id: Annotated[
+        str, Field(description="!xxxxxxxx, relay:0xNN (unresolved) or self (our node unknown)")
+    ]
     nodenum: int | None
     node_id: str | None
     kind: Literal["self", "neighbour", "ambiguous_neighbour", "origin"]

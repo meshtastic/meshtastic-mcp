@@ -30,7 +30,7 @@ DB_ENV = "MESHTASTIC_MCP_MESHMAP_DB"
 DEFAULT_DB = Path("/var/lib/meshtasticd/meshmap.db")
 DB_FILENAME = "meshmap.db"
 
-SUPPORTED_VERSIONS = (1, 2, 3)
+SCHEMA_VERSION = 1
 BUSY_TIMEOUT_S = 5.0
 ANALYSIS_TIME_LIMIT_S = 30.0
 QUERY_TIME_LIMIT_S = 10.0
@@ -55,22 +55,18 @@ TABLES = (
 CLUSTER_GAP_DB = 10.0  # a gap this wide in one relay byte's SNRs suggests two nodes
 SPLIT_TOLERANCE_DB = 3.0  # a candidate's own SNR this close to a cluster's mean claims it
 
-_V1_NOTE = (
-    "schema v1: no session table, so our own node and the modem settings are unknown; our own "
-    "frames are not set apart (every self flag is false) and airtime is unavailable"
-)
 _NO_SESSION_NOTE = (
     "no session row yet, so our own node and the modem settings are unknown (every self flag "
     "is false)"
-)
-_NO_NODEDB_NOTE = (
-    "no nodedb table (schema v3): relay bytes resolve only from traceroutes, direct receptions "
-    "and nodes that sent a NODEINFO, so relays that never originate a frame stay unresolved"
 )
 
 
 class MeshMapError(Exception):
     """The database cannot be opened, read or queried; the message says why and what to do."""
+
+
+class SchemaVersionError(MeshMapError):
+    """A meshmap database with a schema version other than the one this build reads."""
 
 
 # ---------- opening ---------------------------------------------------------
@@ -155,10 +151,11 @@ def _schema_version(conn: sqlite3.Connection, path: Path) -> int:
             f"{path} is not a meshmap database (user_version {version}, "
             f"{'no rx_frame table' if 'rx_frame' not in tables else 'no schema version'})"
         )
-    if version > max(SUPPORTED_VERSIONS):
-        raise MeshMapError(
-            f"{path} has meshmap schema v{version}; this meshtastic-mcp reads "
-            f"v{SUPPORTED_VERSIONS[0]}-v{SUPPORTED_VERSIONS[-1]}. Upgrade meshtastic-mcp"
+    if version != SCHEMA_VERSION:
+        raise SchemaVersionError(
+            f"{path} has meshmap schema v{version}; this meshtastic-mcp reads only "
+            f"v{SCHEMA_VERSION}. A v2 or v3 database comes from a pre-release MeshMap build: move "
+            "it aside and let meshtasticd collect a fresh one. Otherwise upgrade meshtastic-mcp"
         )
     return version
 
@@ -374,7 +371,6 @@ class _Resolver:
         self.our = mm.our_nodes
         self.our_bytes = frozenset(n & 0xFF for n in mm.our_nodes)
         self.info = mm.node_info()
-        self.has_nodedb = mm.has_nodedb
         self.direct: dict[int, int] = {}
         self.direct_snr: dict[int, float] = {}
         for r in mm._rows(
@@ -560,10 +556,9 @@ class MeshMap:
         self.conn = conn
         self.path = path
         self.version = version
-        self.sessions: list[dict[str, Any]] = self._load_sessions() if version >= 2 else []
+        self.sessions: list[dict[str, Any]] = self._load_sessions()
         self.our_nodes: frozenset[int] = frozenset(s["our_nodenum"] for s in self.sessions)
         self._session_starts_ms = [s["started_at"] * 1000 for s in self.sessions]
-        self.has_nodedb = version >= 3 and self._has_table("nodedb")
         self._newest: int | None = None
         self._newest_read = False
         self._info: dict[int, dict[str, Any]] | None = None
@@ -598,14 +593,6 @@ class MeshMap:
 
     def _one(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Row:
         return next(self._rows(sql, params))
-
-    def _has_table(self, name: str) -> bool:
-        return (
-            self._one("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", (name,))[
-                0
-            ]
-            > 0
-        )
 
     def _load_sessions(self) -> list[dict[str, Any]]:
         out = []
@@ -683,12 +670,8 @@ class MeshMap:
             raise MeshMapError(f"since ({iso_ms(start)}) is after until ({iso_ms(end)})")
         return Window(since, until, start, end, notes)
 
-    def _notes(self, w: Window | None = None, *, resolving: bool = False) -> list[str]:
-        notes = [] if self.version >= 2 else [_V1_NOTE]
-        if self.version >= 2 and not self.sessions:
-            notes.append(_NO_SESSION_NOTE)
-        if resolving and not self.has_nodedb:
-            notes.append(_NO_NODEDB_NOTE)
+    def _notes(self, w: Window | None = None) -> list[str]:
+        notes = [] if self.sessions else [_NO_SESSION_NOTE]
         return notes + (w.notes if w is not None else [])
 
     def _header(self, w: Window) -> dict[str, Any]:
@@ -704,7 +687,7 @@ class MeshMap:
         }
 
     def node_info(self) -> dict[int, dict[str, Any]]:
-        """Every nodenum the database knows, from `nodedb` (v3) ahead of `node`, plus
+        """Every nodenum the database knows, from `nodedb` ahead of `node`, plus
         traceroute hops: `{role, hw_model, long_name, short_name, hops_away, heard_rf, snr,
         nodedb_last_heard_ms}`. Our own node is included: its nodedb row carries our names."""
         if self._info is not None:
@@ -727,20 +710,19 @@ class MeshMap:
         for r in self._rows("SELECT nodenum, role, hw_model FROM node"):
             entry = info.setdefault(r[0], dict(empty))
             entry.update(role=r[1], hw_model=r[2])
-        if self.has_nodedb:
-            for r in self._rows(
-                "SELECT nodenum, long_name, short_name, hw_model, role, hops_away, heard_rf, snr,"
-                " last_heard FROM nodedb"
-            ):
-                entry = info.setdefault(r["nodenum"], dict(empty))
-                for key in ("long_name", "short_name", "hops_away", "snr"):
+        for r in self._rows(
+            "SELECT nodenum, long_name, short_name, hw_model, role, hops_away, heard_rf, snr,"
+            " last_heard FROM nodedb"
+        ):
+            entry = info.setdefault(r["nodenum"], dict(empty))
+            for key in ("long_name", "short_name", "hops_away", "snr"):
+                entry[key] = r[key]
+            # NULL is "NodeDB never stamped this node"; 0 means the same, not 1970.
+            entry["nodedb_last_heard_ms"] = r["last_heard"] * 1000 if r["last_heard"] else None
+            entry["heard_rf"] = bool(r["heard_rf"])
+            for key in ("role", "hw_model"):
+                if r[key] is not None:
                     entry[key] = r[key]
-                # 0 is "NodeDB never stamped this node", not 1970.
-                entry["nodedb_last_heard_ms"] = r["last_heard"] * 1000 if r["last_heard"] else None
-                entry["heard_rf"] = bool(r["heard_rf"])
-                for key in ("role", "hw_model"):
-                    if r[key] is not None:
-                        entry[key] = r[key]
         self._info = info
         return info
 
@@ -763,8 +745,7 @@ class MeshMap:
     # ---- analyses
 
     def summary(self) -> dict[str, Any]:
-        present = {r[0] for r in self._rows("SELECT name FROM sqlite_master WHERE type='table'")}
-        tables = {t: self._one(f"SELECT COUNT(*) FROM {t}")[0] for t in TABLES if t in present}
+        tables = {t: self._one(f"SELECT COUNT(*) FROM {t}")[0] for t in TABLES}
         span = self._one("SELECT MIN(rx_time_ms), MAX(rx_time_ms) FROM rx_frame")
         by_state = dict.fromkeys(DECODED_STATES.values(), 0)
         for r in self._rows("SELECT decoded, COUNT(*) FROM rx_frame GROUP BY decoded"):
@@ -776,7 +757,7 @@ class MeshMap:
         )[0]
         self_frames = (
             self._one(f"SELECT COUNT(*) FROM rx_frame WHERE {is_self}", tuple(ours))[0]
-            if self.version >= 2
+            if self.sessions
             else None
         )
         first, last = span[0], span[1]
@@ -794,7 +775,7 @@ class MeshMap:
             "frames_by_decoded": by_state,
             "senders": senders,
             "self_frames": self_frames,
-            "notes": self._notes(resolving=True),
+            "notes": self._notes(),
         }
 
     def nodes(
@@ -967,7 +948,7 @@ class MeshMap:
             "total": len(out),
             "truncated": len(out) > limit,
             "links": out[:limit],
-            "notes": self._notes(w, resolving=True),
+            "notes": self._notes(w),
         }
 
     def _link(self, evidence: str, src: int | None, dst: int | None) -> dict[str, Any]:
@@ -1116,7 +1097,7 @@ class MeshMap:
                 e["relay_byte"],
             )
         )
-        notes = self._notes(w, resolving=True)
+        notes = self._notes(w)
         if self.sessions and self.sessions[0]["started_at"] * 1000 > (
             self._one("SELECT MIN(rx_time_ms) FROM rx_frame")[0] or 0
         ):
@@ -1368,7 +1349,7 @@ class MeshMap:
             "node_counts": counts,
             "nodes": out_nodes,
             "links": out_links,
-            "notes": self._notes(w, resolving=True),
+            "notes": self._notes(w),
         }
 
     def _neighbour(
@@ -1461,7 +1442,7 @@ class MeshMap:
             "relay_bytes": relays,
             "first_rx_ms": first,
             "copies": copies,
-            "notes": self._notes(resolving=True),
+            "notes": self._notes(),
         }
 
     def redundancy(

@@ -42,7 +42,8 @@ def meshmap_summary(db: str | None = None) -> MeshmapSummary:
     """Summarize a meshtasticd MeshMap database: what it holds and over what time.
 
     Start here. MeshMap records every copy of every frame a meshtasticd node's radio hears.
-    Schema v1 has no session table, so our node and airtime are unknown; `notes` says so.
+    Until meshtasticd writes its first session row, our node and airtime are unknown; `notes`
+    says so.
 
     Returns `{db, schema_version, sessions: [{started_at, our_nodenum, our_node_id, firmware,
     region_name, modem_preset_name, frequency_mhz, bandwidth_khz, spread_factor, coding_rate,
@@ -67,7 +68,7 @@ def meshmap_nodes(
 
     `direct` counts frames heard straight from the node (no hops taken, over LoRa) with
     their SNR and RSSI at our radio. A null in `hop_starts` means a pre-2.3 sender. Names,
-    role and hardware come from the nodedb table (schema v3) ahead of NODEINFO.
+    role and hardware come from the nodedb table ahead of NODEINFO.
 
     Returns `{window_start_ms, window_end_ms, total, truncated, nodes: [{nodenum, node_id,
     role_name, hw_model_name, long_name, short_name, nodedb_last_heard_ms, first_heard_ms,
@@ -133,7 +134,7 @@ def meshmap_relays(
     nodes; `split_nodes` gives each its copies when their own SNRs tell them apart, else
     `outlier_copies` counts the copies outside the larger cluster. A copy is first if it was
     the first we heard of that packet, redundant otherwise; copies of our own packets count as
-    self echoes. Airtime needs schema v2.
+    self echoes. Airtime needs a session row (the modem settings).
 
     Returns `{airtime_available, unknown_relay_copies, total, truncated, relays: [{relay_byte,
     resolved_id, method, candidates, possible_collision, snr_clusters, main_cluster, split,
@@ -203,7 +204,7 @@ def meshmap_topology(
     `self_echoes`, and for a byte that may be two nodes `possible_collision`, `candidates`,
     `snr_clusters`, `split` and `outlier_frames` (copies outside the main cluster, left out
     of `snr`); `path` links run origin -> neighbour with `count` and the `hops_used` seen.
-    Our node is named from its nodedb row (schema v3).
+    Our node is named from its nodedb row.
 
     Returns `{window_start_ms, window_end_ms, node_counts, nodes: [{id, nodenum, kind, self,
     role_name, hw_model_name, long_name, short_name, nodedb_last_heard_ms, frames_originated,
@@ -276,7 +277,7 @@ def meshmap_query(sql: str, limit: int = 200, db: str | None = None) -> MeshmapQ
 
     Only a single SELECT or WITH ... SELECT runs; writes, ATTACH and PRAGMA writes are
     refused, and a query stops after 10 s. Tables: rx_frame, node, link, remote_report,
-    route_hop, position, session (v2), nodedb (v3). `*_ms` columns and nodedb.updated_at are
+    route_hop, position, session, nodedb. `*_ms` columns and nodedb.updated_at are
     epoch ms, other times epoch s.
 
     Returns `{columns, rows, row_count, truncated}`; BLOBs come back as hex.
