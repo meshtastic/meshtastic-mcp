@@ -44,6 +44,9 @@ TYPED = {
     "meshmap_corrupt",
     "meshmap_query",
     "meshmap_snapshot",
+    "meshmap_record_start",
+    "meshmap_record_status",
+    "meshmap_record_stop",
 }
 
 
@@ -559,3 +562,46 @@ def test_ble_sniff_status_results_satisfy_their_schema(tools, monkeypatch, tmp_p
     out = _ok(_run_tool(tools.rf.ble_sniff_status))
     assert out["ready"] is ready
     assert (out["hint"] is None) is ready
+
+
+def test_meshmap_record_results_satisfy_their_schemas(monkeypatch, tmp_path) -> None:
+    import threading
+
+    from meshtastic.protobuf import localonly_pb2  # type: ignore[import-untyped]
+
+    from meshtastic_mcp import connection
+    from meshtastic_mcp.tools import meshmap as meshmap_tools
+
+    _typed(meshmap_tools.meshmap_record_start, "running", "db", "reports", "last_error")
+    _typed(meshmap_tools.meshmap_record_status, "recordings")
+    connected = threading.Event()
+    config = localonly_pb2.LocalConfig()
+    iface = SimpleNamespace(
+        myInfo=SimpleNamespace(my_node_num=0x0A0A0A01),
+        localNode=SimpleNamespace(localConfig=config, channels=[]),
+        metadata=None,
+        nodesByNum={},
+        isConnected=threading.Event(),
+        _handleFromRadio=lambda data: None,
+        _sendToRadio=lambda msg: connected.set(),
+    )
+    iface.isConnected.set()
+
+    @contextlib.contextmanager
+    def connect(port=None, **_kwargs):
+        yield iface
+
+    monkeypatch.setattr(connection, "connect", connect)
+    args = {"port": "tcp://schema-node:4403", "db": str(tmp_path / "rec.db")}
+    try:
+        started = _ok(_run_tool(meshmap_tools.meshmap_record_start, args))
+        assert started["port"] == "tcp://schema-node:4403" and started["running"] is True
+        assert connected.wait(5.0)
+        status = _ok(_run_tool(meshmap_tools.meshmap_record_status))
+        assert [r["db"] for r in status["recordings"]] == [args["db"]]
+        again = _run_tool(meshmap_tools.meshmap_record_start, args)
+        assert again.is_error and "already being recorded" in again.content[0].text
+    finally:
+        stopped = _ok(_run_tool(meshmap_tools.meshmap_record_stop, {"port": args["port"]}))
+    assert [r["running"] for r in stopped["recordings"]] == [False]
+    assert _ok(_run_tool(meshmap_tools.meshmap_record_status)) == {"recordings": []}

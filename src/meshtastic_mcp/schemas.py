@@ -1856,6 +1856,39 @@ class MeshmapQueryResult(TypedDict):
     truncated: bool
 
 
+class MeshmapRecording(TypedDict):
+    """One host-side MeshMap recording (`meshmap_record_*`)."""
+
+    running: bool
+    port: str | None
+    db: str
+    started_at: int
+    connected: bool
+    connects: int
+    subscribes: int
+    our_nodenum: int | None
+    last_report_ms: int | None
+    reports: int
+    repeats: int
+    traceroutes: int
+    packets_paired: int
+    packets_unpaired: int
+    remote_reports: int
+    route_hops: int
+    positions: int
+    nodedb_rows: int
+    sessions: int
+    queue_dropped: int
+    write_errors: int
+    last_error: str | None
+
+
+class MeshmapRecordings(TypedDict):
+    """`meshmap_record_status` / `meshmap_record_stop` result."""
+
+    recordings: list[MeshmapRecording]
+
+
 class MeshmapSnapshot(TypedDict):
     """`meshmap_snapshot` result."""
 

@@ -3,7 +3,8 @@
 meshtasticd's MeshMap module records every copy of every frame its radio hears into a SQLite
 database. The `meshmap_*` tools and the `meshtastic-mcp meshmap` CLI read that database and
 derive who hears whom, through which relays, how well, and at what airtime cost. They never
-write to it.
+write to it. For a node without the MeshMap module, `meshmap_record_start` records the same
+database from the node's client API (see Recording from any node).
 
 ## Enabling the recorder
 
@@ -15,6 +16,45 @@ MeshMap:
   DBPath: /var/lib/meshtasticd/  # directory holding meshmap.db
   RetentionDays: 30              # 0 keeps everything
 ```
+
+## Recording from any node
+
+A node whose firmware sends receive reports can be recorded over its client connection, serial
+or TCP. The recorder sends `ToRadio.rx_report_subscription` with `rx_reports` and
+`overheard_traceroutes` on, then writes one `rx_frame` row per `FromRadio.rx_report` and the
+payload rows from the packets the node delivers. The result is a schema v1 database that
+every `meshmap_*` tool reads.
+
+| Tool | CLI | Does |
+| --- | --- | --- |
+| `meshmap_record_start` | `meshmap record` | Connects to `port` (default: the one node attached), subscribes, and records into `db` (default `<MCP data dir>/meshmap/recorded-<port>.db`) in the background. The CLI records in the foreground until Ctrl-C or `--duration` seconds, printing a status line every `--interval` seconds (default 60). |
+| `meshmap_record_status` | | Each running recording: port, `db`, connection state, our node, rows written by kind, `last_error`. |
+| `meshmap_record_stop` | | Stops one recording (`port`) or all of them, commits and releases the port. |
+
+- The recording holds the port. Other tools on that port get a busy error. meshtasticd serves
+  one TCP client at a time, so another client that connects ends the recording's connection.
+- A dropped link is reopened with backoff (2 s, doubling to 60 s). The subscription is sent
+  again whenever the node finishes a config dump, because the node forgets it on disconnect.
+- `db` must be a new file or a schema v1 database. Rows are appended. A `session` row is added
+  when the radio settings differ from the last one written. `nodedb` is snapshotted on
+  connect and every 5 minutes.
+- `rx_time_ms` is the node's uptime mapped to this host's clock, using the fastest delivery
+  seen. It may lag that by up to 100 ppm of elapsed time, and it is re-anchored after a
+  reboot.
+- `reports` staying 0 while the mesh is active means the node's firmware does not send
+  receive reports, or refused the subscription (lockdown).
+
+Differences from a database meshtasticd writes:
+
+- `rx_frame.payload` is NULL and `rx_corrupt` is empty: reports carry no air bytes.
+- Payload rows (`remote_report`, `route_hop`, `position`, `node.role`/`hw_model`) come from
+  overheard traceroutes (every copy) and from packets the node delivers to its client: those
+  addressed to it or broadcast on its channels. A unicast between two other nodes is recorded
+  in `rx_frame` only. Each later copy of a delivered packet reuses the first copy's payload
+  for its `remote_report` row. A traceroute addressed to the node is recorded for its first
+  copy only, with the route as the node delivered it.
+- `nodedb` comes from the client's node list: `next_hop` is NULL, and `heard_rf` is the node's
+  `heard_on_current_lora`.
 
 ## Finding the database
 

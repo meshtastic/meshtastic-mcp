@@ -24,6 +24,7 @@ Subcommands:
           mqtt|reach|packet|redundancy|corrupt|query|snapshot [--db PATH] [--since T] [--until T]
           [--json]
                                             analyse meshtasticd's MeshMap database
+  meshmap record [--port PORT] [--db PATH]  record one from a node's receive reports
 
 Examples:
   meshtastic-mcp devices
@@ -1082,11 +1083,54 @@ def _meshmap_text(cmd: str, r: dict) -> None:
         print(f"(showing {shown} of {r.get('total', 'more')}; raise --limit)")
 
 
+def _cmd_meshmap_record(args) -> int:
+    """Record in the foreground, printing a status line every `--interval` seconds."""
+    import time
+
+    from meshtastic_mcp import meshmap_record as mr
+
+    try:
+        recording = mr.start(args.port, args.db)
+    except (mr.RecordError, ConnectionError, OSError) as exc:
+        print(f"meshmap record: {exc}", file=sys.stderr)
+        return 1
+    print(f"recording {recording.port} into {recording.db}; Ctrl-C stops", file=sys.stderr)
+    end = time.monotonic() + args.duration if args.duration else None
+    try:
+        while recording.running and (end is None or time.monotonic() < end):
+            wait = args.interval if end is None else min(args.interval, end - time.monotonic())
+            time.sleep(max(0.1, wait))
+            _print_record_status(recording.status(), args.json)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        mr.stop(recording.port)
+    _print_record_status(recording.status(), args.json)
+    return 0
+
+
+def _print_record_status(st: dict, as_json: bool) -> None:
+    import time
+
+    if as_json:
+        print(_json_mod.dumps(st), flush=True)
+        return
+    state = "connected" if st["connected"] else f"not connected ({st['last_error'] or 'starting'})"
+    print(
+        f"{time.strftime('%H:%M:%S')} {state}: {st['reports']} reports ({st['repeats']} repeats),"
+        f" {st['traceroutes']} traceroutes, {st['remote_reports']} remote reports,"
+        f" {st['route_hops']} route hops, {st['positions']} positions",
+        flush=True,
+    )
+
+
 def _cmd_meshmap(args) -> int:
     """Run one MeshMap analysis and print it."""
     from meshtastic_mcp import meshmap as mm
 
     cmd = args.meshmap_cmd.replace("-", "_")
+    if cmd == "record":
+        return _cmd_meshmap_record(args)
     try:
         if cmd == "snapshot":
             result = mm.snapshot(args.db, args.dest)
@@ -1530,6 +1574,18 @@ def main(argv=None) -> None:
             m.add_argument("--limit", type=int, default=200, help="most rows (1-1000)")
         if name == "snapshot":
             m.add_argument("--dest", help="new file (default: under the MCP data dir)")
+    rec = mmsub.add_parser(
+        "record", help="record a meshmap database from a node's receive reports, until Ctrl-C"
+    )
+    rec.add_argument("--port", help="serial port or tcp://host[:port] (default: auto-select)")
+    rec.add_argument(
+        "--db", help="database to create or append to (default: under the MCP data dir)"
+    )
+    rec.add_argument(
+        "--interval", type=float, default=60.0, help="seconds between status lines (default 60)"
+    )
+    rec.add_argument("--duration", type=float, help="stop after this many seconds")
+    rec.add_argument("--json", action="store_true", help="status lines as JSON")
 
     comp = sub.add_parser("completion", help="print a shell completion script")
     comp.add_argument("shell", choices=("bash", "zsh"), help="target shell")

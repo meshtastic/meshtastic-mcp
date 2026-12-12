@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""MeshMap tools: read-only analysis of the database meshtasticd's MeshMap module records.
+"""MeshMap tools: read-only analysis of the database meshtasticd's MeshMap module records,
+and `meshmap_record_*`, which records the same database from any node's client API.
 
 Always registered, like the power-meter tools: an absent or unreadable database is a
 `ToolError` that says how to fix it, not a hidden tool.
@@ -15,6 +16,7 @@ from typing import Any, Literal, cast
 from fastmcp.exceptions import ToolError
 
 from .. import meshmap as mm
+from .. import meshmap_record as mr
 from ..schemas import (
     MeshmapCorrupt,
     MeshmapLinkQuality,
@@ -26,6 +28,8 @@ from ..schemas import (
     MeshmapPacket,
     MeshmapQueryResult,
     MeshmapReach,
+    MeshmapRecording,
+    MeshmapRecordings,
     MeshmapRedundancy,
     MeshmapRelays,
     MeshmapSnapshot,
@@ -794,3 +798,61 @@ def meshmap_snapshot(dest: str | None = None, db: str | None = None) -> MeshmapS
         return cast(MeshmapSnapshot, mm.snapshot(db, dest))
     except mm.MeshMapError as exc:
         raise ToolError(str(exc)) from exc
+
+
+@app.tool()
+def meshmap_record_start(port: str | None = None, db: str | None = None) -> MeshmapRecording:
+    """Record a MeshMap database from a node's client API, in the background.
+
+    For a node without meshtasticd's MeshMap module: the node must run firmware that sends
+    receive reports (`ToRadio.rx_report_subscription`). The recording holds the port until
+    `meshmap_record_stop`, so other tools on it get a busy error; meshtasticd serves one TCP
+    client at a time, and another client connecting ends this one's connection. It reconnects
+    and resubscribes on its own. Pass the returned `db` to the other `meshmap_*` tools. What
+    the client API cannot carry is missing: `rx_frame.payload`, `rx_corrupt`, and payload rows
+    for unicasts between two other nodes (traceroutes excepted). `reports` staying 0 while the
+    mesh is busy means the firmware does not send reports.
+
+    Returns the recording's state: `{running, port, db, started_at, connected, connects,
+    subscribes, our_nodenum, last_report_ms, reports, repeats, traceroutes, packets_paired,
+    packets_unpaired, remote_reports, route_hops, positions, nodedb_rows, sessions,
+    queue_dropped, write_errors, last_error}`.
+
+    Args:
+        port: Serial port or `tcp://host[:port]`; omit to auto-select the one node attached.
+        db: The database file, created or appended to (a meshmap v1 file only); default
+            meshmap/recorded-<port>.db under the MCP data dir.
+    """
+    try:
+        recording = mr.start(port, db)
+    except (mr.RecordError, ConnectionError, OSError) as exc:
+        raise ToolError(str(exc)) from exc
+    return cast(MeshmapRecording, recording.status())
+
+
+@app.tool()
+def meshmap_record_status() -> MeshmapRecordings:
+    """State and row counts of every running `meshmap_record_start` recording.
+
+    Returns `{recordings: [{running, port, db, started_at, connected, connects, subscribes,
+    our_nodenum, last_report_ms, reports, repeats, traceroutes, packets_paired,
+    packets_unpaired, remote_reports, route_hops, positions, nodedb_rows, sessions,
+    queue_dropped, write_errors, last_error}]}`.
+    """
+    return {"recordings": [cast(MeshmapRecording, r.status()) for r in mr.recordings()]}
+
+
+@app.tool()
+def meshmap_record_stop(port: str | None = None) -> MeshmapRecordings:
+    """Stop a recording, write what it holds and release its port.
+
+    Returns the stopped recordings' final state, as `meshmap_record_status` gives it.
+
+    Args:
+        port: The recording's port; omit to stop every recording.
+    """
+    try:
+        stopped = mr.stop(port)
+    except (mr.RecordError, ConnectionError) as exc:
+        raise ToolError(str(exc)) from exc
+    return {"recordings": [cast(MeshmapRecording, r.status()) for r in stopped]}

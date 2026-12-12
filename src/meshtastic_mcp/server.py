@@ -235,6 +235,9 @@ from .tools.meshmap import meshmap_noise_floor as meshmap_noise_floor
 from .tools.meshmap import meshmap_packet as meshmap_packet
 from .tools.meshmap import meshmap_query as meshmap_query
 from .tools.meshmap import meshmap_reach as meshmap_reach
+from .tools.meshmap import meshmap_record_start as meshmap_record_start
+from .tools.meshmap import meshmap_record_status as meshmap_record_status
+from .tools.meshmap import meshmap_record_stop as meshmap_record_stop
 from .tools.meshmap import meshmap_redundancy as meshmap_redundancy
 from .tools.meshmap import meshmap_relays as meshmap_relays
 from .tools.meshmap import meshmap_snapshot as meshmap_snapshot
@@ -519,6 +522,7 @@ _READ_ONLY: set[str] = {
     "meshmap_corrupt",
     "meshmap_query",
     "meshmap_snapshot",
+    "meshmap_record_status",  # reads recording run-state (counts); never mutates
     "ble_sniff_poll",  # reads capture-job state + parses the pcap on disk
     "sdk_status",  # reports SDK-CLI bridge availability; no mutation
     "sdk_device_info",  # reads device snapshot via the Kotlin SDK CLI; no mutation
@@ -613,6 +617,9 @@ _DESTRUCTIVE = {
     # Bind a TCP listener (CoT relay) / write captures to the host filesystem.
     "cot_relay_start",
     "cot_relay_stop",
+    # Hold a node's port, change what it streams to this client, write a database file.
+    "meshmap_record_start",
+    "meshmap_record_stop",
     # Clone + boot emulators, install/provision ATAK, drive device GPS.
     "atak_fleet_up",
     "atak_fleet_down",
@@ -661,6 +668,7 @@ _OPEN_WORLD = {
     "meshmap_mobility",
     "meshmap_mqtt",
     "meshmap_reach",
+    "meshmap_record_start",  # connects to the node and changes what it streams to us
     "android_docs_search",  # queries the live Android Knowledge Base
     "android_docs_fetch",
     "android_version_lookup",  # queries live maven/Android version metadata
@@ -807,6 +815,9 @@ _TITLE_OVERRIDES: dict[str, str] = {
     "meshmap_corrupt": "MeshMap CRC-Failed Frames",
     "meshmap_query": "MeshMap SQL Query",
     "meshmap_snapshot": "MeshMap Snapshot",
+    "meshmap_record_start": "MeshMap Record (Start)",
+    "meshmap_record_status": "MeshMap Record (Status)",
+    "meshmap_record_stop": "MeshMap Record (Stop)",
     "ble_sniff_start": "BLE Capture (Async Start)",
     "ble_sniff_poll": "BLE Capture (Poll Status)",
     "ble_sniff_stop": "BLE Capture (Stop)",
