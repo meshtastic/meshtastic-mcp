@@ -28,7 +28,7 @@ every `meshmap_*` tool reads.
 | Tool | CLI | Does |
 | --- | --- | --- |
 | `meshmap_record_start` | `meshmap record` | Connects to `port` (default: the one node attached), subscribes, and records into `db` (default `<MCP data dir>/meshmap/recorded-<port>.db`) in the background. The CLI records in the foreground until Ctrl-C or `--duration` seconds, printing a status line every `--interval` seconds (default 60). |
-| `meshmap_record_status` | | Each running recording: port, `db`, connection state, our node, rows written by kind, `last_error`. |
+| `meshmap_record_status` | | Each running recording: port, `db`, connection state, our node, `subscribed` (the node's answer), rows written by kind, `reports_lost`, `last_error`. |
 | `meshmap_record_stop` | | Stops one recording (`port`) or all of them, commits and releases the port. |
 
 - The recording holds the port. Other tools on that port get a busy error. meshtasticd serves
@@ -42,8 +42,12 @@ every `meshmap_*` tool reads.
 - `rx_time_ms` is the node's uptime mapped to this host's clock, using the fastest delivery
   seen. It may lag that by up to 100 ppm of elapsed time, and it is re-anchored after a
   reboot.
-- `reports` staying 0 while the mesh is active means the node's firmware does not send
-  receive reports, or refused the subscription (lockdown).
+- `subscribed` is what the node put in effect, all false when it refused (lockdown, no free
+  subscriber slot, a build without receive reports). It stays null on firmware that sends no
+  answer; there, `reports` staying 0 while the mesh is active means the same.
+- `reports_lost` counts reports the node overwrote before this host read them (gaps in
+  `RxReport.seq`). Their frames are missing from `rx_frame`.
+- `rssi` is NULL when the node gave none; 0 is a real reading.
 
 Differences from a database meshtasticd writes:
 

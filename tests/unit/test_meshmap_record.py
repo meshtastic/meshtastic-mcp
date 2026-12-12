@@ -57,16 +57,17 @@ def report(
     repeat: bool = False,
     hop_start: int = 3,
     hop_limit: int = 3,
-    rssi: int = -90,
+    rssi: int | None = -90,
     request_id: int = 0,
     **kw,
 ) -> mesh_pb2.FromRadio:
+    if rssi is not None:
+        kw["rx_rssi"] = rssi
     r = mesh_pb2.RxReport(
         to=to,
         id=pid,
         rx_uptime_ms=uptime,
         rx_snr=kw.pop("snr", 6.25),
-        rx_rssi=rssi,
         hop_start=hop_start,
         hop_limit=hop_limit,
         transport_mechanism=transport,
@@ -209,7 +210,7 @@ def test_unset_fields_are_null_as_meshmapmodule_leaves_them(recorder, writer) ->
     feed(
         recorder,
         report(A, 1, transport=MQTT, size=0, via_mqtt=True, portnum=1),
-        report(B, 2, hop_start=0, hop_limit=0, rssi=0, decode_state=2, portnum=1, channel=8),
+        report(B, 2, hop_start=0, hop_limit=0, rssi=None, decode_state=2, portnum=1, channel=8),
     )
     got = rows(
         writer,
@@ -220,6 +221,46 @@ def test_unset_fields_are_null_as_meshmapmodule_leaves_them(recorder, writer) ->
         (A, None, 3, 3, 0, 0, 1, None, None, 0, None, None, 1, 1),
         (B, 8, None, None, None, None, 0, 6.25, None, 24, None, None, None, 2),
     ]
+
+
+def test_rssi_is_null_only_when_the_node_gave_none(recorder, writer) -> None:
+    """Guards RSSI presence: `rx_rssi` is optional, so 0 dBm (a strong close signal, and SX127x
+    can read above it) is stored as 0, and only an absent RSSI is NULL. Testing the value
+    instead of presence turns real 0 dBm readings into missing ones."""
+    feed(recorder, report(A, 1, rssi=0), report(B, 2, rssi=None))
+    assert rows(writer, "SELECT sender, rssi FROM rx_frame ORDER BY sender") == [(A, 0), (B, None)]
+
+
+# ---------- losses and the subscription answer ----------------------------------
+
+
+def test_seq_gaps_count_the_reports_the_node_overwrote(recorder) -> None:
+    """Guards `reports_lost`: the node numbers every report, so the gap between two seqs is the
+    reports this host fell behind on. A smaller seq is a reboot, not a loss; seq 0 is firmware
+    without numbering and must neither count nor break the next gap; a reconnect starts over
+    because the new subscription begins at the node's newest report."""
+    feed(recorder, report(A, 1, seq=10), report(A, 2, seq=11), report(A, 3, seq=15))
+    assert recorder.counters.reports_lost == 3
+    feed(recorder, report(A, 4, seq=2), report(A, 5, seq=0), report(A, 6, seq=4))
+    assert recorder.counters.reports_lost == 4
+    recorder.reset(US)
+    feed(recorder, report(A, 7, seq=900))
+    assert recorder.counters.reports_lost == 4
+
+
+def test_the_nodes_answer_to_the_subscription_is_kept_until_reconnect(recorder) -> None:
+    """Guards `subscribed`: the node answers each subscription with what it put in effect, all
+    off when it refused. Without it a refused recorder looks like a quiet mesh. A reconnect
+    clears the answer, since the node forgot the old subscription."""
+    assert recorder.subscribed is None
+    answer = mesh_pb2.FromRadio()
+    answer.rx_report_subscription.rx_reports = True
+    feed(recorder, answer)
+    assert recorder.subscribed == {"rx_reports": True, "overheard_traceroutes": False}
+    feed(recorder, mesh_pb2.FromRadio(rx_report_subscription=mesh_pb2.RxReportSubscription()))
+    assert recorder.subscribed == {"rx_reports": False, "overheard_traceroutes": False}
+    recorder.reset(US)
+    assert recorder.subscribed is None
 
 
 # ---------- clock ------------------------------------------------------------
@@ -515,10 +556,16 @@ def test_a_recording_subscribes_records_and_resubscribes(tmp_path) -> None:
         first = ifaces[0]
         sub = first.sent[0].rx_report_subscription
         assert (sub.rx_reports, sub.overheard_traceroutes) == (True, True)
+        granted = mesh_pb2.FromRadio()
+        granted.rx_report_subscription.rx_reports = True
+        granted.rx_report_subscription.overheard_traceroutes = True
+        first._handleFromRadio(granted.SerializeToString())
+        _wait(lambda: r.status()["subscribed"] is not None)
+        assert r.status()["subscribed"] == {"rx_reports": True, "overheard_traceroutes": True}
         first._handleFromRadio(report(A, 1).SerializeToString())
         first._handleFromRadio(mesh_pb2.FromRadio(config_complete_id=7).SerializeToString())
         _wait(lambda: len(first.sent) == 2)
-        assert first.seen == 2
+        assert first.seen == 3
         _wait(lambda: r.counters.reports == 1)
         first.isConnected.clear()
         _wait(lambda: len(ifaces) == 2 and ifaces[1].sent, timeout_s=10.0)

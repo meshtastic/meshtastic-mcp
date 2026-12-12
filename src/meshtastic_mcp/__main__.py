@@ -1119,7 +1119,13 @@ def _print_record_status(st: dict, as_json: bool) -> None:
     print(
         f"{time.strftime('%H:%M:%S')} {state}: {st['reports']} reports ({st['repeats']} repeats),"
         f" {st['traceroutes']} traceroutes, {st['remote_reports']} remote reports,"
-        f" {st['route_hops']} route hops, {st['positions']} positions",
+        f" {st['route_hops']} route hops, {st['positions']} positions,"
+        f" {st['reports_lost']} reports lost"
+        + (
+            " (subscription refused)"
+            if st["subscribed"] and not st["subscribed"]["rx_reports"]
+            else ""
+        ),
         flush=True,
     )
 

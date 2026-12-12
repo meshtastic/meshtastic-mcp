@@ -1856,6 +1856,11 @@ class MeshmapQueryResult(TypedDict):
     truncated: bool
 
 
+class MeshmapSubscription(TypedDict):
+    rx_reports: bool
+    overheard_traceroutes: bool
+
+
 class MeshmapRecording(TypedDict):
     """One host-side MeshMap recording (`meshmap_record_*`)."""
 
@@ -1866,9 +1871,23 @@ class MeshmapRecording(TypedDict):
     connected: bool
     connects: int
     subscribes: int
+    subscribed: Annotated[
+        MeshmapSubscription | None,
+        Field(
+            description="The node's answer to the last subscription: what it put in effect, all"
+            " false when it refused; null until it answers (firmware without answers never does)"
+        ),
+    ]
     our_nodenum: int | None
     last_report_ms: int | None
     reports: int
+    reports_lost: Annotated[
+        int,
+        Field(
+            description="Reports the node overwrote before this host read them, from gaps in"
+            " RxReport.seq; 0 on firmware without seq"
+        ),
+    ]
     repeats: int
     traceroutes: int
     packets_paired: int

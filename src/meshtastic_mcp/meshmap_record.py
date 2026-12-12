@@ -269,6 +269,7 @@ class Counters:
     sessions: int = 0
     queue_dropped: int = 0
     write_errors: int = 0
+    reports_lost: int = 0
 
 
 class MeshMapWriter:
@@ -361,7 +362,7 @@ class MeshMapWriter:
                 int(r.via_mqtt),
                 r.transport_mechanism,
                 float(r.rx_snr) if lora else None,
-                r.rx_rssi if lora and r.rx_rssi != 0 else None,
+                r.rx_rssi if lora and r.HasField("rx_rssi") else None,
                 size,
                 r.airtime_ms or None,
                 r.coding_rate or None,
@@ -577,6 +578,9 @@ class ReportRecorder:
         self.clock = DeviceClock()
         self.our_nodenum = our_nodenum
         self.last_report_ms: int | None = None
+        self.last_seq: int | None = None
+        # the node's answer to our last subscription; None until one arrives (older firmware: never)
+        self.subscribed: dict[str, bool] | None = None
         # (from, id) -> overheard traceroute packets waiting for their report, oldest first
         self._traceroutes: dict[tuple[int, int], collections.deque] = {}
         # (from, id) -> a first copy's report or a delivered packet, whichever came first
@@ -592,6 +596,8 @@ class ReportRecorder:
         """A new connection: the node may have rebooted, and nothing in flight will pair."""
         self.our_nodenum = our_nodenum
         self.clock.reset()
+        self.last_seq = None  # a new subscription starts at the node's newest report
+        self.subscribed = None
         self._traceroutes.clear()
         self._delivered.clear()
 
@@ -602,7 +608,24 @@ class ReportRecorder:
             self._on_report(from_radio.rx_report, host_ms, now)
         elif variant == "packet":
             self._on_packet(from_radio.packet, now)
+        elif variant == "rx_report_subscription":
+            a = from_radio.rx_report_subscription
+            self.subscribed = {
+                "rx_reports": a.rx_reports,
+                "overheard_traceroutes": a.overheard_traceroutes,
+            }
+            if not a.rx_reports:
+                log.warning("meshmap record: the node refused the receive-report subscription")
         self.expire(now)
+
+    def _count_lost(self, seq: int) -> None:
+        """The node numbers every report; a gap is reports it overwrote before we read them.
+        seq 0 is firmware without numbering, and a smaller seq a reboot."""
+        if seq == 0:
+            return
+        if self.last_seq is not None and seq > self.last_seq:
+            self.counters.reports_lost += seq - self.last_seq - 1
+        self.last_seq = seq
 
     def _is_overheard_traceroute(self, to: int, portnum: int) -> bool:
         return portnum == TRACEROUTE_APP and to != self.our_nodenum
@@ -612,6 +635,7 @@ class ReportRecorder:
         self.last_report_ms = rx_ms
         self.counters.reports += 1
         self.counters.repeats += int(r.repeat)
+        self._count_lost(r.seq)
         self.writer.write_frame(r, rx_ms)
         if r.decode_state != DECODED or r.portnum not in KEEPS_PAYLOAD:
             return
@@ -842,9 +866,11 @@ class Recording:
             "connected": self.connected,
             "connects": self.connects,
             "subscribes": self.subscribes,
+            "subscribed": self.recorder.subscribed,
             "our_nodenum": self.recorder.our_nodenum or None,
             "last_report_ms": self.recorder.last_report_ms,
             "reports": c.reports,
+            "reports_lost": c.reports_lost,
             "repeats": c.repeats,
             "traceroutes": c.traceroutes,
             "packets_paired": c.packets_paired,
