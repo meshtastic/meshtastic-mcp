@@ -34,7 +34,8 @@ every `meshmap_*` tool reads.
 - The recording holds the port. Other tools on that port get a busy error. meshtasticd serves
   one TCP client at a time, so another client that connects ends the recording's connection.
 - A dropped link is reopened with backoff (2 s, doubling to 60 s). The subscription is sent
-  again whenever the node finishes a config dump, because the node forgets it on disconnect.
+  again whenever the node finishes a config dump, because the node drops it on disconnect and
+  at every config request.
 - `db` must be a new file or a schema v1 database. Rows are appended. A `session` row is added
   when the radio settings differ from the last one written. `nodedb` is snapshotted on
   connect and every 5 minutes.

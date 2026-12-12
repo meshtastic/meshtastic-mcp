@@ -785,8 +785,9 @@ class Recording:
     """A background recording: holds the port, keeps the subscription up, writes the db.
 
     One worker thread owns the database. The interface's reader thread only queues raw
-    `FromRadio` bytes. A dropped serial link or failed open is retried with backoff; a TCP
-    link the library reconnects itself is resubscribed when its config dump completes.
+    `FromRadio` bytes. A dropped serial link or failed open is retried with backoff. The node
+    drops the subscription at every config request, so it is sent again after each config dump
+    (a TCP link the library reconnects by itself does one).
     """
 
     def __init__(

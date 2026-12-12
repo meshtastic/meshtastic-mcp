@@ -12,7 +12,7 @@ All notable changes are documented here. Format loosely follows
   database that the `meshmap_*` tools read. Reports become `rx_frame` rows; overheard
   traceroutes and delivered packets become route, report, position and node rows. The
   recorder reconnects and resubscribes by itself. Generated protobufs now come from
-  meshtastic/protobufs 4fcbbcd. See docs/meshmap.md.
+  meshtastic/protobufs 8b40c5c. See docs/meshmap.md.
 - **MeshMap analysis** - `meshmap_summary`, `meshmap_nodes`, `meshmap_links`, `meshmap_relays`,
   `meshmap_traceroutes`, `meshmap_topology`, `meshmap_packet`, `meshmap_redundancy`,
   `meshmap_query` and `meshmap_snapshot` (toolset `meshmap`) and `meshtastic-mcp meshmap` read
