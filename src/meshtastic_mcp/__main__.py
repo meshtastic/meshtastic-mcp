@@ -790,7 +790,9 @@ def _meshmap_text(cmd: str, r: dict) -> None:
             if e["route_append"] in ("never", "mixed"):
                 flag += (
                     f"  TRACEROUTE: {e['route_append'].upper()} adds itself"
-                    f" ({e['traceroutes_not_appended']} not, {e['traceroutes_appended']} did)"
+                    f" ({e['traceroutes_not_appended']} not, {e['traceroutes_appended']} did"
+                    + "".join(f" {n}" for n in e["traceroutes_appended_by"])
+                    + ")"
                 )
             print(
                 f"  0x{e['relay_byte']:02x} {who} ({e['method']})  copies {e['copies']}  "

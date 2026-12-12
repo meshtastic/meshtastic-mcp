@@ -1064,16 +1064,24 @@ def test_relays_flag_a_relay_that_never_adds_itself_to_traceroutes(tmp_path, cap
 
 
 @pytest.mark.parametrize(
-    ("n1_appends", "n2_appends", "counts", "verdict"),
-    [(True, True, (2, 0), "appends"), (False, True, (1, 1), "mixed")],
+    ("n1_appends", "n2_appends", "counts", "verdict", "appended_by"),
+    [
+        (True, True, (2, 0), "appends", ["!0e807cf0", "!e66788f0"]),
+        (False, True, (1, 1), "mixed", ["!e66788f0"]),
+    ],
 )
 def test_relays_route_append_appends_or_mixed(
-    tmp_path, n1_appends, n2_appends, counts, verdict
+    tmp_path, capsys, n1_appends, n2_appends, counts, verdict, appended_by
 ) -> None:
     """Guards the other route_append verdicts: when every traceroute copy via 0xf0 names a node
     ending in f0 the relay "appends" (no note); one of each is "mixed", since 0xf0 is two nodes
-    here (d8ac and 88f0) and only one of them adds itself. A byte with no relayed traceroute
-    copy stays null rather than claiming either."""
+    here (d8ac and 88f0) and only one of them adds itself. traceroutes_appended_by names the
+    nodes the routes did name (88f0 alone when mixed), so on a shared byte the reader can see
+    that the copies that did not may be another node's, as on the field's 0x6c, which three
+    nodes share. A byte with no relayed traceroute copy stays null rather than claiming
+    either."""
+    from meshtastic_mcp import __main__ as cli
+
     with meshmap.open_db(
         _route_append_db(tmp_path, n1_appends=n1_appends, n2_appends=n2_appends)
     ) as db:
@@ -1082,8 +1090,13 @@ def test_relays_route_append_appends_or_mixed(
     f0 = by[0xF0]
     assert (f0["traceroutes_appended"], f0["traceroutes_not_appended"]) == counts
     assert f0["route_append"] == verdict
+    assert f0["traceroutes_appended_by"] == appended_by
     assert (meshmap._NO_APPEND_NOTE in r["notes"]) == (verdict == "mixed")
     assert all(e["route_append"] is None for b, e in by.items() if b != 0xF0)
+    if verdict == "mixed":
+        with pytest.raises(SystemExit):
+            cli.main(["meshmap", "relays", "--db", str(tmp_path / "f0.db")])
+        assert "TRACEROUTE: MIXED adds itself (1 not, 1 did !e66788f0)" in capsys.readouterr().out
 
 
 def test_a_route_ending_in_another_node_does_not_judge_the_relay(tmp_path) -> None:
@@ -1104,6 +1117,37 @@ def test_a_route_ending_in_another_node_does_not_judge_the_relay(tmp_path) -> No
         copies = {c["packet_id"]: c for c in db.traceroutes(per_copy=True)["copies"]}
     assert (f0["traceroutes_appended"], f0["traceroutes_not_appended"]) == (1, 0)
     assert (copies[900]["relay_byte"], copies[900]["relay_appended"]) == (0xF0, None)
+
+
+def test_a_request_with_an_empty_route_still_counts_as_a_copy(tmp_path) -> None:
+    """Guards MeshMap._paths()'s rx_frame fallback, from the field: d8ac's own transmission of
+    its request to 70ed (0 hops used) was decoded, but its RouteDiscovery was still empty, so
+    it encoded to 0 bytes and firmware MeshMap wrote no remote_report row for it. Without the
+    fallback, that copy drops out of the trip's request_copies and the per-copy list. A
+    decoded traceroute frame with no report row is such a request (a reply always carries the
+    destination's SNR), so it counts as a request copy with no route. One that has a report
+    row must not count twice."""
+    path = _route_append_db(tmp_path, n1_appends=True, n2_appends=True)
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "INSERT INTO rx_frame(rx_time_ms, sender, destination, packet_id, hop_start, hop_limit,"
+        " relay_byte, transport, snr, rssi, size, portnum, decoded)"
+        " VALUES (?, ?, ?, 900, 4, 4, 0x0A, 1, 2.0, -90, 30, 70, 1)",
+        (T0 + 290, ORIG, F0_DEST),
+    )
+    conn.commit()
+    conn.close()
+    with meshmap.open_db(path) as db:
+        r = db.traceroutes(per_copy=True)
+    trip = _by(r["trips"], "origin")[ORIG]
+    assert (trip["copies"], trip["request_copies"], trip["reply_copies"]) == (2, 2, 0)
+    assert trip["first_ms"] == T0 + 290
+    assert [h["nodenum"] for h in trip["forward"]] == [0x55555555, N1]
+    own = [c for c in r["copies"] if c["rx_time_ms"] == T0 + 290]
+    assert [(c["is_reply"], c["towards"], c["back"], c["relay_byte"]) for c in own] == [
+        (False, None, None, None)
+    ]
+    assert r["copies_total"] == 3
 
 
 def test_traceroutes_name_the_relay_that_left_an_unknown_hop(tmp_path, capsys) -> None:

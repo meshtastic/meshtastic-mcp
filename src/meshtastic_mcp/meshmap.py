@@ -1949,7 +1949,11 @@ class MeshMap:
 
         A request's forward route starts at its sender; a reply's forward route at the reply's
         destination (the requester) and its return route at the reply's sender. `trip` names
-        the journey a route describes, so a request copy and its reply share it."""
+        the journey a route describes, so a request copy and its reply share it.
+
+        A decoded copy with no remote_report row had an empty payload, which only a request
+        no relay has touched yet can have (a reply always carries the destination's SNR), so
+        it is a request copy with no hops."""
         current: dict[str, Any] | None = None
         for r in self._rows(
             "SELECT r.rx_time_ms, r.sender, r.destination, r.packet_id, r.request_id,"
@@ -1957,8 +1961,14 @@ class MeshMap:
             " FROM remote_report r LEFT JOIN route_hop h"
             "  ON h.sender = r.sender AND h.packet_id = r.packet_id AND h.rx_time_ms = r.rx_time_ms"
             f" WHERE r.portnum = {TRACEROUTE_APP} AND {_in_window('r.rx_time_ms')}"
-            " ORDER BY r.rx_time_ms, r.sender, r.packet_id, h.direction, h.idx",
-            w.params(),
+            " UNION ALL"
+            " SELECT f.rx_time_ms, f.sender, f.destination, f.packet_id, 0, NULL, NULL, NULL, NULL"
+            f" FROM rx_frame f WHERE f.portnum = {TRACEROUTE_APP} AND f.decoded = 1"
+            f" AND {_in_window('f.rx_time_ms')} AND NOT EXISTS (SELECT 1 FROM remote_report r"
+            "  WHERE r.sender = f.sender AND r.packet_id = f.packet_id"
+            "  AND r.rx_time_ms = f.rx_time_ms)"
+            " ORDER BY 1, 2, 4, 6, 7",
+            (*w.params(), *w.params()),
         ):
             direction = r["direction"]
             key = (r["rx_time_ms"], r["sender"], r["packet_id"], direction)
@@ -2107,6 +2117,7 @@ class MeshMap:
                     "via_mqtt_copies": 0,
                     "traceroutes_appended": 0,
                     "traceroutes_not_appended": 0,
+                    "_appended_by": set(),
                     "_delays": [],
                     "_snr": [],
                     "_hops": defaultdict(int),
@@ -2168,11 +2179,14 @@ class MeshMap:
             if a["appended"] is not None:
                 e = entry(a["relay_byte"])
                 e["traceroutes_appended" if a["appended"] else "traceroutes_not_appended"] += 1
+                if a["node"] is not None:
+                    e["_appended_by"].add(a["node"])
         out = []
         corrupt = self._corrupt_relay_counts(w)
         for e in relays.values():
             e["corrupt_copies"] = corrupt.pop(e["relay_byte"], 0)
             yes, no = e["traceroutes_appended"], e["traceroutes_not_appended"]
+            e["traceroutes_appended_by"] = [node_id(n) for n in sorted(e.pop("_appended_by"))]
             e["route_append"] = (
                 None if not yes + no else "mixed" if yes and no else "appends" if yes else "never"
             )
@@ -2352,12 +2366,16 @@ class MeshMap:
             byte = g[0][3]
             route = [r[5] for r in g if r[4] is not None]
             appended: bool | None = None
-            if route:
-                if any(n is not None and n & 0xFF == byte for n in route):
-                    appended = True
-                elif route[-1] is None:
-                    appended = False
-            out[key] = {"relay_byte": byte, "appended": appended}
+            named = [n for n in route if n is not None and n & 0xFF == byte]
+            if named:
+                appended = True
+            elif route and route[-1] is None:
+                appended = False
+            out[key] = {
+                "relay_byte": byte,
+                "appended": appended,
+                "node": named[-1] if named else None,
+            }
         return out
 
     def _route_hops(
@@ -4760,7 +4778,8 @@ _UNKNOWN_HOP_NOTE = [
 _NO_APPEND_NOTE = (
     "route_append never: the relay forwarded traceroutes without adding itself to the route,"
     " so it runs firmware that does not, or lacks the channel key and forwards them undecoded;"
-    " mixed: it did both, or two nodes share the byte"
+    " mixed: it did both, or the byte is shared and the copies that did not came from another"
+    " node on it than traceroutes_appended_by"
 )
 
 

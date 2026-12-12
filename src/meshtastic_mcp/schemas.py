@@ -817,6 +817,9 @@ class MeshmapRelay(TypedDict):
     traceroutes_appended: Annotated[
         int, Field(description="relayed traceroute copies whose route holds a node with this byte")
     ]
+    traceroutes_appended_by: Annotated[
+        list[str], Field(description="the nodes with this byte that traceroute routes named")
+    ]
     traceroutes_not_appended: Annotated[
         int, Field(description="relayed traceroute copies whose route ends in an unknown hop")
     ]

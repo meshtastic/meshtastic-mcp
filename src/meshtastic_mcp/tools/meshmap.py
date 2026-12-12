@@ -181,8 +181,9 @@ def meshmap_relays(
     `route_append` says whether the relay adds itself to traceroutes it forwards, from the
     relayed traceroute copies whose route names a node with its byte (`traceroutes_appended`)
     or ends in an unknown hop (`traceroutes_not_appended`): `appends`, `never` (firmware that
-    does not, or no channel key so it forwards them undecoded), `mixed` (both, or two nodes
-    on the byte), null with no such copy.
+    does not, or no channel key so it forwards them undecoded), `mixed` (both, or a shared
+    byte whose other node does not), null with no such copy. `traceroutes_appended_by` names
+    the nodes that did.
 
     Returns `{airtime_available, unknown_relay_copies, corrupt_copies_unlisted, total, truncated,
     relays: [{relay_byte, resolved_id, method, candidates, possible_collision, collision_proven,
@@ -190,7 +191,7 @@ def meshmap_relays(
     copies, first_copies, sole_copies, redundant_copies, redundant_after_strong, self_echoes,
     corrupt_copies, redundant_fraction, median_delay_ms, snr, hop_limit_left, airtime_ms,
     redundant_airtime_ms, via_mqtt_copies, via_mqtt_airtime_ms, traceroutes_appended,
-    traceroutes_not_appended, route_append}], notes}`.
+    traceroutes_appended_by, traceroutes_not_appended, route_append}], notes}`.
 
     Args:
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
