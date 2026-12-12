@@ -814,6 +814,19 @@ class MeshmapRelay(TypedDict):
     via_mqtt_airtime_ms: Annotated[
         float | None, Field(description="the part of airtime_ms spent on via-MQTT copies")
     ]
+    traceroutes_appended: Annotated[
+        int, Field(description="relayed traceroute copies whose route holds a node with this byte")
+    ]
+    traceroutes_not_appended: Annotated[
+        int, Field(description="relayed traceroute copies whose route ends in an unknown hop")
+    ]
+    route_append: Annotated[
+        Literal["appends", "never", "mixed"] | None,
+        Field(
+            description="whether this relay adds itself to traceroutes it forwards; never hints"
+            " at older firmware or no channel key; null with no traceroute copies to judge"
+        ),
+    ]
 
 
 class MeshmapRelays(_MeshmapWindow):
@@ -840,6 +853,15 @@ class MeshmapHop(TypedDict):
             " of a reply addressed to us, snr_db the SNR we heard that copy at"
         ),
     ]
+    relay_byte: NotRequired[
+        Annotated[
+            int,
+            Field(
+                description="on an unknown hop left by the relay that sent us the copy: that"
+                " relay's byte"
+            ),
+        ]
+    ]
 
 
 class MeshmapRoute(TypedDict):
@@ -860,6 +882,14 @@ class MeshmapTraceroute(TypedDict):
     packet_id: int
     request_id: int
     is_reply: bool
+    relay_byte: Annotated[int | None, Field(description="the relay that sent us this copy")]
+    relay_appended: Annotated[
+        bool | None,
+        Field(
+            description="that relay added itself to the route the copy travels; null direct,"
+            " or the route cannot tell"
+        ),
+    ]
     towards: MeshmapRoute | None
     back: MeshmapRoute | None
     unknown_hops: int

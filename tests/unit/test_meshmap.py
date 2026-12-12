@@ -497,12 +497,12 @@ def test_cli_prints_one_block_per_trip(tmp_path, capsys) -> None:
     out = capsys.readouterr().out
     assert "!11110001 -> !77770077  request 400  answered  copies 3 (request 2, reply 1)" in out
     assert "forward !11110001 > !333300b2 (+5.0 dB) > !222200a1 (-2.0 dB) > !77770077" in out
-    assert "back    !77770077 > ? (?) > !222200a1 (+4.0 dB)" in out
+    assert "back    !77770077 > unknown (?) > !222200a1 (+4.0 dB)" in out
     assert "!444400c3 -> !77770077  request 400  unanswered  copies 1" in out
     assert "copy " not in out
     with pytest.raises(SystemExit):
         cli.main(["meshmap", "traceroutes", "--per-copy", "--db", str(db)])
-    assert "copy 401 back    !77770077 ? !222200a1" in capsys.readouterr().out
+    assert "copy 401 back    !77770077 unknown !222200a1" in capsys.readouterr().out
 
 
 # Our own traceroutes. Request 500 to T, overheard as R1 rebroadcast it, and T's reply 501
@@ -1028,6 +1028,124 @@ def test_a_traceroute_copy_is_attributed_even_when_the_byte_stays_ambiguous(tmp_
     assert (nb["!e66788f0"]["frames"], nb["!e66788f0"]["snr"]["mean"]) == (4, -19.5)
     assert nb["relay:0xf0"]["frames"] == 9
     assert (quality["!e66788f0"]["relayed_frames"], quality["relay:0xf0"]["frames"]) == (4, 9)
+
+
+def _route_append_db(tmp_path: Path, *, n1_appends: bool, n2_appends: bool) -> Path:
+    """The 0xf0 field case with each traceroute copy's relay adding itself or not: 900 is
+    ORIG's request relayed by d8ac (2 hops, route [5555, d8ac or NULL]), 901 base's reply
+    relayed by 88f0 (1 hop, route_back [88f0 or NULL])."""
+    return _field_f0_db(
+        tmp_path / "f0.db", n1_tr_snr=6.5 if n1_appends else None, n2_traced=n2_appends
+    )
+
+
+def test_relays_flag_a_relay_that_never_adds_itself_to_traceroutes(tmp_path, capsys) -> None:
+    """Guards MeshMap.relays()'s route_append, from the field: the T-Beam's traceroute to 70ed
+    came back via WCKD (relay byte 0x27) with no WCKD entry in route_back, so the T-Beam showed
+    an unknown hop. A relay appends itself to the route a traceroute travels before it
+    rebroadcasts, and MeshMap pads one that did not with NULL. So a relayed copy whose route
+    ends in NULL, with no node ending in its relay byte, came from a relay that did not add
+    itself: older firmware, or no channel key. Firmware version is not on air, so this is the
+    only hint we get. Both copies via 0xf0 here end in NULL, so 0xf0 is "never", with a note
+    and a CLI flag. If the check is dropped or inverted, the byte reads "appends" or null and
+    the hint is lost."""
+    from meshtastic_mcp import __main__ as cli
+
+    path = _route_append_db(tmp_path, n1_appends=False, n2_appends=False)
+    with meshmap.open_db(path) as db:
+        r = db.relays()
+    f0 = _by(r["relays"], "relay_byte")[0xF0]
+    assert (f0["traceroutes_appended"], f0["traceroutes_not_appended"]) == (0, 2)
+    assert f0["route_append"] == "never"
+    assert meshmap._NO_APPEND_NOTE in r["notes"]
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "relays", "--db", str(path)])
+    assert "TRACEROUTE: NEVER adds itself (2 not, 0 did)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("n1_appends", "n2_appends", "counts", "verdict"),
+    [(True, True, (2, 0), "appends"), (False, True, (1, 1), "mixed")],
+)
+def test_relays_route_append_appends_or_mixed(
+    tmp_path, n1_appends, n2_appends, counts, verdict
+) -> None:
+    """Guards the other route_append verdicts: when every traceroute copy via 0xf0 names a node
+    ending in f0 the relay "appends" (no note); one of each is "mixed", since 0xf0 is two nodes
+    here (d8ac and 88f0) and only one of them adds itself. A byte with no relayed traceroute
+    copy stays null rather than claiming either."""
+    with meshmap.open_db(
+        _route_append_db(tmp_path, n1_appends=n1_appends, n2_appends=n2_appends)
+    ) as db:
+        r = db.relays()
+    by = _by(r["relays"], "relay_byte")
+    f0 = by[0xF0]
+    assert (f0["traceroutes_appended"], f0["traceroutes_not_appended"]) == counts
+    assert f0["route_append"] == verdict
+    assert (meshmap._NO_APPEND_NOTE in r["notes"]) == (verdict == "mixed")
+    assert all(e["route_append"] is None for b, e in by.items() if b != 0xF0)
+
+
+def test_a_route_ending_in_another_node_does_not_judge_the_relay(tmp_path) -> None:
+    """Guards the "cannot tell" case: a route that ends in a known node not ending in the
+    relay byte (a relay that did not add itself before a later relay that did, with no padding
+    left for it) says nothing about whether the copy's relay appended. It must not count either
+    way, so 900 leaves 0xf0 judged on 901 alone."""
+    path = _route_append_db(tmp_path, n1_appends=True, n2_appends=True)
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "UPDATE route_hop SET nodenum = 0x12345678 WHERE packet_id = 900 AND direction = 0"
+        " AND idx = 1"
+    )
+    conn.commit()
+    conn.close()
+    with meshmap.open_db(path) as db:
+        f0 = _by(db.relays()["relays"], "relay_byte")[0xF0]
+        copies = {c["packet_id"]: c for c in db.traceroutes(per_copy=True)["copies"]}
+    assert (f0["traceroutes_appended"], f0["traceroutes_not_appended"]) == (1, 0)
+    assert (copies[900]["relay_byte"], copies[900]["relay_appended"]) == (0xF0, None)
+
+
+def test_traceroutes_name_the_relay_that_left_an_unknown_hop(tmp_path, capsys) -> None:
+    """Guards MeshMap.traceroutes()'s attribution of an unknown hop: when the relay that sent
+    us a copy did not add itself, the unknown hop it left (the last of the direction the copy
+    travels) carries that copy's relay byte, as the field case's "Unknown hop" was WCKD. The
+    CLI prints it as unknown(0xf0), and a note says what an unknown hop is rather than leaving
+    `?` to read as a node. Per copy, relay_byte and relay_appended give the same answer. A
+    hop not attributed (a route that names the relay) keeps no relay_byte."""
+    from meshtastic_mcp import __main__ as cli
+
+    path = _route_append_db(tmp_path, n1_appends=False, n2_appends=False)
+    with meshmap.open_db(path) as db:
+        r = db.traceroutes(per_copy=True)
+    trip = _by(r["trips"], "origin")[ORIG]
+    assert [h.get("relay_byte") for h in trip["forward"]] == [None, 0xF0]
+    assert trip["forward"][1]["unknown"] is True
+    copies = {c["packet_id"]: c for c in r["copies"]}
+    assert (copies[900]["relay_byte"], copies[900]["relay_appended"]) == (0xF0, False)
+    assert (copies[901]["relay_byte"], copies[901]["relay_appended"]) == (0xF0, False)
+    assert copies[901]["back"]["hops"][0]["relay_byte"] == 0xF0
+    assert (
+        "towards" not in copies[901]
+        or copies[901]["towards"] is None
+        or all("relay_byte" not in h for h in copies[901]["towards"]["hops"])
+    )
+    assert meshmap._UNKNOWN_HOP_NOTE[0] in r["notes"]
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "traceroutes", "--per-copy", "--db", str(path)])
+    out = capsys.readouterr().out
+    assert "!55555555 (+7.5 dB) > unknown(0xf0) (+6.2 dB)" in out
+    assert "!f0cfe97e > unknown(0xf0) (-16.5 dB) > us (-20.0 dB)" in out
+    assert "copy 901 back" in out and "unknown(0xf0)" in out
+
+    (tmp_path / "appends").mkdir()
+    with meshmap.open_db(
+        _route_append_db(tmp_path / "appends", n1_appends=True, n2_appends=True)
+    ) as db:
+        r = db.traceroutes(per_copy=True)
+    assert all("relay_byte" not in h for h in _by(r["trips"], "origin")[ORIG]["forward"])
+    assert {c["relay_appended"] for c in r["copies"]} == {True}
+    assert meshmap._UNKNOWN_HOP_NOTE[0] not in r["notes"]
 
 
 def test_a_proven_collision_with_one_anchored_cluster_splits_by_elimination(tmp_path) -> None:

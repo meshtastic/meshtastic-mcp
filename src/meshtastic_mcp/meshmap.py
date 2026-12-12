@@ -2105,6 +2105,8 @@ class MeshMap:
                     "redundant_after_strong": 0,
                     "self_echoes": 0,
                     "via_mqtt_copies": 0,
+                    "traceroutes_appended": 0,
+                    "traceroutes_not_appended": 0,
                     "_delays": [],
                     "_snr": [],
                     "_hops": defaultdict(int),
@@ -2162,10 +2164,18 @@ class MeshMap:
                     e["_delays"].append(r["rx_time_ms"] - first_ms)
                     spend(e, "redundant_airtime_ms", airtime)
 
+        for a in self._route_append(w).values():
+            if a["appended"] is not None:
+                e = entry(a["relay_byte"])
+                e["traceroutes_appended" if a["appended"] else "traceroutes_not_appended"] += 1
         out = []
         corrupt = self._corrupt_relay_counts(w)
         for e in relays.values():
             e["corrupt_copies"] = corrupt.pop(e["relay_byte"], 0)
+            yes, no = e["traceroutes_appended"], e["traceroutes_not_appended"]
+            e["route_append"] = (
+                None if not yes + no else "mixed" if yes and no else "appends" if yes else "never"
+            )
             heard = e["first_copies"] + e["redundant_copies"]
             delays = e.pop("_delays")
             snrs = e.pop("_snr")
@@ -2206,6 +2216,8 @@ class MeshMap:
                 f"{no_airtime} relayed copies have no airtime_ms and no session row to compute"
                 " it from; airtime leaves them out"
             )
+        if any(e["route_append"] in ("never", "mixed") for e in out):
+            notes.append(_NO_APPEND_NOTE)
         return {
             **self._header(w),
             "airtime_available": airtime_known,
@@ -2232,10 +2244,11 @@ class MeshMap:
         ours = self.our_nodes
         copies: dict[tuple[int, int, int], dict[str, Any]] = {}
         trips: dict[tuple[int, int], dict[str, Any]] = {}
+        appends = self._route_append(w)
         for path in self._paths(w):
             row = path["_row"]
             key = (row["rx_time_ms"], row["sender"], row["packet_id"])
-            self._trip(trips, path, key)
+            self._trip(trips, path, key, appends)
             tr = copies.get(key)
             if tr is None:
                 tr = copies[key] = {
@@ -2249,23 +2262,15 @@ class MeshMap:
                     "packet_id": row["packet_id"],
                     "request_id": row["request_id"],
                     "is_reply": row["request_id"] != 0,
+                    "relay_byte": appends[key]["relay_byte"] if key in appends else None,
+                    "relay_appended": appends[key]["appended"] if key in appends else None,
                     "towards": None,
                     "back": None,
                     "unknown_hops": 0,
                 }
             if path["direction"] is None:
                 continue  # a copy with no hops recorded
-            hops = [
-                {
-                    "nodenum": h["nodenum"],
-                    "node_id": node_id(h["nodenum"]),
-                    "snr_db": h["snr_db"],
-                    "unknown": h["nodenum"] is None,
-                    "self": h["nodenum"] in ours,
-                    "source": "route",
-                }
-                for h in path["hops"]
-            ]
+            hops = self._route_hops(path, key, appends)
             tr["unknown_hops"] += sum(h["unknown"] for h in hops)
             tr["towards" if path["direction"] == 0 else "back"] = {
                 "origin": path["origin"],
@@ -2299,7 +2304,8 @@ class MeshMap:
             "total": len(trip_list),
             "truncated": len(trip_list) > limit,
             "trips": trip_list[:limit],
-            "notes": self._notes(w),
+            "notes": self._notes(w)
+            + (_UNKNOWN_HOP_NOTE if any(t["unknown_hops"] for t in trip_list) else []),
         }
         if per_copy:
             for key, tr in copies.items():
@@ -2318,6 +2324,68 @@ class MeshMap:
             out["copies_total"] = len(each)
             out["copies"] = each[:limit]
         return out
+
+    def _route_append(self, w: Window) -> dict[tuple[int, int, int], dict[str, Any]]:
+        """Whether the relay that sent us each relayed traceroute copy added itself to the
+        route the copy travels (route on a request, route_back on a reply): `{(rx_time_ms,
+        sender, packet_id): {relay_byte, appended}}`. A relay appends itself before
+        rebroadcasting, and MeshMap pads a relay that did not with NULL, so the route holds a
+        node ending in the relay byte (True) or ends in NULL (False). None when it cannot
+        tell: no route recorded, or one ending in another node."""
+        out: dict[tuple[int, int, int], dict[str, Any]] = {}
+        rows = self._rows(
+            "SELECT f.rx_time_ms, f.sender, f.packet_id, f.relay_byte, h.idx, h.nodenum"
+            " FROM rx_frame f"
+            " JOIN remote_report r ON r.sender = f.sender AND r.packet_id = f.packet_id"
+            "  AND r.rx_time_ms = f.rx_time_ms"
+            " LEFT JOIN route_hop h ON h.sender = f.sender AND h.packet_id = f.packet_id"
+            "  AND h.rx_time_ms = f.rx_time_ms"
+            "  AND h.direction = (CASE WHEN r.request_id != 0 THEN 1 ELSE 0 END)"
+            f" WHERE f.portnum = {TRACEROUTE_APP} AND f.hop_start > f.hop_limit"
+            " AND f.relay_byte IS NOT NULL AND f.relay_byte != 0"
+            f" AND f.transport IN {LORA_TRANSPORTS} AND {_in_window('f.rx_time_ms')}"
+            " ORDER BY f.rx_time_ms, f.sender, f.packet_id, h.idx",
+            w.params(),
+        )
+        for key, group in groupby(rows, key=lambda r: (r[0], r[1], r[2])):
+            g = list(group)
+            byte = g[0][3]
+            route = [r[5] for r in g if r[4] is not None]
+            appended: bool | None = None
+            if route:
+                if any(n is not None and n & 0xFF == byte for n in route):
+                    appended = True
+                elif route[-1] is None:
+                    appended = False
+            out[key] = {"relay_byte": byte, "appended": appended}
+        return out
+
+    def _route_hops(
+        self,
+        path: dict[str, Any],
+        copy: tuple[int, int, int],
+        appends: dict[tuple[int, int, int], dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """One direction of one traceroute copy as hop dicts. When the copy's relay did not add
+        itself, the unknown hop it left (the last of the direction the copy travels) carries
+        that relay's byte."""
+        ours = self.our_nodes
+        hops = [
+            {
+                "nodenum": h["nodenum"],
+                "node_id": node_id(h["nodenum"]),
+                "snr_db": h["snr_db"],
+                "unknown": h["nodenum"] is None,
+                "self": h["nodenum"] in ours,
+                "source": "route",
+            }
+            for h in path["hops"]
+        ]
+        travelling = 1 if path["_row"]["request_id"] != 0 else 0
+        a = appends.get(copy)
+        if a is not None and a["appended"] is False and path["direction"] == travelling:
+            hops[-1]["relay_byte"] = a["relay_byte"]
+        return hops
 
     def _received_hop(self, copy: tuple[int, int, int]) -> dict[str, Any] | None:
         """Our node as the last hop of a reply addressed to us, with the SNR we heard that copy
@@ -2347,6 +2415,7 @@ class MeshMap:
         trips: dict[tuple[int, int], dict[str, Any]],
         path: dict[str, Any],
         copy: tuple[int, int, int],
+        appends: dict[tuple[int, int, int], dict[str, Any]],
     ) -> None:
         """Fold one direction of one traceroute copy into its trip: the requester and the
         request's packet id, shared by the request's copies and its replies'. Each route kept
@@ -2389,17 +2458,7 @@ class MeshMap:
                 t["_last_reply"] = copy
         if path["direction"] is None:
             return
-        hops = [
-            {
-                "nodenum": h["nodenum"],
-                "node_id": node_id(h["nodenum"]),
-                "snr_db": h["snr_db"],
-                "unknown": h["nodenum"] is None,
-                "self": h["nodenum"] in ours,
-                "source": "route",
-            }
-            for h in path["hops"]
-        ]
+        hops = self._route_hops(path, copy, appends)
         way = "forward" if path["direction"] == 0 else "back"
         rank = (reply, len(hops), sum(not h["unknown"] for h in hops))
         if way not in t["_rank"] or rank > t["_rank"][way][0]:
@@ -4692,6 +4751,17 @@ def _coarse(d: dict[str, Any], precise: bool, units: str = "km") -> dict[str, An
     near = round(d["distance_m"] / step) * step
     up = max(1, math.ceil(round((d["distance_uncertainty_m"] or 0) / step, 6))) * step
     return {**d, "distance_m": round(near, 1), "distance_uncertainty_m": round(up, 1)}
+
+
+_UNKNOWN_HOP_NOTE = [
+    "an unknown hop is a relay that forwarded the traceroute without adding itself; when it is"
+    " the relay that sent us the copy, relay_byte names it"
+]
+_NO_APPEND_NOTE = (
+    "route_append never: the relay forwarded traceroutes without adding itself to the route,"
+    " so it runs firmware that does not, or lacks the channel key and forwards them undecoded;"
+    " mixed: it did both, or two nodes share the byte"
+)
 
 
 def _withheld(pos: dict[str, Any] | None) -> dict[str, Any] | None:

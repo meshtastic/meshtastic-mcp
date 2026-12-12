@@ -653,6 +653,14 @@ def _fmt_snr(stats: dict | None) -> str:
     return "-" if not stats else f"{stats['mean']:+.1f} dB (n={stats['n']})"
 
 
+def _fmt_hop_node(h: dict) -> str:
+    """A route hop's node; an unknown one (a relay that did not add itself) as `unknown`, with
+    its relay byte when that relay sent us the copy."""
+    if h["node_id"]:
+        return str(h["node_id"])
+    return f"unknown(0x{h['relay_byte']:02x})" if "relay_byte" in h else "unknown"
+
+
 def _fmt_hop_snr(snr: float | None) -> str:
     return "?" if snr is None else f"{snr:+.1f} dB"
 
@@ -779,6 +787,11 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 flag += f"  PROVEN: repeated in {e['repeat_in_packet']['packets']} packets"
             if e["via_mqtt_copies"]:
                 flag += f"  via mqtt {e['via_mqtt_copies']} ({e['via_mqtt_airtime_ms']} ms)"
+            if e["route_append"] in ("never", "mixed"):
+                flag += (
+                    f"  TRACEROUTE: {e['route_append'].upper()} adds itself"
+                    f" ({e['traceroutes_not_appended']} not, {e['traceroutes_appended']} did)"
+                )
             print(
                 f"  0x{e['relay_byte']:02x} {who} ({e['method']})  copies {e['copies']}  "
                 f"first {e['first_copies']} (sole {e['sole_copies']})  "
@@ -985,7 +998,7 @@ def _meshmap_text(cmd: str, r: dict) -> None:
             for way, start in (("forward", t["origin_id"]), ("back", t["destination_id"])):
                 if t[way] is not None:
                     hops = " > ".join(
-                        f"{'us' if h['source'] == 'rx_frame' else h['node_id'] or '?'}"
+                        f"{'us' if h['source'] == 'rx_frame' else _fmt_hop_node(h)}"
                         f" ({_fmt_hop_snr(h['snr_db'])})"
                         for h in t[way]
                     )
@@ -995,7 +1008,7 @@ def _meshmap_text(cmd: str, r: dict) -> None:
             for way in ("towards", "back"):
                 route = c[way]
                 if route is not None:
-                    hops = " ".join(h["node_id"] or "?" for h in route["hops"])
+                    hops = " ".join(_fmt_hop_node(h) for h in route["hops"])
                     print(f"  copy {c['packet_id']} {way:<7} {route['origin_id']} {hops}")
     elif cmd == "corrupt":
         t, p = r["tiers"], r["patterns"]
