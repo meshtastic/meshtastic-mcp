@@ -271,12 +271,14 @@ def meshmap_topology(
     row's) to place it on a map; each link has `distance_m` and `distance_uncertainty_m`
     between its ends where both have one, `distance_note` "same or adjacent precision cell"
     when the uncertainty is at least the distance, and `position_source` per end; distances
-    are rounded to 0.5 km, uncertainty at least that, unless `precise_distances`.
-    Our node is named from its nodedb row. Neighbour and ambiguous_neighbour nodes carry
-    `neighbour_evidence`, why it is a neighbour as counts: {own_packets, own_packets_direct
-    (no hops used, its own relay byte), relayed_copies, traceroute_copies (in the window,
-    route ending with it), relay_byte, shares_relay_byte_with}, and as detail how the byte was
-    named {relay_byte_method, relay_byte_resolved_id, relay_byte_split}.
+    are rounded to 0.5 km, uncertainty at least that, unless `precise_distances`. Without it
+    our own position has latitude, longitude and altitude null and `withheld` true, since it
+    would locate the rounded distances. Our node is named from its nodedb row. Neighbour and
+    ambiguous_neighbour nodes carry `neighbour_evidence`, why it is a neighbour as counts:
+    {own_packets, own_packets_direct (no hops used, its own relay byte), relayed_copies,
+    traceroute_copies (in the window, route ending with it), relay_byte,
+    shares_relay_byte_with}, and as detail how the byte was named {relay_byte_method,
+    relay_byte_resolved_id, relay_byte_split}.
 
     Returns `{window_start_ms, window_end_ms, node_counts, nodes: [{id, nodenum, kind, self,
     role_name, hw_model_name, long_name, short_name, nodedb_last_heard_ms, frames_originated,
@@ -291,9 +293,9 @@ def meshmap_topology(
         since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
             (no zone = UTC) or epoch ms; omit for the first frame.
         until: Window end, in the same forms; omit for the newest frame.
-        precise_distances: Full-precision distances; default False rounds each distance from
-            us to 0.5 km (0.5 mi in miles) with an uncertainty of at least that, so several
-            of them cannot locate our node.
+        precise_distances: Full-precision distances and our own coordinates; default False
+            rounds each distance from us to 0.5 km (0.5 mi in miles) with an uncertainty of at
+            least that, so several of them cannot locate our node, and withholds our position.
         db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
             /var/lib/meshtasticd/meshmap.db.
     """

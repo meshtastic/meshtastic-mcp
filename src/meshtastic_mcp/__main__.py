@@ -660,7 +660,11 @@ def _fmt_hop_snr(snr: float | None) -> str:
 def _fmt_pos(p: dict | None) -> str:
     if p is None:
         return ""
-    at = f"{p['latitude']:.5f},{p['longitude']:.5f}"
+    at = (
+        "(withheld; --precise shows it)"
+        if p.get("withheld")
+        else f"{p['latitude']:.5f},{p['longitude']:.5f}"
+    )
     err = f" ±{p['uncertainty_m']:g} m" if p["uncertainty_m"] else ""
     age = ""
     if p["age_s"] is not None:

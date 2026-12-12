@@ -2853,6 +2853,43 @@ def test_distances_are_coarse_unless_asked_for_precisely(tmp_path) -> None:
                 assert k["distance_uncertainty_m"] >= 500
 
 
+def test_topology_withholds_our_coordinates_unless_precise(tmp_path, capsys) -> None:
+    """Guards location privacy: rounded distances are pointless if the point they are measured
+    from is printed beside them, so by default topology gives our own node's position with
+    latitude, longitude and altitude null and `withheld` true, and the CLI says so instead of
+    printing degrees. Distances are still computed from the real position, other nodes keep
+    their coordinates, and precise_distances (--precise) shows ours."""
+    from meshtastic_mcp import __main__ as cli
+
+    db = _pos_db(tmp_path / "pos.db")
+    with meshmap.open_db(db) as m:
+        coarse = _by(m.topology()["nodes"], "id")
+        precise = _by(m.topology(precise_distances=True)["nodes"], "id")
+        links = {(k["source"], k["target"]): k for k in m.topology()["links"]}
+    ours = coarse["!cd9e2dda"]["position"]
+    assert (ours["latitude"], ours["longitude"], ours["altitude"], ours["withheld"]) == (
+        None,
+        None,
+        None,
+        True,
+    )
+    assert ours["source"] == "nodedb"
+    assert "withheld" not in coarse["!222200a1"]["position"]
+    assert coarse["!222200a1"]["position"]["latitude"] == 0.52
+    assert precise["!cd9e2dda"]["position"]["latitude"] == L * 1e-7
+    assert "withheld" not in precise["!cd9e2dda"]["position"]
+    # A link ending at us still has its (rounded) distance.
+    assert any(k["distance_m"] is not None for (s, t), k in links.items() if "!cd9e2dda" in (s, t))
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "topology", "--db", str(db)])
+    out = capsys.readouterr().out
+    assert "at (withheld; --precise shows it)" in out
+    assert f"{L * 1e-7:.5f},{L * 1e-7:.5f}" not in out
+    with pytest.raises(SystemExit):
+        cli.main(["meshmap", "topology", "--db", str(db), "--precise"])
+    assert f"at {L * 1e-7:.5f},{L * 1e-7:.5f}" in capsys.readouterr().out
+
+
 def test_cli_prints_positions_and_distances(tmp_path, capsys) -> None:
     """Guards the CLI: `meshmap nodes` and `topology` place each node, `link-quality` gives
     each neighbour's distance and free-space loss, to 0.5 km by default and with --precise to

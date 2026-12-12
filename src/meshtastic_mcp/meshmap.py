@@ -2409,7 +2409,8 @@ class MeshMap:
         self, since: TimeArg = None, until: TimeArg = None, precise_distances: bool = False
     ) -> dict[str, Any]:
         """Our node, the neighbours we hear transmit, and the origins they carry, as a graph.
-        Link distances are coarse (DISTANCE_STEP km) unless `precise_distances`."""
+        Link distances are coarse (DISTANCE_STEP km), and our own position's coordinates are
+        withheld, unless `precise_distances`."""
         w = self.window(since, until)
         resolver = _Resolver(self)
         nodes: dict[str, dict[str, Any]] = {}
@@ -2631,6 +2632,10 @@ class MeshMap:
                 "source": None if a is None else a["source"],
                 "target": None if b is None else b["source"],
             }
+        if not precise_distances:
+            for n in nodes.values():
+                if n["self"]:
+                    n["position"] = _withheld(n["position"])
         out_nodes = sorted(nodes.values(), key=lambda n: (_KIND_RANK[n["kind"]], n["id"]))
         counts = {k: sum(1 for n in out_nodes if n["kind"] == k) for k in _KIND_RANK}
         return {
@@ -4687,6 +4692,14 @@ def _coarse(d: dict[str, Any], precise: bool, units: str = "km") -> dict[str, An
     near = round(d["distance_m"] / step) * step
     up = max(1, math.ceil(round((d["distance_uncertainty_m"] or 0) / step, 6))) * step
     return {**d, "distance_m": round(near, 1), "distance_uncertainty_m": round(up, 1)}
+
+
+def _withheld(pos: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Our own position without its coordinates: printed beside rounded distances, it would
+    give away the location they are rounded to hide. The rest of the fix stays."""
+    if pos is None:
+        return None
+    return {**pos, "latitude": None, "longitude": None, "altitude": None, "withheld": True}
 
 
 def _own_packets(rows: Iterable[sqlite3.Row]) -> tuple[dict[int, set[int]], dict[int, set[int]]]:

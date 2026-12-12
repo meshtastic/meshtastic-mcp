@@ -569,10 +569,19 @@ class MeshmapPosition(TypedDict):
         Literal["position", "nodedb"],
         Field(description="its newest position packet in the window, else NodeDB's stored one"),
     ]
-    latitude: Annotated[float, Field(description="degrees")]
-    longitude: Annotated[float, Field(description="degrees")]
+    latitude: Annotated[float | None, Field(description="degrees; null when withheld")]
+    longitude: Annotated[float | None, Field(description="degrees; null when withheld")]
     altitude: Annotated[
         int | None, Field(description="m MSL; NodeDB's reads 1 where the sender sent 0")
+    ]
+    withheld: NotRequired[
+        Annotated[
+            bool,
+            Field(
+                description="our own position in topology without precise_distances: the"
+                " coordinates are null so they cannot locate the rounded distances"
+            ),
+        ]
     ]
     precision_bits: Annotated[int | None, Field(description="null or 32: full precision")]
     uncertainty_m: Annotated[
