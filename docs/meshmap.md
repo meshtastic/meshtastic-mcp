@@ -108,6 +108,7 @@ authorizer that allows only SELECT; a live database in WAL mode reads while mesh
 | `meshmap_packet` | `meshmap packet SENDER ID` | Every copy of one packet: time, delay behind the first, direct or the resolved relay, hops used, SNR, RSSI, MQTT, decode state, self echo. |
 | `meshmap_redundancy` | `meshmap redundancy` | Copies per packet over LoRa: extra copies of all frames from other nodes, echoes of our own apart, a copies histogram, busiest packets first. |
 | `meshmap_corrupt` | `meshmap corrupt` | CRC-failed frames: each matched to its packet where a good copy confirms it, with its error bits, the LoRa blocks and times they fell in, burst / scattered / mixed, and the copies heard that may have collided; the rest unverified with plausibility checks. Totals by tier and pattern, near misses per relay byte, corrupt-to-good ratio per `bucket_s`. Relay SNR baselines read `baseline_hours` (default 48; 0 the whole database) ending at the window's end. See CRC-failed frames. |
+| `meshmap_fei` | `meshmap fei` | The radio's frequency error estimate (`fei_hz`, schema v2, SX126x) per transmitter: the sender for copies heard direct, the relay byte for relayed copies. Median, mean, spread and range of good copies, split by coding rate, and of CRC-failed frames a good copy confirms. Each transmitter's offset from the median of all their medians, which cancels this radio's own crystal error. `min_frames` (default 5) leaves out sparse transmitters. See Frequency error. |
 | `meshmap_query` | `meshmap query SQL` | One SELECT or WITH ... SELECT, at most 1000 rows and 10 s. BLOBs come back as hex. |
 | `meshmap_snapshot` | `meshmap snapshot` | A consistent single-file copy via the SQLite backup API, by default under `<MCP data dir>/meshmap/`. Never overwrites. |
 
@@ -642,6 +643,24 @@ Parameters: `match_window_s` (default 60, CLI `--match-window-s`), `max_error_fr
   Only matched, relayed copies (the good copy's hop_start above the hop_limit read) whose
   relay byte and hop_limit are not suspect count, with the default match settings.
   `corrupt_copies_unlisted` counts those via a byte with no good relayed copy in the window.
+
+## Frequency error
+
+`fei_hz` is the SX126x estimate of how far a frame's carrier sat from our tuned frequency,
+in Hz. It mixes the transmitter's crystal error with ours. `meshmap_fei` takes the median
+of each transmitter's medians as `common_offset_hz` (our own error, plus the mesh's average)
+and reports each transmitter's `offset_from_common_hz`; only transmitters with `min_frames`
+good copies count toward it.
+
+- **Transmitter**: the sender when the copy was heard direct (hop_start = hop_limit), the
+  relay byte otherwise, resolved to a node where possible. A relay's copies of many senders
+  pool under its byte.
+- **by_cr**: good copies per coding rate, to compare short and long frames from one radio.
+- **CRC-failed frames** count toward a transmitter only when a good copy matches them and
+  neither the hop_limit nor the relay byte is suspect; the rest are `corrupt_unattributed`.
+  `corrupt_minus_good_median_hz` is the difference of the two medians.
+- Notes say why there is no data: a v1 database has no `fei_hz`; a v2 database whose LoRa
+  copies all have none came from a radio that does not report it, or from receive reports.
 
 ## Tables
 

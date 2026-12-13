@@ -534,6 +534,20 @@ def stats(values: list[float]) -> dict[str, Any] | None:
     }
 
 
+def _fei_stats(values: list[float]) -> dict[str, Any] | None:
+    """`stats` in Hz rounded to 0.1, with `stdev` (null for one value)."""
+    if not values:
+        return None
+    return {
+        "n": len(values),
+        "mean": round(statistics.fmean(values), 1),
+        "median": round(statistics.median(values), 1),
+        "min": round(min(values), 1),
+        "max": round(max(values), 1),
+        "stdev": round(statistics.stdev(values), 1) if len(values) > 1 else None,
+    }
+
+
 def snr_clusters(
     values: list[float], gap_db: float = CLUSTER_GAP_DB
 ) -> list[dict[str, Any]] | None:
@@ -1233,6 +1247,7 @@ class MeshMap:
         self.cr_column = "cr" if "cr" in frame_columns else "NULL AS cr"
         # Schema v2: the chip's frequency error estimate per frame, in both frame tables.
         self.has_fei = "fei_hz" in frame_columns
+        self.fei_column = "fei_hz" if self.has_fei else "NULL AS fei_hz"
         # Positions: the position table as MeshMap writes it, and NodeDB's stored positions.
         self.has_positions = "position" in self.tables and any(
             r[1] == "packet_id" for r in self._rows("PRAGMA table_info(position)")
@@ -4165,7 +4180,7 @@ class MeshMap:
         return list(
             self._rows(
                 "SELECT rowid AS id, rx_time_ms, size, snr, rssi, airtime_ms, error, header_valid,"
-                f" raw FROM rx_corrupt WHERE {_in_window()}"
+                f" raw, {self.fei_column} FROM rx_corrupt WHERE {_in_window()}"
                 f" ORDER BY rx_time_ms {'DESC' if newest_first else 'ASC'}",
                 (start, start, end, end),
             )
@@ -4665,6 +4680,151 @@ class MeshMap:
             "total": len(frames),
             "truncated": len(frames) > limit,
             "frames": frames[:limit],
+            "notes": notes,
+        }
+
+    # ---- frequency error
+
+    def fei(
+        self,
+        since: TimeArg = None,
+        until: TimeArg = None,
+        limit: int = DEFAULT_LIMIT,
+        min_frames: int = 1,
+    ) -> dict[str, Any]:
+        """The radio's frequency error estimate (rx_frame/rx_corrupt fei_hz) per transmitter of
+        a copy: its sender when heard direct, its relay byte when relayed. Good copies by coding
+        rate; CRC-failed frames where a good copy confirms the packet and the transmitter."""
+        _check_limit(limit)
+        if min_frames < 1:
+            raise MeshMapError(f"min_frames must be at least 1, got {min_frames}")
+        w = self.window(since, until)
+        notes = self._notes(w)
+        groups: dict[tuple[str, int], dict[str, Any]] = {}
+
+        def group(kind: str, key: int) -> dict[str, Any]:
+            g = groups.get((kind, key))
+            if g is None:
+                g = groups[(kind, key)] = {"good": [], "by_cr": defaultdict(list), "corrupt": []}
+            return g
+
+        counts = {"frames": 0, "frames_with_fei": 0, "corrupt": 0, "corrupt_with_fei": 0}
+        unattributed: list[float] = []
+        if self.has_fei:
+            for kind, col, where in (
+                ("direct", "sender", _DIRECT),
+                ("relay_byte", "relay_byte", _RELAYED),
+            ):
+                for r in self._rows(
+                    f"SELECT {col} AS k, {self.cr_column}, fei_hz FROM rx_frame"
+                    f" WHERE {where} AND fei_hz IS NOT NULL AND {_in_window()}",
+                    w.params(),
+                ):
+                    g = group(kind, r["k"])
+                    g["good"].append(r["fei_hz"])
+                    if r["cr"] is not None:
+                        g["by_cr"][r["cr"]].append(r["fei_hz"])
+            for r in self._rows(
+                "SELECT COUNT(*), COUNT(fei_hz) FROM rx_frame"
+                f" WHERE {_RF_LAST_HOP} AND {_in_window()}",
+                w.params(),
+            ):
+                counts["frames"], counts["frames_with_fei"] = r[0], r[1]
+            for row in self._corrupt_rows(w.start, w.end) if self.has_corrupt else []:
+                counts["corrupt"] += 1
+                if row["fei_hz"] is None:
+                    continue
+                counts["corrupt_with_fei"] += 1
+                c = self._analyse_corrupt(row, CORRUPT_WINDOW_S * 1000, CORRUPT_MAX_ERROR_FRACTION)
+                hs = c.get("hop_start")
+                if c["tier"] != "matched" or c["hop_limit_suspect"] or hs is None:
+                    unattributed.append(row["fei_hz"])
+                elif hs == c["hop_limit"]:
+                    group("direct", c["sender"])["corrupt"].append(row["fei_hz"])
+                elif hs > c["hop_limit"] and not c["relay_byte_suspect"]:
+                    group("relay_byte", c["relay_byte"])["corrupt"].append(row["fei_hz"])
+                else:
+                    unattributed.append(row["fei_hz"])
+        else:
+            notes.append(
+                f"schema v{self.version} has no fei_hz: meshtasticd writes it from schema v2"
+            )
+        if self.has_fei and counts["frames"] and not counts["frames_with_fei"]:
+            notes.append(
+                "no LoRa copy has fei_hz: the radio does not report it (SX126x only), or the"
+                " database was recorded from receive reports, which carry none"
+            )
+        resolver = _Resolver(self)
+        medians = [
+            statistics.median(g["good"]) for g in groups.values() if len(g["good"]) >= min_frames
+        ]
+        common = statistics.median(medians) if medians else None
+        entries = []
+        for (kind, key), g in groups.items():
+            if len(g["good"]) + len(g["corrupt"]) < min_frames:
+                continue
+            good, bad = g["good"], g["corrupt"]
+            e: dict[str, Any] = {"kind": kind}
+            if kind == "direct":
+                e.update(
+                    nodenum=key,
+                    node_id=node_id(key),
+                    relay_byte=None,
+                    resolved=key,
+                    resolved_id=node_id(key),
+                    method="direct",
+                )
+            else:
+                res = resolver.whole(key)
+                e.update(
+                    nodenum=None,
+                    node_id=None,
+                    relay_byte=key,
+                    resolved=res["resolved"],
+                    resolved_id=res["resolved_id"],
+                    method=res["method"],
+                )
+            median = statistics.median(good) if good else None
+            e.update(
+                frames=len(good),
+                fei_hz=_fei_stats(good),
+                offset_from_common_hz=None
+                if median is None or common is None
+                else round(median - common, 1),
+                by_cr=[
+                    {"cr": cr, "frames": len(v), "fei_hz": _fei_stats(v)}
+                    for cr, v in sorted(g["by_cr"].items())
+                ],
+                corrupt_frames=len(bad),
+                corrupt_fei_hz=_fei_stats(bad),
+                corrupt_minus_good_median_hz=None
+                if median is None or not bad
+                else round(statistics.median(bad) - median, 1),
+            )
+            entries.append(e)
+        entries.sort(
+            key=lambda e: (
+                -(e["frames"] + e["corrupt_frames"]),
+                e["kind"],
+                e["relay_byte"] or e["nodenum"] or 0,
+            )
+        )
+        if medians:
+            notes.append(
+                "fei_hz is relative to this radio's own crystal: common_offset_hz, the median"
+                " of the transmitters' medians, is mostly this radio's offset, and each"
+                " transmitter's offset_from_common_hz is its own"
+            )
+        return {
+            **self._header(w),
+            "min_frames": min_frames,
+            **counts,
+            "common_offset_hz": None if common is None else round(common, 1),
+            "corrupt_unattributed": len(unattributed),
+            "corrupt_unattributed_fei_hz": _fei_stats(unattributed),
+            "total": len(entries),
+            "truncated": len(entries) > limit,
+            "transmitters": entries[:limit],
             "notes": notes,
         }
 

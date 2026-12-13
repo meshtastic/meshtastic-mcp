@@ -21,8 +21,8 @@ Subcommands:
   info PORT [--json]                        firmware version / region / node info
   nodes PORT [--json]                       mesh peers visible to this node
   meshmap summary|nodes|links|relays|traceroutes|topology|link-quality|noise-floor|mobility|
-          mqtt|reach|packet|redundancy|corrupt|query|snapshot [--db PATH] [--since T] [--until T]
-          [--json]
+          mqtt|reach|packet|redundancy|corrupt|fei|query|snapshot [--db PATH] [--since T]
+          [--until T] [--json]
                                             analyse meshtasticd's MeshMap database
   meshmap record [--port PORT] [--db PATH]  record one from a node's receive reports
 
@@ -1013,6 +1013,37 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                 if route is not None:
                     hops = " ".join(_fmt_hop_node(h) for h in route["hops"])
                     print(f"  copy {c['packet_id']} {way:<7} {route['origin_id']} {hops}")
+    elif cmd == "fei":
+        print(
+            f"  LoRa copies {r['frames']} ({r['frames_with_fei']} with fei)  CRC-failed"
+            f" {r['corrupt']} ({r['corrupt_with_fei']} with fei)  common offset"
+            f" {r['common_offset_hz']} Hz"
+        )
+        for t in r["transmitters"]:
+            who = (
+                t["node_id"]
+                if t["kind"] == "direct"
+                else f"relay 0x{t['relay_byte']:02x} -> {t['resolved_id'] or '?'}"
+            )
+            f = t["fei_hz"] or {}
+            c = t["corrupt_fei_hz"] or {}
+            print(
+                f"  {who}: {t['frames']} good, median {f.get('median')} Hz, stdev"
+                f" {f.get('stdev')}, offset {t['offset_from_common_hz']}"
+                + "".join(
+                    f"  cr 4/{b['cr']} {b['fei_hz']['median']} Hz x{b['frames']}"
+                    for b in t["by_cr"]
+                    if b["fei_hz"]
+                )
+                + (
+                    f"  | {t['corrupt_frames']} failed, median {c.get('median')} Hz"
+                    f" ({t['corrupt_minus_good_median_hz']:+} vs good)"
+                    if t["corrupt_frames"] and t["corrupt_minus_good_median_hz"] is not None
+                    else f"  | {t['corrupt_frames']} failed"
+                    if t["corrupt_frames"]
+                    else ""
+                )
+            )
     elif cmd == "corrupt":
         t, p = r["tiers"], r["patterns"]
         print(
@@ -1188,6 +1219,10 @@ def _cmd_meshmap(args) -> int:
             result = mm.run(
                 lambda m: m.noise_floor(args.since, args.until, args.snr_below, args.bucket_s),
                 args.db,
+            )
+        elif cmd == "fei":
+            result = mm.run(
+                lambda m: m.fei(args.since, args.until, args.limit, args.min_frames), args.db
             )
         elif cmd == "corrupt":
             result = mm.run(
@@ -1446,6 +1481,7 @@ def main(argv=None) -> None:
         ("packet", "every copy of one packet"),
         ("redundancy", "copies per packet: how much was repeats"),
         ("corrupt", "CRC-failed frames: matched packet, error bits and blocks, colliders"),
+        ("fei", "the radio's frequency error per transmitter, good and CRC-failed frames"),
         ("query", "run one SELECT"),
         ("snapshot", "copy the database to a new file"),
     ):
@@ -1475,6 +1511,7 @@ def main(argv=None) -> None:
             "reach",
             "redundancy",
             "corrupt",
+            "fei",
         ):
             m.add_argument(
                 "--since",
@@ -1492,6 +1529,7 @@ def main(argv=None) -> None:
             "mqtt",
             "redundancy",
             "corrupt",
+            "fei",
         ):
             m.add_argument("--limit", type=int, default=50, help="most entries (1-1000)")
         if name in ("topology", "link-quality", "reach"):
@@ -1515,6 +1553,13 @@ def main(argv=None) -> None:
                 default=None,
                 help="node ids known to be fixed, comma-separated (!0e807cf0,!e66788f0);"
                 " merged with meshmap-known.json beside the database",
+            )
+        if name == "fei":
+            m.add_argument(
+                "--min-frames",
+                type=int,
+                default=5,
+                help="leave out transmitters with fewer good plus failed frames",
             )
         if name == "corrupt":
             m.add_argument(

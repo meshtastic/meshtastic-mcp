@@ -10,6 +10,10 @@ All notable changes are documented here. Format loosely follows
   (the radio's frequency error estimate per frame) to `rx_frame` and `rx_corrupt`, as well as
   v1. A v2 file without `fei_hz` (a pre-release build) is still refused. The recorder writes
   v2 and migrates a v1 file it appends to.
+- **MeshMap frequency error** - `meshmap_fei` and `meshtastic-mcp meshmap fei` report
+  `fei_hz` per transmitter (sender when heard direct, relay byte when relayed): statistics
+  of good copies by coding rate and of confirmed CRC-failed frames, and each transmitter's
+  offset from the common median, which cancels this radio's own error.
 - **MeshMap recording from any node** - `meshmap_record_start`, `meshmap_record_status`,
   `meshmap_record_stop` and `meshtastic-mcp meshmap record` subscribe to a node's receive
   reports (`ToRadio.rx_report_subscription`) over serial or TCP and write a MeshMap schema v1

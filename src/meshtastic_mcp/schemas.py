@@ -1733,6 +1733,64 @@ class MeshmapCorruptBucket(TypedDict):
     corrupt_ratio: Annotated[float, Field(description="corrupt / (corrupt + good)")]
 
 
+class MeshmapFeiStats(TypedDict):
+    n: int
+    mean: float
+    median: float
+    min: float
+    max: float
+    stdev: Annotated[float | None, Field(description="null for one value")]
+
+
+class MeshmapFeiByCr(TypedDict):
+    cr: Annotated[int, Field(description="the x of coding rate 4/x")]
+    frames: int
+    fei_hz: MeshmapFeiStats | None
+
+
+class MeshmapFeiTransmitter(TypedDict):
+    kind: Annotated[
+        Literal["direct", "relay_byte"],
+        Field(description="direct: copies heard from their sender; relay_byte: relayed copies"),
+    ]
+    nodenum: Annotated[int | None, Field(description="the sender, for kind direct")]
+    node_id: str | None
+    relay_byte: Annotated[int | None, Field(description="for kind relay_byte")]
+    resolved: Annotated[int | None, Field(description="the node the transmitter resolves to")]
+    resolved_id: str | None
+    method: str | None
+    frames: Annotated[int, Field(description="good LoRa copies with fei_hz")]
+    fei_hz: MeshmapFeiStats | None
+    offset_from_common_hz: Annotated[
+        float | None, Field(description="its median minus common_offset_hz")
+    ]
+    by_cr: list[MeshmapFeiByCr]
+    corrupt_frames: Annotated[
+        int, Field(description="CRC-failed frames a good copy matched to this transmitter")
+    ]
+    corrupt_fei_hz: MeshmapFeiStats | None
+    corrupt_minus_good_median_hz: float | None
+
+
+class MeshmapFei(_MeshmapWindow):
+    """`meshmap_fei` result."""
+
+    min_frames: int
+    frames: Annotated[int, Field(description="LoRa copies in the window")]
+    frames_with_fei: int
+    corrupt: Annotated[int, Field(description="CRC-failed frames in the window")]
+    corrupt_with_fei: int
+    common_offset_hz: Annotated[
+        float | None,
+        Field(description="median of the transmitters' medians: mostly this radio's own offset"),
+    ]
+    corrupt_unattributed: Annotated[
+        int, Field(description="CRC-failed frames with fei_hz no good copy attributes")
+    ]
+    corrupt_unattributed_fei_hz: MeshmapFeiStats | None
+    transmitters: list[MeshmapFeiTransmitter]
+
+
 class MeshmapCorrupt(_MeshmapWindow):
     """`meshmap_corrupt` result."""
 

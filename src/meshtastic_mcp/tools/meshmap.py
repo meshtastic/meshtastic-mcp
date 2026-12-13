@@ -19,6 +19,7 @@ from .. import meshmap as mm
 from .. import meshmap_record as mr
 from ..schemas import (
     MeshmapCorrupt,
+    MeshmapFei,
     MeshmapLinkQuality,
     MeshmapLinks,
     MeshmapMobility,
@@ -685,6 +686,43 @@ def meshmap_redundancy(
             /var/lib/meshtasticd/meshmap.db.
     """
     return cast(MeshmapRedundancy, _run(lambda m: m.redundancy(since, until, limit), db))
+
+
+@app.tool()
+def meshmap_fei(
+    since: str | int | None = None,
+    until: str | int | None = None,
+    limit: int = 50,
+    min_frames: int = 5,
+    db: str | None = None,
+) -> MeshmapFei:
+    """The radio's frequency error estimate (`fei_hz`, schema v2, SX126x) per transmitter.
+
+    A copy's transmitter is its sender when heard direct (`kind` direct) and its relay byte
+    when relayed (`kind` relay_byte, resolved as in meshmap_relays). Each gets the stats of its
+    good LoRa copies, the same split by coding rate (`by_cr`), and the CRC-failed frames a good
+    copy matches to it (as meshmap_corrupt's `matched` tier, with the relay byte or hop limit
+    not in an errored block). `fei_hz` is relative to this radio's crystal:
+    `common_offset_hz`, the median of the transmitters' medians, is mostly this radio's own
+    offset, and `offset_from_common_hz` the transmitter's. A transmitter whose failed frames
+    sit apart from its good ones shows it in `corrupt_minus_good_median_hz`. Busiest first.
+
+    Returns `{min_frames, frames, frames_with_fei, corrupt, corrupt_with_fei, common_offset_hz,
+    corrupt_unattributed, corrupt_unattributed_fei_hz, total, truncated, transmitters: [{kind,
+    nodenum, node_id, relay_byte, resolved_id, method, frames, fei_hz: {n, mean, median, min,
+    max, stdev}, offset_from_common_hz, by_cr: [{cr, frames, fei_hz}], corrupt_frames,
+    corrupt_fei_hz, corrupt_minus_good_median_hz}], notes}`.
+
+    Args:
+        since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
+            (no zone = UTC) or epoch ms; omit for the first frame.
+        until: Window end, in the same forms; omit for the newest frame.
+        limit: Most transmitters to return (1-1000).
+        min_frames: Leave out transmitters with fewer good plus failed frames.
+        db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
+            /var/lib/meshtasticd/meshmap.db.
+    """
+    return cast(MeshmapFei, _run(lambda m: m.fei(since, until, limit, min_frames), db))
 
 
 @app.tool()

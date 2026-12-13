@@ -42,6 +42,7 @@ TYPED = {
     "meshmap_packet",
     "meshmap_redundancy",
     "meshmap_corrupt",
+    "meshmap_fei",
     "meshmap_query",
     "meshmap_snapshot",
     "meshmap_record_start",

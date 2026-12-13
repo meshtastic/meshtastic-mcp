@@ -226,6 +226,7 @@ from .tools.local_model import summarize_window as summarize_window
 from .tools.local_model import triage_window as triage_window
 from .tools.local_model import vision_oracle as vision_oracle
 from .tools.meshmap import meshmap_corrupt as meshmap_corrupt
+from .tools.meshmap import meshmap_fei as meshmap_fei
 from .tools.meshmap import meshmap_link_quality as meshmap_link_quality
 from .tools.meshmap import meshmap_links as meshmap_links
 from .tools.meshmap import meshmap_mobility as meshmap_mobility
@@ -520,6 +521,7 @@ _READ_ONLY: set[str] = {
     "meshmap_packet",
     "meshmap_redundancy",
     "meshmap_corrupt",
+    "meshmap_fei",
     "meshmap_query",
     "meshmap_snapshot",
     "meshmap_record_status",  # reads recording run-state (counts); never mutates
@@ -813,6 +815,7 @@ _TITLE_OVERRIDES: dict[str, str] = {
     "meshmap_packet": "MeshMap Packet Copies",
     "meshmap_redundancy": "MeshMap Redundancy",
     "meshmap_corrupt": "MeshMap CRC-Failed Frames",
+    "meshmap_fei": "MeshMap Frequency Error",
     "meshmap_query": "MeshMap SQL Query",
     "meshmap_snapshot": "MeshMap Snapshot",
     "meshmap_record_start": "MeshMap Record (Start)",

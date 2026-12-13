@@ -5996,3 +5996,109 @@ def test_tool_errors_are_tool_errors(server, tmp_path) -> None:
     result = _call(server, "meshmap_summary", {"db": str(tmp_path / "absent.db")})
     assert result.is_error is True
     assert "no meshmap database" in str(result.content)
+
+
+# ---------- frequency error (schema v2) ------------------------------------------
+#
+# The corrupt fixture migrated to v2. Good copies in time order get fei_hz 1000, 1010, ...
+# and alternate cr 4/7, 4/5; CRC-failed frames in time order get 5000, 5100, ... The four
+# matched failures: C1 (20 s, relay 0xB2), C2 (130 s, 0xA1), C3 (230 s, 0xA1 but its relay
+# byte sits in an errored block) and C8 (530 s, 0xB2).
+
+
+def _fei_db(path: Path, *, fei: bool = True) -> Path:
+    _build_corrupt(path)
+    _to_v2(path)
+    if not fei:
+        return path
+    conn = sqlite3.connect(path)
+    good = conn.execute("SELECT rowid FROM rx_frame ORDER BY rx_time_ms").fetchall()
+    for i, (rid,) in enumerate(good):
+        conn.execute(
+            "UPDATE rx_frame SET fei_hz = ?, cr = ? WHERE rowid = ?",
+            (1000 + 10 * i, 5 if i % 2 else 7, rid),
+        )
+    bad = conn.execute("SELECT rowid FROM rx_corrupt ORDER BY rx_time_ms").fetchall()
+    for i, (rid,) in enumerate(bad):
+        conn.execute("UPDATE rx_corrupt SET fei_hz = ? WHERE rowid = ?", (5000 + 100 * i, rid))
+    conn.commit()
+    conn.close()
+    return path
+
+
+def _by_transmitter(r: dict) -> dict:
+    return {
+        (t["node_id"] if t["kind"] == "direct" else f"0x{t['relay_byte']:02x}"): t
+        for t in r["transmitters"]
+    }
+
+
+def test_fei_is_grouped_by_transmitter_and_coding_rate_with_confirmed_failures(tmp_path) -> None:
+    """Guards meshmap_fei, built to test whether a relay's transmitter drifts on long frames:
+    a copy's transmitter is its sender when heard direct and its relay byte when relayed, so
+    one relay's copies of many senders pool together; its good copies split by coding rate;
+    a CRC-failed frame counts toward a transmitter only when a good copy matches it and the
+    byte naming the transmitter is not in an errored block (C3 is left unattributed). The
+    common offset is the median of the transmitters' medians, and each offset is taken from
+    it, so this radio's own crystal error cancels."""
+    with meshmap.open_db(_fei_db(tmp_path / "fei.db")) as db:
+        r = db.fei(min_frames=1)
+    assert (r["frames"], r["frames_with_fei"], r["corrupt"], r["corrupt_with_fei"]) == (9, 9, 7, 7)
+    assert r["common_offset_hz"] == 1037.5  # median of 1000, 1030, 1045, 1080
+    t = _by_transmitter(r)
+    assert set(t) == {"0xa1", "0xb2", "0xc3", meshmap.node_id(A), meshmap.node_id(B)}
+    a1 = t["0xa1"]
+    assert (a1["frames"], a1["fei_hz"]["median"], a1["offset_from_common_hz"]) == (6, 1045.0, 7.5)
+    assert a1["resolved_id"] == meshmap.node_id(R1)
+    assert [(b["cr"], b["frames"], b["fei_hz"]["median"]) for b in a1["by_cr"]] == [
+        (5, 3, 1050.0),
+        (7, 3, 1040.0),
+    ]
+    assert (a1["corrupt_frames"], a1["corrupt_fei_hz"]["median"]) == (1, 5100.0)
+    assert a1["corrupt_minus_good_median_hz"] == 4055.0
+    assert (t[meshmap.node_id(A)]["frames"], t[meshmap.node_id(A)]["offset_from_common_hz"]) == (
+        1,
+        -37.5,
+    )
+    b2 = t["0xb2"]
+    assert (b2["frames"], b2["corrupt_frames"], b2["corrupt_fei_hz"]["median"]) == (0, 2, 5300.0)
+    assert b2["offset_from_common_hz"] is None and b2["corrupt_minus_good_median_hz"] is None
+    # C3 (relay byte in an errored block), C4 (ambiguous), C5 (unverified), the header error
+    assert (r["corrupt_unattributed"], r["corrupt_unattributed_fei_hz"]["median"]) == (4, 5350.0)
+    assert r["transmitters"][0] is a1  # busiest first
+
+
+def test_fei_min_frames_leaves_out_sparse_transmitters_and_their_medians(tmp_path) -> None:
+    """Guards min_frames: a transmitter with fewer good plus failed frames is left out, and the
+    common offset takes only the medians of transmitters with min_frames good copies, so one
+    stray copy cannot move it."""
+    with meshmap.open_db(_fei_db(tmp_path / "fei.db")) as db:
+        r = db.fei(min_frames=2)
+    assert set(_by_transmitter(r)) == {"0xa1", "0xb2"}
+    assert r["common_offset_hz"] == 1045.0
+    assert _by_transmitter(r)["0xa1"]["offset_from_common_hz"] == 0.0
+
+
+def test_fei_without_the_column_or_its_values_says_why(tmp_path) -> None:
+    """Guards the empty cases: a v1 database has no fei_hz at all, and a v2 one whose radio
+    reports none (or a recorded one) has only NULLs; each returns no transmitters and a note
+    instead of an error or a misleading zero."""
+    with meshmap.open_db(_build_corrupt(tmp_path / "v1.db")) as db:
+        r = db.fei()
+    assert (r["transmitters"], r["frames"]) == ([], 0)
+    assert any("schema v1 has no fei_hz" in n for n in r["notes"])
+    with meshmap.open_db(_fei_db(tmp_path / "null.db", fei=False)) as db:
+        r = db.fei()
+    assert (r["transmitters"], r["frames"], r["frames_with_fei"]) == ([], 9, 0)
+    assert r["corrupt_with_fei"] == 0
+    assert any("no LoRa copy has fei_hz" in n for n in r["notes"])
+
+
+@pytest.mark.parametrize("fei", [True, False])
+def test_fei_tool_result_satisfies_its_schema(server, tmp_path, fei) -> None:
+    """Guards meshmap_fei's outputSchema with direct and relay-byte transmitters, unresolved
+    bytes, failures with no good copies, and the empty v2 case."""
+    db = _fei_db(tmp_path / "fei.db", fei=fei)
+    result = _call(server, "meshmap_fei", {"db": str(db), "min_frames": 1})
+    assert result.is_error is False, result.content
+    assert result.structured_content["total"] == (5 if fei else 0)
