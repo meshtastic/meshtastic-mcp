@@ -135,50 +135,50 @@ def _schema(conn) -> list[tuple]:
     ).fetchall()
 
 
-def _reference_schema(version: int) -> sqlite3.Connection:
+def _reference_schema() -> sqlite3.Connection:
     ref = sqlite3.connect(":memory:")
     ref.executescript((SCHEMA_DIR / "schema_v1.sql").read_text())
-    if version >= 2:
-        ref.executescript((SCHEMA_DIR / "migration_v2.sql").read_text())
-    if version >= 3:
-        ref.executescript((SCHEMA_DIR / "migration_v3.sql").read_text())
     return ref
 
 
-def test_a_new_database_has_meshtasticds_schema_v3(tmp_path, writer) -> None:
+def test_a_new_database_has_meshtasticds_schema_v1(tmp_path, writer) -> None:
     """Guards the schema copy: the recorder's DDL must build exactly the tables and indexes of
-    meshtasticd's schema v1 plus its v2 and v3 migrations (the fixture copies), with
-    user_version 3, or `open_db` and the analyses reject or misread a recorded file."""
-    assert _schema(writer.conn) == _schema(_reference_schema(3))
-    assert writer.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    meshtasticd's schema v1 (the fixture copy), with user_version 1, or `open_db` and the
+    analyses reject or misread a recorded file."""
+    assert _schema(writer.conn) == _schema(_reference_schema())
+    assert writer.conn.execute("PRAGMA user_version").fetchone()[0] == 1
 
 
-@pytest.mark.parametrize("version", [1, 2])
-def test_an_older_file_is_migrated_to_v3_keeping_its_rows(tmp_path, version) -> None:
-    """Guards appending to an older recording: a v1 or v2 file gains each later migration's
-    columns and the noise table, as meshtasticd's migrations do, and keeps its rows; the new
-    rows leave fei_hz and the RSSI sample columns NULL."""
+def test_an_older_v1_file_is_appended_as_it_is(tmp_path) -> None:
+    """Guards appending to a recording made before fei_hz, the RSSI samples and noise joined
+    v1: rows are inserted by column name, so the file takes new rows without gaining or
+    needing those columns, and keeps the ones it had."""
     path = tmp_path / "old.db"
-    conn = _reference_schema(version)
-    conn.execute(f"PRAGMA user_version={version}")
+    conn = _reference_schema()
+    for table in ("rx_frame", "rx_corrupt"):
+        for column in ("fei_hz", "rssi_n", "rssi_min", "rssi_max", "rssi_mean"):
+            conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+    conn.execute("DROP TABLE noise")
+    conn.execute("PRAGMA user_version=1")
     conn.execute("VACUUM INTO ?", (str(path),))
     conn.close()
+    for seq in (1, 2):
+        w = rec.MeshMapWriter(path)
+        w.write_frame(report(A, seq).rx_report, T0 + seq)
+        w.close()
     w = rec.MeshMapWriter(path)
-    w.write_frame(report(A, 1).rx_report, T0)
-    w.close()
-    w = rec.MeshMapWriter(path)
-    assert _schema(w.conn) == _schema(_reference_schema(3))
-    assert w.conn.execute("PRAGMA user_version").fetchone()[0] == 3
-    assert rows(w, "SELECT sender, fei_hz, rssi_n, rssi_max FROM rx_frame") == [
-        (A, None, None, None)
+    assert rows(w, "SELECT sender, packet_id FROM rx_frame ORDER BY rx_time_ms") == [
+        (A, 1),
+        (A, 2),
     ]
+    assert "fei_hz" not in {r[1] for r in w.conn.execute("PRAGMA table_info(rx_frame)")}
     w.close()
 
 
 def test_an_existing_v1_database_is_appended_and_another_file_is_refused(tmp_path) -> None:
     """Guards against overwriting: a recorded file reopens and keeps its rows; a file that is
-    not meshmap v1 to v3 (another database, or a pre-release v2 or v3) raises instead of having
-    tables added to it."""
+    not meshmap v1 (another database, or a pre-release v2 or v3, even one with every v1 column)
+    raises instead of having tables added to it."""
     path = tmp_path / "rec.db"
     w = rec.MeshMapWriter(path)
     w.write_frame(report(A, 1).rx_report, T0)
@@ -195,21 +195,14 @@ def test_an_existing_v1_database_is_appended_and_another_file_is_refused(tmp_pat
     with pytest.raises(rec.RecordError, match="not an empty file"):
         rec.MeshMapWriter(other)
 
-    pre_release = tmp_path / "pre.db"  # v2 from before the collapse to v1: no fei_hz
-    conn = _reference_schema(1)
-    conn.execute("PRAGMA user_version=2")
-    conn.execute("VACUUM INTO ?", (str(pre_release),))
-    conn.close()
-    with pytest.raises(rec.RecordError, match="not an empty file"):
-        rec.MeshMapWriter(pre_release)
-
-    pre_v3 = tmp_path / "pre3.db"  # v3 claimed on a v2 file: no rssi_n
-    conn = _reference_schema(2)
-    conn.execute("PRAGMA user_version=3")
-    conn.execute("VACUUM INTO ?", (str(pre_v3),))
-    conn.close()
-    with pytest.raises(rec.RecordError, match="not an empty file"):
-        rec.MeshMapWriter(pre_v3)
+    for version in (2, 3):
+        pre_release = tmp_path / f"pre{version}.db"
+        conn = _reference_schema()
+        conn.execute(f"PRAGMA user_version={version}")
+        conn.execute("VACUUM INTO ?", (str(pre_release),))
+        conn.close()
+        with pytest.raises(rec.RecordError, match="not an empty file"):
+            rec.MeshMapWriter(pre_release)
 
 
 # ---------- rx_frame ---------------------------------------------------------

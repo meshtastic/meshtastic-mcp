@@ -33,10 +33,10 @@ DB_ENV = "MESHTASTIC_MCP_MESHMAP_DB"
 DEFAULT_DB = Path("/var/lib/meshtasticd/meshmap.db")
 DB_FILENAME = "meshmap.db"
 
-SCHEMA_VERSION = 3  # the newest meshtasticd writes; v1 and v2 still read
-# The column each version adds to rx_frame. A pre-release MeshMap build used v2 and v3 for
-# other schemas, so a file missing any marker up to its version is one of those.
-SCHEMA_MARKERS = {1: None, 2: "fei_hz", 3: "rssi_n"}
+SCHEMA_VERSION = 1
+# Columns and tables later v1 builds added. An older v1 file lacks some; the analyses check which.
+LATE_V1_COLUMNS = ("fei_hz", "rssi_n")
+PRE_RELEASE_VERSIONS = (2, 3)  # MeshMap builds before the schema was collapsed numbered these
 RSSI_SAMPLE_COLUMNS = ("rssi_n", "rssi_min", "rssi_max", "rssi_mean")
 NOISE_ROW_MS = 10_000  # meshtasticd's noise bucket (NOISE_BUCKET_MS)
 SAMPLED_NOISE_BUCKET_S = 60
@@ -305,19 +305,20 @@ def _schema_version(conn: sqlite3.Connection, path: Path) -> int:
             f"{path} is not a meshmap database (user_version {version}, "
             f"{'no rx_frame table' if 'rx_frame' not in tables else 'no schema version'})"
         )
-    columns = {r[1] for r in conn.execute("PRAGMA table_info(rx_frame)")}
-    missing = (
-        [m for v in range(2, version + 1) if (m := SCHEMA_MARKERS[v]) and m not in columns]
-        if version in SCHEMA_MARKERS
-        else None
-    )
-    if missing is None or missing:
+    if version != SCHEMA_VERSION:
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(rx_frame)")}
+        current = all(c in columns for c in LATE_V1_COLUMNS) and "noise" in tables
+        if version in PRE_RELEASE_VERSIONS and current:
+            what = (
+                "it already has every v1 column and table, so with meshtasticd stopped, set"
+                f" `PRAGMA user_version={SCHEMA_VERSION}` on it to keep its rows"
+            )
+        else:
+            what = "move it aside and let meshtasticd collect a fresh one"
         raise SchemaVersionError(
-            f"{path} has meshmap schema v{version}"
-            f"{' without rx_frame.' + ', '.join(missing) if missing else ''}; this"
-            f" meshtastic-mcp reads v1 to v{SCHEMA_VERSION}. A file missing those columns, or"
-            f" a v{SCHEMA_VERSION + 1}, comes from a pre-release MeshMap build: move it aside and"
-            " let meshtasticd collect a fresh one. Otherwise upgrade meshtastic-mcp"
+            f"{path} has meshmap schema v{version}; this meshtastic-mcp reads only"
+            f" v{SCHEMA_VERSION}. A v2 or v3 database comes from a pre-release MeshMap build:"
+            f" {what}. Otherwise upgrade meshtastic-mcp"
         )
     return version
 
@@ -419,7 +420,7 @@ def open_merged(dbs: Iterable[str | os.PathLike[str]]) -> MeshMap:
                         rows.setdefault(row, row)
             marks = ", ".join("?" * len(widest))
             mem.executemany(f"INSERT INTO {table} VALUES ({marks})", rows.values())
-        version = max(m.version for m in opened)  # the union holds the newest file's columns
+        version = SCHEMA_VERSION
         mem.execute(f"PRAGMA user_version={version}")
         mem.commit()
         mem.execute("PRAGMA query_only=ON")
@@ -1273,10 +1274,10 @@ class MeshMap:
         self.has_payload = "payload" in frame_columns
         # rx_frame.cr, the coding rate each LoRa copy's header carried, came after payload.
         self.cr_column = "cr" if "cr" in frame_columns else "NULL AS cr"
-        # Schema v2: the chip's frequency error estimate per frame, in both frame tables.
+        # The chip's frequency error estimate per frame in both frame tables; older v1 lack it.
         self.has_fei = "fei_hz" in frame_columns
         self.fei_column = "fei_hz" if self.has_fei else "NULL AS fei_hz"
-        # Schema v3: RSSI sampled during each frame's airtime, and the noise table of all samples.
+        # RSSI sampled during each frame's airtime, and the noise table of all samples; also later.
         self.has_rssi_samples = "rssi_n" in frame_columns
         self.rssi_sample_columns = ", ".join(
             c if self.has_rssi_samples else f"NULL AS {c}" for c in RSSI_SAMPLE_COLUMNS
@@ -4789,9 +4790,7 @@ class MeshMap:
                 else:
                     group(*tx)["corrupt"].append(row["fei_hz"])
         else:
-            notes.append(
-                f"schema v{self.version} has no fei_hz: meshtasticd writes it from schema v2"
-            )
+            notes.append("this database has no fei_hz column: an older MeshMap build wrote it")
         if self.has_fei and counts["frames"] and not counts["frames_with_fei"]:
             notes.append(
                 "no LoRa copy has fei_hz: the radio does not report it (SX126x only), or the"
@@ -4859,7 +4858,7 @@ class MeshMap:
         limit: int = DEFAULT_LIMIT,
         min_frames: int = 1,
     ) -> dict[str, Any]:
-        """RSSI sampled during each frame's airtime (schema v3) against the frame's own RSSI:
+        """RSSI sampled during each frame's airtime against the frame's own RSSI:
         rise = rssi_max - rssi, span = rssi_max - rssi_min. Good copies against CRC-failed
         frames, overall and per transmitter (sender when direct, relay byte when relayed)."""
         _check_limit(limit)
@@ -4921,8 +4920,7 @@ class MeshMap:
                     group(*tx)["c_span"].append(span)
         else:
             notes.append(
-                f"schema v{self.version} has no RSSI samples: meshtasticd writes them from"
-                " schema v3"
+                "this database has no RSSI sample columns: an older MeshMap build wrote it"
             )
         if (
             self.has_rssi_samples
@@ -4993,7 +4991,7 @@ class MeshMap:
         bucket_s: int = SAMPLED_NOISE_BUCKET_S,
         limit: int = DEFAULT_LIMIT,
     ) -> dict[str, Any]:
-        """The noise table (schema v3) per `bucket_s`: the RSSI samples' n, min, mean and max,
+        """The noise table per `bucket_s`: the RSSI samples' n, min, mean and max,
         with the LoRa copies and CRC-failed frames received in each bucket, and the corrupt
         share by quartile of bucket max noise."""
         _check_limit(limit)
@@ -5039,9 +5037,7 @@ class MeshMap:
             for r in self._corrupt_rows(w.start, w.end) if self.has_corrupt else []:
                 bucket(r["rx_time_ms"])["corrupt"] += 1
         else:
-            notes.append(
-                f"schema v{self.version} has no noise table: meshtasticd writes it from schema v3"
-            )
+            notes.append("this database has no noise table: an older MeshMap build wrote it")
         rows = []
         for start, b in sorted(buckets.items()):
             rows.append(

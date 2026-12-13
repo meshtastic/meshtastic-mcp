@@ -6,14 +6,12 @@ All notable changes are documented here. Format loosely follows
 ## [Unreleased]
 
 ### Added
-- **MeshMap schema v2** - the `meshmap_*` tools read schema v2 databases, which add `fei_hz`
-  (the radio's frequency error estimate per frame) to `rx_frame` and `rx_corrupt`, as well as
-  v1. A v2 file without `fei_hz` (a pre-release build) is still refused. The recorder writes
-  v2 and migrates a v1 file it appends to.
-- **MeshMap schema v3 and RSSI samples** - the `meshmap_*` tools read schema v3, which adds
-  per-frame RSSI samples (`rssi_n`, `rssi_min`, `rssi_max`, `rssi_mean`) to `rx_frame` and
-  `rx_corrupt` and a `noise` table of every sample per 10 s; the recorder writes v3 and
-  migrates older files. `meshmap_frame_rssi` (`meshmap frame-rssi`) compares the samples'
+- **MeshMap frequency error and RSSI samples** - schema v1 now holds `fei_hz` (the radio's
+  frequency error estimate) and per-frame RSSI samples (`rssi_n`, `rssi_min`, `rssi_max`,
+  `rssi_mean`) in `rx_frame` and `rx_corrupt`, and a `noise` table of every sample per 10 s;
+  the recorder creates them, and the analyses read files from older v1 builds without them.
+  A v2 or v3 file from the pre-release builds that numbered these is refused, with how to
+  keep its rows when it already has every column. `meshmap_frame_rssi` (`meshmap frame-rssi`) compares the samples'
   rise above a frame's RSSI and their span between CRC-failed and good frames, overall and per
   transmitter. `meshmap_sampled_noise` (`meshmap sampled-noise`) gives the noise timeline with
   copies and CRC failures per bucket, and the corrupt share by quartile of loudest sample.

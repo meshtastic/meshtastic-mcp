@@ -39,9 +39,11 @@ from meshtastic.protobuf import config_pb2, mesh_pb2
 
 log = logging.getLogger("meshtastic_mcp.meshmap_record")
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 1
 
-# meshtasticd's MeshMap schema v1 (src/modules/Native/MeshMapModule.cpp, MIGRATIONS[0]).
+# meshtasticd's MeshMap schema v1 (src/modules/Native/MeshMapModule.cpp, MIGRATIONS[0]). Receive
+# reports carry no frequency error or RSSI samples, so a recorded file leaves those columns NULL
+# and noise empty.
 SCHEMA_V1 = """
 CREATE TABLE rx_frame(
   rx_time_ms INTEGER NOT NULL,
@@ -64,7 +66,12 @@ CREATE TABLE rx_frame(
   portnum INTEGER,
   our_action INTEGER NOT NULL DEFAULT 0,
   decoded INTEGER NOT NULL DEFAULT 0,
-  payload BLOB);
+  payload BLOB,
+  fei_hz REAL /*the chip's frequency error estimate; NULL when unknown*/,
+  rssi_n INTEGER /*instantaneous RSSI samples during the airtime; all NULL when none*/,
+  rssi_min INTEGER,
+  rssi_max INTEGER,
+  rssi_mean REAL);
 CREATE INDEX rx_frame_packet ON rx_frame(sender, packet_id);
 CREATE INDEX rx_frame_time ON rx_frame(rx_time_ms);
 CREATE TABLE rx_corrupt(
@@ -75,7 +82,12 @@ CREATE TABLE rx_corrupt(
   airtime_ms INTEGER,
   error INTEGER NOT NULL /*RadioLib state*/,
   header_valid INTEGER /*1 valid LoRa header, 0 header error, NULL unknown*/,
-  raw BLOB /*the whole frame as read, PacketHeader included; NULL when header_valid = 0*/);
+  raw BLOB /*the whole frame as read, PacketHeader included; NULL when header_valid = 0*/,
+  fei_hz REAL,
+  rssi_n INTEGER,
+  rssi_min INTEGER,
+  rssi_max INTEGER,
+  rssi_mean REAL);
 CREATE INDEX rx_corrupt_time ON rx_corrupt(rx_time_ms);
 CREATE TABLE node(
   nodenum INTEGER PRIMARY KEY,
@@ -149,37 +161,14 @@ CREATE TABLE nodedb(
   location_source INTEGER,
   precision_bits INTEGER /*NULL when NodeDB's is 0, unset*/);
 CREATE INDEX nodedb_heard ON nodedb(last_heard);
-"""
-
-# v2 (MIGRATIONS[1]): the chip's frequency error estimate per frame. Receive reports carry none,
-# so a recorded file leaves it NULL.
-MIGRATION_V2 = """
-ALTER TABLE rx_frame ADD COLUMN fei_hz REAL;
-ALTER TABLE rx_corrupt ADD COLUMN fei_hz REAL;
-"""
-# v3 (MIGRATIONS[2]): RSSI sampled during each frame, and the noise table of every sample.
-# Receive reports carry neither, so a recorded file leaves the columns NULL and noise empty.
-MIGRATION_V3 = """
-ALTER TABLE rx_frame ADD COLUMN rssi_n INTEGER;
-ALTER TABLE rx_frame ADD COLUMN rssi_min INTEGER;
-ALTER TABLE rx_frame ADD COLUMN rssi_max INTEGER;
-ALTER TABLE rx_frame ADD COLUMN rssi_mean REAL;
-ALTER TABLE rx_corrupt ADD COLUMN rssi_n INTEGER;
-ALTER TABLE rx_corrupt ADD COLUMN rssi_min INTEGER;
-ALTER TABLE rx_corrupt ADD COLUMN rssi_max INTEGER;
-ALTER TABLE rx_corrupt ADD COLUMN rssi_mean REAL;
 CREATE TABLE noise(
   t_ms INTEGER NOT NULL,
   n INTEGER NOT NULL,
   min INTEGER NOT NULL,
   mean REAL NOT NULL,
-  max INTEGER NOT NULL
-);
+  max INTEGER NOT NULL);
 CREATE INDEX noise_time ON noise(t_ms);
 """
-MIGRATIONS = (SCHEMA_V1, MIGRATION_V2, MIGRATION_V3)
-# The column each version adds to rx_frame; a file missing one up to its version is pre-release.
-SCHEMA_MARKERS = {2: "fei_hz", 3: "rssi_n"}
 
 # Port numbers (portnums.proto) and other firmware constants the writer mirrors.
 ROUTING_APP = 5
@@ -319,24 +308,19 @@ class MeshMapWriter:
         self._last_session: SessionParams | None = None
 
     def _migrate(self) -> None:
-        """Bring the file to SCHEMA_VERSION one migration at a time, as meshtasticd does."""
         version = int(self.conn.execute("PRAGMA user_version").fetchone()[0])
+        if version == SCHEMA_VERSION:
+            return  # an older v1 file may lack later columns; rows are inserted by column name
         tables = self.conn.execute(
             "SELECT count(*) FROM sqlite_master WHERE type = 'table'"
         ).fetchone()[0]
-        columns = {r[1] for r in self.conn.execute("PRAGMA table_info(rx_frame)")}
-        ours = (version == 0 and not tables) or (
-            1 <= version <= SCHEMA_VERSION
-            and all(SCHEMA_MARKERS[v] in columns for v in range(2, version + 1))
-        )
-        if not ours:
+        if version != 0 or tables:
             self.conn.close()
             raise RecordError(
-                f"{self.path} is not an empty file or a meshmap v1 to v{SCHEMA_VERSION} database "
+                f"{self.path} is not an empty file or a meshmap v{SCHEMA_VERSION} database "
                 f"(user_version {version}, {tables} tables); choose another path"
             )
-        for v in range(version, SCHEMA_VERSION):
-            self.conn.executescript(f"BEGIN;{MIGRATIONS[v]}PRAGMA user_version={v + 1};COMMIT;")
+        self.conn.executescript(f"BEGIN;{SCHEMA_V1}PRAGMA user_version={SCHEMA_VERSION};COMMIT;")
 
     # -- transactions --
 

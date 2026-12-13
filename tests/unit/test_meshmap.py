@@ -1514,77 +1514,62 @@ def test_empty_session_and_nodedb_tables_read_as_empty(tmp_path) -> None:
     assert (s["sessions"], r["relays"]) == ([], [])
 
 
-def _to_v2(path) -> None:
+def _older_v1(path) -> None:
+    """Strip the columns and tables later v1 builds added, as a file from an older build has."""
     conn = sqlite3.connect(path)
-    conn.executescript((SCHEMA_DIR / "migration_v2.sql").read_text())
-    conn.execute("PRAGMA user_version=2")
+    for table in ("rx_frame", "rx_corrupt"):
+        for column in ("fei_hz", *meshmap.RSSI_SAMPLE_COLUMNS):
+            conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+    conn.execute("DROP TABLE noise")
     conn.commit()
     conn.close()
 
 
-def _to_v3(path) -> None:
-    conn = sqlite3.connect(path)
-    conn.executescript((SCHEMA_DIR / "migration_v3.sql").read_text())
-    conn.execute("PRAGMA user_version=3")
-    conn.commit()
-    conn.close()
-
-
-def test_schema_v3_opens_and_merges_noise_with_older_files(nodedb_db, tmp_path) -> None:
-    """Guards schema v3 (RSSI samples and the noise table): a current meshtasticd migrates its
-    file to v3, so a reader stuck at v2 would refuse it. A merge with v1 and v2 files reads as
-    v3 and keeps the v3 file's noise rows, once each, rather than an empty noise table."""
-    v1, v2 = tmp_path / "v1.db", tmp_path / "v2.db"
-    v1.write_bytes(nodedb_db.read_bytes())
-    _to_v2(nodedb_db)
-    v2.write_bytes(nodedb_db.read_bytes())
-    _to_v3(nodedb_db)
+def test_an_older_v1_file_opens_and_merges_with_a_current_one(nodedb_db, tmp_path) -> None:
+    """Guards reading v1 by its columns: files from older v1 builds lack fei_hz, the RSSI sample
+    columns and the noise table, and must still open with those analyses switched off rather
+    than be refused. A merge with a current file has them, and keeps its noise rows once."""
     conn = sqlite3.connect(nodedb_db)
     conn.execute("INSERT INTO noise VALUES (?, 5, -120, -115.5, -110)", (T0,))
     conn.commit()
     conn.close()
-    again = tmp_path / "v3b.db"
+    old, again = tmp_path / "old.db", tmp_path / "again.db"
+    old.write_bytes(nodedb_db.read_bytes())
     again.write_bytes(nodedb_db.read_bytes())
+    _older_v1(old)
     with meshmap.open_db(nodedb_db) as db:
-        assert (db.version, db.has_fei, db.has_rssi_samples, db.has_noise) == (3, True, True, True)
-    with meshmap.open_db(v2) as db:
-        assert (db.version, db.has_rssi_samples, db.has_noise) == (2, False, False)
-    with meshmap.open_merged([v1, v2, nodedb_db, again]) as db:
-        assert (db.version, db.has_rssi_samples, db.has_noise) == (3, True, True)
+        assert (db.version, db.has_fei, db.has_rssi_samples, db.has_noise) == (1, True, True, True)
+    with meshmap.open_db(old) as db:
+        assert (db.version, db.has_fei, db.has_rssi_samples, db.has_noise) == (
+            1,
+            False,
+            False,
+            False,
+        )
+        assert db.summary()["tables"]["nodedb"] == len(NODEDB)
+    with meshmap.open_merged([old, nodedb_db, again]) as db:
+        assert (db.version, db.has_fei, db.has_rssi_samples, db.has_noise) == (1, True, True, True)
         assert db.conn.execute("SELECT count(*) FROM noise").fetchone()[0] == 1
 
 
-def test_schema_v2_opens_and_merges_with_v1(nodedb_db, tmp_path) -> None:
-    """Guards schema v2 (fei_hz): meshtasticd migrates its file in place, so a reader that
-    still demanded v1 would refuse every database from a current build. v1 files keep
-    opening, and a merge of both reads as v2 with fei_hz NULL for the v1 rows."""
-    v1 = tmp_path / "v1.db"
-    v1.write_bytes(nodedb_db.read_bytes())
-    _to_v2(nodedb_db)
-    with meshmap.open_db(nodedb_db) as db:
-        assert (db.version, db.has_fei) == (2, True)
-        assert db.summary()["tables"]["nodedb"] == len(NODEDB)
-    with meshmap.open_db(v1) as db:
-        assert (db.version, db.has_fei) == (1, False)
-    with meshmap.open_merged([v1, nodedb_db]) as db:
-        assert (db.version, db.has_fei) == (2, True)
-
-
 @pytest.mark.parametrize(
-    ("version", "columns"),
-    [(2, ()), (3, ()), (3, ("fei_hz",)), (3, ("rssi_n",)), (4, ("fei_hz", "rssi_n"))],
+    ("version", "older", "keep"),
+    [(2, False, True), (3, False, True), (3, True, False), (2, True, False), (4, False, False)],
 )
-def test_pre_release_versions_are_refused(nodedb_db, version, columns) -> None:
-    """Guards against misreading a pre-release file: a MeshMap build before the schema was
-    collapsed to v1 wrote v2 and v3 with other columns, so v2 opens only with fei_hz, v3 only
-    with fei_hz and rssi_n, and anything newer than v3 is refused."""
+def test_pre_release_versions_are_refused(nodedb_db, version, older, keep) -> None:
+    """Guards against misreading a pre-release file: MeshMap builds before the schema was
+    collapsed wrote v2 and v3, first with other layouts and later as today's v1 under those
+    numbers, and only v1 is read. A v2 or v3 file that already has every v1 column and table
+    is told how to keep its rows (set user_version to 1); any other is told to move it aside."""
+    if older:
+        _older_v1(nodedb_db)
     conn = sqlite3.connect(nodedb_db)
-    for column in columns:
-        conn.execute(f"ALTER TABLE rx_frame ADD COLUMN {column}")
     conn.execute(f"PRAGMA user_version={version}")
     conn.close()
-    with pytest.raises(meshmap.MeshMapError, match=f"schema v{version}.*pre-release"):
+    with pytest.raises(meshmap.MeshMapError, match=f"schema v{version}.*pre-release") as err:
         meshmap.open_db(nodedb_db)
+    assert ("PRAGMA user_version=1" in str(err.value)) is keep
+    assert ("move it aside" in str(err.value)) is not keep
 
 
 def test_user_version_0_is_not_a_meshmap_database(nodedb_db) -> None:
@@ -5147,7 +5132,8 @@ def _build_corrupt(path: Path, *, session: bool = True, corrupt: list[tuple] = C
         )
     for dt, valid, raw in corrupt:
         conn.execute(
-            "INSERT INTO rx_corrupt VALUES (?, 56, -12.5, -110, NULL, -7, ?, ?)",
+            "INSERT INTO rx_corrupt(rx_time_ms, size, snr, rssi, airtime_ms, error, header_valid, raw)"
+            " VALUES (?, 56, -12.5, -110, NULL, -7, ?, ?)",
             (C0 + dt, valid, raw),
         )
     conn.commit()
@@ -5545,7 +5531,8 @@ def test_a_database_without_rx_corrupt_or_payload_still_reads(tmp_path) -> None:
     corrupt analysis comes back empty."""
     path = tmp_path / "old.db"
     ddl = (SCHEMA_DIR / "schema_v1.sql").read_text()
-    ddl = ddl.replace(",\n  payload BLOB)", ")")
+    assert "\n  payload BLOB,\n" in ddl
+    ddl = ddl.replace("\n  payload BLOB,\n", "\n")
     start = ddl.index("CREATE TABLE rx_corrupt")
     end = ddl.index("\n", ddl.index("CREATE INDEX rx_corrupt_time")) + 1
     ddl = ddl[:start] + ddl[end:]
@@ -5601,7 +5588,8 @@ def _f0_corrupt_db(path: Path, snr: float, proof: bool = True) -> Path:
     conn = sqlite3.connect(path)
     raw = _frame(ORIG, 0x77, 3, 1, 0xF0, _payload(5))
     conn.execute(
-        "INSERT INTO rx_corrupt VALUES (?, ?, ?, -125, NULL, -7, 1, ?)",
+        "INSERT INTO rx_corrupt(rx_time_ms, size, snr, rssi, airtime_ms, error, header_valid, raw)"
+        " VALUES (?, ?, ?, -125, NULL, -7, 1, ?)",
         (T0 + 250, len(raw), snr, raw),
     )
     conn.commit()
@@ -6045,7 +6033,6 @@ def test_tool_errors_are_tool_errors(server, tmp_path) -> None:
 
 def _fei_db(path: Path, *, fei: bool = True) -> Path:
     _build_corrupt(path)
-    _to_v2(path)
     if not fei:
         return path
     conn = sqlite3.connect(path)
@@ -6117,13 +6104,15 @@ def test_fei_min_frames_leaves_out_sparse_transmitters_and_their_medians(tmp_pat
 
 
 def test_fei_without_the_column_or_its_values_says_why(tmp_path) -> None:
-    """Guards the empty cases: a v1 database has no fei_hz at all, and a v2 one whose radio
-    reports none (or a recorded one) has only NULLs; each returns no transmitters and a note
-    instead of an error or a misleading zero."""
-    with meshmap.open_db(_build_corrupt(tmp_path / "v1.db")) as db:
+    """Guards the empty cases: a file from an older v1 build has no fei_hz at all, and one whose
+    radio reports none (or a recorded one) has only NULLs; each returns no transmitters and a
+    note instead of an error or a misleading zero."""
+    old = _build_corrupt(tmp_path / "old.db")
+    _older_v1(old)
+    with meshmap.open_db(old) as db:
         r = db.fei()
     assert (r["transmitters"], r["frames"]) == ([], 0)
-    assert any("schema v1 has no fei_hz" in n for n in r["notes"])
+    assert any("no fei_hz column" in n for n in r["notes"])
     with meshmap.open_db(_fei_db(tmp_path / "null.db", fei=False)) as db:
         r = db.fei()
     assert (r["transmitters"], r["frames"], r["frames_with_fei"]) == ([], 9, 0)
@@ -6151,7 +6140,6 @@ def test_fei_tool_result_satisfies_its_schema(server, tmp_path, fei) -> None:
 
 def _rssi_db(path: Path) -> Path:
     _fei_db(path)
-    _to_v3(path)
     conn = sqlite3.connect(path)
     good = conn.execute("SELECT rowid, rssi FROM rx_frame ORDER BY rx_time_ms").fetchall()
     for i, (rid, rssi) in enumerate(good[:-1]):
@@ -6206,15 +6194,16 @@ def test_frame_rssi_compares_failed_frames_with_good_ones_per_transmitter(tmp_pa
 
 
 def test_frame_rssi_without_the_columns_or_samples_says_why(tmp_path) -> None:
-    """Guards the empty cases: a v2 database has no sample columns, and a v3 one recorded with
-    sampling off has only NULLs; each returns no transmitters and a note saying why."""
-    with meshmap.open_db(_fei_db(tmp_path / "v2.db")) as db:
+    """Guards the empty cases: a file from an older v1 build has no sample columns, and one
+    recorded with sampling off has only NULLs; each returns no transmitters and a note saying
+    why."""
+    old = _fei_db(tmp_path / "old.db")
+    _older_v1(old)
+    with meshmap.open_db(old) as db:
         r = db.frame_rssi()
     assert (r["transmitters"], r["frames"]) == ([], 0)
-    assert any("schema v2 has no RSSI samples" in n for n in r["notes"])
-    off = _fei_db(tmp_path / "off.db")
-    _to_v3(off)
-    with meshmap.open_db(off) as db:
+    assert any("no RSSI sample columns" in n for n in r["notes"])
+    with meshmap.open_db(_fei_db(tmp_path / "off.db")) as db:
         r = db.frame_rssi()
     assert (r["transmitters"], r["frames"], r["frames_sampled"]) == ([], 9, 0)
     assert any("sampling is off" in n for n in r["notes"])
@@ -6295,10 +6284,12 @@ def test_sampled_noise_bucket_s_must_be_whole_noise_rows(tmp_path) -> None:
 
 
 def test_sampled_noise_without_the_table_or_samples_says_why(tmp_path) -> None:
-    with meshmap.open_db(_fei_db(tmp_path / "v2.db")) as db:
+    old = _fei_db(tmp_path / "old.db")
+    _older_v1(old)
+    with meshmap.open_db(old) as db:
         r = db.sampled_noise()
     assert (r["buckets"], r["samples"]) == ([], 0)
-    assert any("schema v2 has no noise table" in n for n in r["notes"])
+    assert any("no noise table" in n for n in r["notes"])
     with meshmap.open_db(_rssi_db(tmp_path / "off.db")) as db:
         r = db.sampled_noise()
     assert (r["buckets_sampled"], r["corrupt"], r["by_noise_max"]) == (0, 7, [])
@@ -6311,8 +6302,6 @@ def test_frame_rssi_and_sampled_noise_tool_results_satisfy_their_schemas(
 ) -> None:
     """Guards both tools' outputSchemas, with samples and without (sampling off)."""
     db = _noise_db(tmp_path / "n.db") if noise else _fei_db(tmp_path / "n.db")
-    if not noise:
-        _to_v3(db)
     for tool in ("meshmap_frame_rssi", "meshmap_sampled_noise"):
         result = _call(server, tool, {"db": str(db)})
         assert result.is_error is False, (tool, result.content)

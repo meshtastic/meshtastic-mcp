@@ -698,7 +698,7 @@ def meshmap_fei(
     min_frames: int = 5,
     db: str | None = None,
 ) -> MeshmapFei:
-    """The radio's frequency error estimate (`fei_hz`, schema v2, SX126x) per transmitter.
+    """The radio's frequency error estimate (`fei_hz`, SX126x) per transmitter.
 
     A copy's transmitter is its sender when heard direct (`kind` direct) and its relay byte
     when relayed (`kind` relay_byte, resolved as in meshmap_relays). Each gets the stats of its
@@ -735,7 +735,7 @@ def meshmap_frame_rssi(
     min_frames: int = 5,
     db: str | None = None,
 ) -> MeshmapFrameRssi:
-    """RSSI sampled during each frame's airtime (schema v3), good copies against CRC-failed.
+    """RSSI sampled during each frame's airtime, good copies against CRC-failed.
 
     meshtasticd samples the radio's instantaneous RSSI while a frame arrives (when
     MeshMap.RssiSampleMs is set) and stores n, min, max and mean per frame. `rise` is the
@@ -772,7 +772,7 @@ def meshmap_sampled_noise(
     limit: int = 50,
     db: str | None = None,
 ) -> MeshmapSampledNoise:
-    """The radio's sampled RSSI over time (schema v3 noise table), with CRC failures per bucket.
+    """The radio's sampled RSSI over time (the noise table), with CRC failures per bucket.
 
     meshtasticd keeps every instantaneous RSSI sample (when MeshMap.RssiSampleMs is set), frames
     included, as n/min/mean/max per 10 s. This groups them per `bucket_s` and counts the LoRa

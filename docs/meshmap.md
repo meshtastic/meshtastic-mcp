@@ -22,7 +22,7 @@ MeshMap:
 A node whose firmware sends receive reports can be recorded over its client connection, serial
 or TCP. The recorder sends `ToRadio.rx_report_subscription` with `rx_reports` and
 `overheard_traceroutes` on, then writes one `rx_frame` row per `FromRadio.rx_report` and the
-payload rows from the packets the node delivers. The result is a schema v3 database that
+payload rows from the packets the node delivers. The result is a schema v1 database that
 every `meshmap_*` tool reads.
 
 | Tool | CLI | Does |
@@ -36,8 +36,7 @@ every `meshmap_*` tool reads.
 - A dropped link is reopened with backoff (2 s, doubling to 60 s). The subscription is sent
   again whenever the node finishes a config dump, because the node drops it on disconnect and
   at every config request.
-- `db` must be a new file or a schema v1 to v3 database. An older file is migrated to v3. Rows are
-  appended. A `session` row is added
+- `db` must be a new file or a schema v1 database. Rows are appended. A `session` row is added
   when the radio settings differ from the last one written. `nodedb` is snapshotted on
   connect and every 5 minutes.
 - `rx_time_ms` is the node's uptime mapped to this host's clock, using the fastest delivery
@@ -69,11 +68,13 @@ Every tool and subcommand takes a `db` path (a file, or a directory holding `mes
 Without one they use `$MESHTASTIC_MCP_MESHMAP_DB`, then `/var/lib/meshtasticd/meshmap.db`.
 `doctor` reports whether that database is readable and its schema version.
 
-The database must be schema version 1, 2 or 3 (`PRAGMA user_version`). meshtasticd migrates
-an older file in place: v2 adds `fei_hz`, v3 the RSSI sample columns and the `noise` table. A
-v2 database without `rx_frame.fei_hz`, a v3 without `fei_hz` and `rssi_n`, or a v4 comes from
-a pre-release MeshMap build and is refused: stop meshtasticd, move the file aside and start
-meshtasticd again to collect a fresh one. Until meshtasticd writes its
+The database must be schema version 1 (`PRAGMA user_version`). A file written by an older v1
+build may lack later columns (`cr`, `payload`, `fei_hz`, the RSSI samples) or tables
+(`rx_corrupt`, `noise`); the analyses that need them say so in `notes`. A v2 or v3 database
+comes from a pre-release MeshMap build and is refused. One with every v1 column and table,
+from the builds that numbered `fei_hz` v2 and the RSSI samples v3, keeps its rows once
+`PRAGMA user_version=1` is set on it with meshtasticd stopped; move any other aside and let
+meshtasticd collect a fresh one. Until meshtasticd writes its
 first `session` row, our own node, our own echoes and airtime are unknown, every `self` flag
 is false, and each result's `notes` says so.
 
@@ -109,8 +110,8 @@ authorizer that allows only SELECT; a live database in WAL mode reads while mesh
 | `meshmap_packet` | `meshmap packet SENDER ID` | Every copy of one packet: time, delay behind the first, direct or the resolved relay, hops used, SNR, RSSI, MQTT, decode state, self echo. |
 | `meshmap_redundancy` | `meshmap redundancy` | Copies per packet over LoRa: extra copies of all frames from other nodes, echoes of our own apart, a copies histogram, busiest packets first. |
 | `meshmap_corrupt` | `meshmap corrupt` | CRC-failed frames: each matched to its packet where a good copy confirms it, with its error bits, the LoRa blocks and times they fell in, burst / scattered / mixed, and the copies heard that may have collided; the rest unverified with plausibility checks. Totals by tier and pattern, near misses per relay byte, corrupt-to-good ratio per `bucket_s`. Relay SNR baselines read `baseline_hours` (default 48; 0 the whole database) ending at the window's end. See CRC-failed frames. |
-| `meshmap_fei` | `meshmap fei` | The radio's frequency error estimate (`fei_hz`, schema v2, SX126x) per transmitter: the sender for copies heard direct, the relay byte for relayed copies. Median, mean, spread and range of good copies, split by coding rate, and of CRC-failed frames a good copy confirms. Each transmitter's offset from the median of all their medians, which cancels this radio's own crystal error. `min_frames` (default 5) leaves out sparse transmitters. See Frequency error. |
-| `meshmap_frame_rssi` | `meshmap frame-rssi` | RSSI sampled during each frame's airtime (schema v3, `MeshMap.RssiSampleMs` set): `rise` (highest sample minus the frame's RSSI) and `span` (highest minus lowest), CRC-failed frames against good copies, overall and per transmitter as in `meshmap_fei`. `min_frames` (default 5). See RSSI samples. |
+| `meshmap_fei` | `meshmap fei` | The radio's frequency error estimate (`fei_hz`, SX126x) per transmitter: the sender for copies heard direct, the relay byte for relayed copies. Median, mean, spread and range of good copies, split by coding rate, and of CRC-failed frames a good copy confirms. Each transmitter's offset from the median of all their medians, which cancels this radio's own crystal error. `min_frames` (default 5) leaves out sparse transmitters. See Frequency error. |
+| `meshmap_frame_rssi` | `meshmap frame-rssi` | RSSI sampled during each frame's airtime (`MeshMap.RssiSampleMs` set): `rise` (highest sample minus the frame's RSSI) and `span` (highest minus lowest), CRC-failed frames against good copies, overall and per transmitter as in `meshmap_fei`. `min_frames` (default 5). See RSSI samples. |
 | `meshmap_sampled_noise` | `meshmap sampled-noise` | The `noise` table per `bucket_s` (default 60, a multiple of 10): samples, min, n-weighted mean and max, with the LoRa copies and CRC-failed frames received in each bucket, oldest first, the newest `limit`. `by_noise_max`: sampled buckets in quartiles by their loudest sample, with the corrupt share of each. See RSSI samples. |
 | `meshmap_query` | `meshmap query SQL` | One SELECT or WITH ... SELECT, at most 1000 rows and 10 s. BLOBs come back as hex. |
 | `meshmap_snapshot` | `meshmap snapshot` | A consistent single-file copy via the SQLite backup API, by default under `<MCP data dir>/meshmap/`. Never overwrites. |
@@ -662,8 +663,8 @@ good copies count toward it.
 - **CRC-failed frames** count toward a transmitter only when a good copy matches them and
   neither the hop_limit nor the relay byte is suspect; the rest are `corrupt_unattributed`.
   `corrupt_minus_good_median_hz` is the difference of the two medians.
-- Notes say why there is no data: a v1 database has no `fei_hz`; a v2 database whose LoRa
-  copies all have none came from a radio that does not report it, or from receive reports.
+- Notes say why there is no data: a file from an older build has no `fei_hz` column; one whose
+  LoRa copies all have none came from a radio that does not report it, or from receive reports.
 
 ## RSSI samples
 
@@ -678,16 +679,16 @@ sample, frames included, goes into `noise`, one row per 10 s.
   `good` in `meshmap_frame_rssi`, and the corrupt share of the top quartile of
   `meshmap_sampled_noise`'s `by_noise_max` with the bottom one.
 - `corrupt_in_unsampled_buckets` counts failures in buckets with no samples (sampling off).
-- Notes say why a result is empty: schema v1 or v2, or a v3 file with sampling off or
-  recorded from receive reports.
+- Notes say why a result is empty: a file from an older build without the columns, or one
+  recorded with sampling off or from receive reports.
 
 ## Tables
 
 | Table | Rows |
 | --- | --- |
-| `rx_frame` | One per copy heard: `rx_time_ms`, sender, destination, packet id, channel hash, `hop_start`, `hop_limit`, `relay_byte`, `next_hop_byte` (null for pre-2.3 senders), transport, `snr`, `rssi` (LoRa only), `size` (bytes after the 16-byte header), `airtime_ms` (as the radio timed it; null when unknown or not LoRa), `cr` (the x of coding rate 4/x from its LoRa header, 5-8; null when unknown or not LoRa; absent from older databases), `portnum`, `decoded` (0 no channel, 1 decoded, 2 decode failed), `payload` (the encrypted bytes after the header, as received; null on older rows), `fei_hz` (v2: the radio's frequency error estimate for the frame in Hz, SX126x only; null when unknown, and on v1 or recorded databases), `rssi_n`, `rssi_min`, `rssi_max`, `rssi_mean` (v3: count and dBm statistics of the RSSI samples taken during the frame's airtime; null when none). `our_action` is not written yet. |
-| `rx_corrupt` | One per frame that failed the LoRa CRC: `rx_time_ms`, `size` (the whole frame, header included), `snr`, `rssi`, `airtime_ms`, `error` (RadioLib state), `header_valid` (1: the LoRa PHY header's CRC passed, so the length is right; it says nothing about the 16-byte mesh header, which is payload to the PHY. 0: PHY header error. Null unknown), `raw` (the whole frame as read; null when `header_valid` is 0), `fei_hz` (v2), `rssi_n`, `rssi_min`, `rssi_max`, `rssi_mean` (v3), as in `rx_frame`. Absent from databases written before MeshMap kept CRC-failed frames. |
-| `noise` | v3: every RSSI sample, one row per 10 s bucket: `t_ms` (bucket start), `n`, `min`, `mean`, `max` (dBm at the antenna). Empty while `MeshMap.RssiSampleMs` is unset. |
+| `rx_frame` | One per copy heard: `rx_time_ms`, sender, destination, packet id, channel hash, `hop_start`, `hop_limit`, `relay_byte`, `next_hop_byte` (null for pre-2.3 senders), transport, `snr`, `rssi` (LoRa only), `size` (bytes after the 16-byte header), `airtime_ms` (as the radio timed it; null when unknown or not LoRa), `cr` (the x of coding rate 4/x from its LoRa header, 5-8; null when unknown or not LoRa; absent from older databases), `portnum`, `decoded` (0 no channel, 1 decoded, 2 decode failed), `payload` (the encrypted bytes after the header, as received; null on older rows), `fei_hz` (the radio's frequency error estimate for the frame in Hz, SX126x only; null when unknown and in recorded databases), `rssi_n`, `rssi_min`, `rssi_max`, `rssi_mean` (count and dBm statistics of the RSSI samples taken during the frame's airtime; null when none). `our_action` is not written yet. |
+| `rx_corrupt` | One per frame that failed the LoRa CRC: `rx_time_ms`, `size` (the whole frame, header included), `snr`, `rssi`, `airtime_ms`, `error` (RadioLib state), `header_valid` (1: the LoRa PHY header's CRC passed, so the length is right; it says nothing about the 16-byte mesh header, which is payload to the PHY. 0: PHY header error. Null unknown), `raw` (the whole frame as read; null when `header_valid` is 0), `fei_hz`, `rssi_n`, `rssi_min`, `rssi_max`, `rssi_mean`, as in `rx_frame`. Absent from databases written before MeshMap kept CRC-failed frames. |
+| `noise` | Every RSSI sample, one row per 10 s bucket: `t_ms` (bucket start), `n`, `min`, `mean`, `max` (dBm at the antenna). Empty while `MeshMap.RssiSampleMs` is unset. |
 | `node` | One per sender: first and last heard (epoch s), role and hardware model from NODEINFO. |
 | `position` | One per decoded POSITION_APP packet (not per copy), keyed by (`nodenum`, `packet_id`), from the first copy heard: `rx_time_ms`, `pos_time` (the sender's fix time, s), `latitude_i` / `longitude_i` (1e-7 degree), `altitude` (m MSL), `precision_bits`, `location_source` (LocSource), `ground_speed` (m/s); null when the sender left them unset. Packets with no coordinates are not stored. |
 | `remote_report` | TRACEROUTE, NEIGHBORINFO, TELEMETRY and ROUTING payloads, once per copy, with `request_id`. |

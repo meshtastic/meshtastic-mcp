@@ -22,7 +22,12 @@ CREATE TABLE rx_frame(
   portnum INTEGER,
   our_action INTEGER NOT NULL DEFAULT 0,
   decoded INTEGER NOT NULL DEFAULT 0,
-  payload BLOB);
+  payload BLOB,
+  fei_hz REAL /*the chip's frequency error estimate; NULL when unknown*/,
+  rssi_n INTEGER /*instantaneous RSSI samples during the airtime; all NULL when none*/,
+  rssi_min INTEGER,
+  rssi_max INTEGER,
+  rssi_mean REAL);
 CREATE INDEX rx_frame_packet ON rx_frame(sender, packet_id);
 CREATE INDEX rx_frame_time ON rx_frame(rx_time_ms);
 CREATE TABLE rx_corrupt(
@@ -33,7 +38,12 @@ CREATE TABLE rx_corrupt(
   airtime_ms INTEGER,
   error INTEGER NOT NULL /*RadioLib state*/,
   header_valid INTEGER /*1 valid LoRa header, 0 header error, NULL unknown*/,
-  raw BLOB /*the whole frame as read, PacketHeader included; NULL when header_valid = 0*/);
+  raw BLOB /*the whole frame as read, PacketHeader included; NULL when header_valid = 0*/,
+  fei_hz REAL,
+  rssi_n INTEGER,
+  rssi_min INTEGER,
+  rssi_max INTEGER,
+  rssi_mean REAL);
 CREATE INDEX rx_corrupt_time ON rx_corrupt(rx_time_ms);
 CREATE TABLE node(
   nodenum INTEGER PRIMARY KEY,
@@ -107,3 +117,10 @@ CREATE TABLE nodedb(
   location_source INTEGER,
   precision_bits INTEGER /*NULL when NodeDB's is 0, unset*/);
 CREATE INDEX nodedb_heard ON nodedb(last_heard);
+CREATE TABLE noise(
+  t_ms INTEGER NOT NULL,
+  n INTEGER NOT NULL,
+  min INTEGER NOT NULL,
+  mean REAL NOT NULL,
+  max INTEGER NOT NULL);
+CREATE INDEX noise_time ON noise(t_ms);
