@@ -21,8 +21,8 @@ Subcommands:
   info PORT [--json]                        firmware version / region / node info
   nodes PORT [--json]                       mesh peers visible to this node
   meshmap summary|nodes|links|relays|traceroutes|topology|link-quality|noise-floor|mobility|
-          mqtt|reach|packet|redundancy|corrupt|fei|query|snapshot [--db PATH] [--since T]
-          [--until T] [--json]
+          mqtt|reach|packet|redundancy|corrupt|fei|frame-rssi|sampled-noise|query|snapshot
+          [--db PATH] [--since T] [--until T] [--json]
                                             analyse meshtasticd's MeshMap database
   meshmap record [--port PORT] [--db PATH]  record one from a node's receive reports
 
@@ -1044,6 +1044,51 @@ def _meshmap_text(cmd: str, r: dict) -> None:
                     else ""
                 )
             )
+    elif cmd == "frame_rssi":
+        d = r["corrupt_minus_good_median_db"]
+        print(
+            f"  LoRa copies {r['frames']} ({r['frames_sampled']} sampled)  CRC-failed"
+            f" {r['corrupt']} ({r['corrupt_sampled']} sampled)  corrupt - good median: rise"
+            f" {d['rise']} dB, span {d['span']} dB"
+        )
+        for label, a in (("good", r["good"]), ("failed", r["corrupt_frames"])):
+            rise, span = a["rise_db"] or {}, a["span_db"] or {}
+            print(
+                f"  {label}: rise median {rise.get('median')} max {rise.get('max')}, span"
+                f" median {span.get('median')} max {span.get('max')}"
+            )
+        for t in r["transmitters"]:
+            who = (
+                t["node_id"]
+                if t["kind"] == "direct"
+                else f"relay 0x{t['relay_byte']:02x} -> {t['resolved_id'] or '?'}"
+            )
+            rise, crise = t["rise_db"] or {}, t["corrupt_rise_db"] or {}
+            print(
+                f"  {who}: {t['frames']} good, rise median {rise.get('median')}"
+                + (
+                    f"  | {t['corrupt_frames']} failed, rise median {crise.get('median')}"
+                    if t["corrupt_frames"]
+                    else ""
+                )
+            )
+    elif cmd == "sampled_noise":
+        n = r["noise_dbm"] or {}
+        print(
+            f"  {r['samples']} samples in {r['buckets_sampled']} buckets: min {n.get('min')}"
+            f" mean {n.get('mean')} max {n.get('max')} dBm  LoRa copies {r['frames']}"
+            f"  CRC-failed {r['corrupt']}"
+        )
+        for q in r["by_noise_max"]:
+            print(
+                f"  quartile {q['quartile']} (max {q['noise_max_dbm']['min']}.."
+                f"{q['noise_max_dbm']['max']} dBm): {q['buckets']} buckets, {q['frames']} good,"
+                f" {q['corrupt']} failed, ratio {q['corrupt_ratio']}"
+            )
+        for b in r["buckets"]:
+            d = b["noise_dbm"]
+            noise = f"{d['min']}/{d['mean']}/{d['max']} dBm" if d else "not sampled"
+            print(f"  {b['start_iso']}  {noise}  good {b['frames']}  failed {b['corrupt']}")
     elif cmd == "corrupt":
         t, p = r["tiers"], r["patterns"]
         print(
@@ -1107,9 +1152,14 @@ def _meshmap_text(cmd: str, r: dict) -> None:
     else:
         _print_result(r, as_json=False)
     if r.get("truncated"):
-        listed = {"redundancy": "packet_list", "link_quality": "links", "corrupt": "frames"}.get(
-            cmd, cmd
-        )
+        listed = {
+            "redundancy": "packet_list",
+            "link_quality": "links",
+            "corrupt": "frames",
+            "fei": "transmitters",
+            "frame_rssi": "transmitters",
+            "sampled_noise": "buckets",
+        }.get(cmd, cmd)
         shown = r.get("row_count") or len(r.get(listed, []))
         print(f"(showing {shown} of {r.get('total', 'more')}; raise --limit)")
 
@@ -1223,6 +1273,16 @@ def _cmd_meshmap(args) -> int:
         elif cmd == "fei":
             result = mm.run(
                 lambda m: m.fei(args.since, args.until, args.limit, args.min_frames), args.db
+            )
+        elif cmd == "frame_rssi":
+            result = mm.run(
+                lambda m: m.frame_rssi(args.since, args.until, args.limit, args.min_frames),
+                args.db,
+            )
+        elif cmd == "sampled_noise":
+            result = mm.run(
+                lambda m: m.sampled_noise(args.since, args.until, args.bucket_s, args.limit),
+                args.db,
             )
         elif cmd == "corrupt":
             result = mm.run(
@@ -1482,6 +1542,8 @@ def main(argv=None) -> None:
         ("redundancy", "copies per packet: how much was repeats"),
         ("corrupt", "CRC-failed frames: matched packet, error bits and blocks, colliders"),
         ("fei", "the radio's frequency error per transmitter, good and CRC-failed frames"),
+        ("frame-rssi", "RSSI sampled during frames: good against CRC-failed, per transmitter"),
+        ("sampled-noise", "sampled RSSI over time with CRC failures, by noise quartile"),
         ("query", "run one SELECT"),
         ("snapshot", "copy the database to a new file"),
     ):
@@ -1512,6 +1574,8 @@ def main(argv=None) -> None:
             "redundancy",
             "corrupt",
             "fei",
+            "frame-rssi",
+            "sampled-noise",
         ):
             m.add_argument(
                 "--since",
@@ -1530,6 +1594,8 @@ def main(argv=None) -> None:
             "redundancy",
             "corrupt",
             "fei",
+            "frame-rssi",
+            "sampled-noise",
         ):
             m.add_argument("--limit", type=int, default=50, help="most entries (1-1000)")
         if name in ("topology", "link-quality", "reach"):
@@ -1554,7 +1620,11 @@ def main(argv=None) -> None:
                 help="node ids known to be fixed, comma-separated (!0e807cf0,!e66788f0);"
                 " merged with meshmap-known.json beside the database",
             )
-        if name == "fei":
+        if name == "sampled-noise":
+            m.add_argument(
+                "--bucket-s", type=int, default=60, help="bucket width in seconds, multiple of 10"
+            )
+        if name in ("fei", "frame-rssi"):
             m.add_argument(
                 "--min-frames",
                 type=int,

@@ -1791,6 +1791,100 @@ class MeshmapFei(_MeshmapWindow):
     transmitters: list[MeshmapFeiTransmitter]
 
 
+class MeshmapRssiDiff(TypedDict):
+    rise: Annotated[float | None, Field(description="median corrupt rise minus median good rise")]
+    span: Annotated[float | None, Field(description="median corrupt span minus median good span")]
+
+
+class MeshmapFrameRssiAll(TypedDict):
+    samples_per_frame: MeshmapFeiStats | None
+    rise_db: Annotated[MeshmapFeiStats | None, Field(description="rssi_max - rssi, dB")]
+    span_db: Annotated[MeshmapFeiStats | None, Field(description="rssi_max - rssi_min, dB")]
+
+
+class MeshmapFrameRssiTransmitter(TypedDict):
+    kind: Annotated[
+        Literal["direct", "relay_byte"],
+        Field(description="direct: copies heard from their sender; relay_byte: relayed copies"),
+    ]
+    nodenum: Annotated[int | None, Field(description="the sender, for kind direct")]
+    node_id: str | None
+    relay_byte: Annotated[int | None, Field(description="for kind relay_byte")]
+    resolved: Annotated[int | None, Field(description="the node the transmitter resolves to")]
+    resolved_id: str | None
+    method: str | None
+    frames: Annotated[int, Field(description="good LoRa copies with RSSI samples")]
+    rise_db: MeshmapFeiStats | None
+    span_db: MeshmapFeiStats | None
+    corrupt_frames: Annotated[
+        int, Field(description="sampled CRC-failed frames a good copy matched to this transmitter")
+    ]
+    corrupt_rise_db: MeshmapFeiStats | None
+    corrupt_span_db: MeshmapFeiStats | None
+    corrupt_minus_good_median_db: MeshmapRssiDiff
+
+
+class MeshmapFrameRssi(_MeshmapWindow):
+    """`meshmap_frame_rssi` result."""
+
+    min_frames: int
+    frames: Annotated[int, Field(description="LoRa copies in the window")]
+    frames_sampled: int
+    corrupt: Annotated[int, Field(description="CRC-failed frames in the window")]
+    corrupt_sampled: int
+    good: MeshmapFrameRssiAll
+    corrupt_frames: MeshmapFrameRssiAll
+    corrupt_minus_good_median_db: MeshmapRssiDiff
+    transmitters: list[MeshmapFrameRssiTransmitter]
+
+
+class MeshmapNoiseDbm(TypedDict):
+    min: int
+    mean: float
+    max: int
+
+
+class MeshmapNoiseOverall(MeshmapNoiseDbm):
+    median_bucket_mean: float
+
+
+class MeshmapNoiseRange(TypedDict):
+    min: int
+    max: int
+
+
+class MeshmapNoiseQuartile(TypedDict):
+    quartile: Annotated[int, Field(description="1: the quietest buckets by max noise")]
+    noise_max_dbm: MeshmapNoiseRange
+    buckets: int
+    frames: int
+    corrupt: int
+    corrupt_ratio: Annotated[float | None, Field(description="corrupt / (corrupt + frames)")]
+
+
+class MeshmapSampledNoiseBucket(TypedDict):
+    start_ms: int
+    start_iso: str | None
+    samples: int
+    noise_dbm: MeshmapNoiseDbm | None
+    frames: Annotated[int, Field(description="LoRa copies received in the bucket")]
+    corrupt: Annotated[int, Field(description="CRC-failed frames received in the bucket")]
+
+
+class MeshmapSampledNoise(_MeshmapWindow):
+    """`meshmap_sampled_noise` result."""
+
+    bucket_s: int
+    samples: int
+    noise_dbm: MeshmapNoiseOverall | None
+    buckets_sampled: int
+    frames: int
+    corrupt: int
+    corrupt_in_unsampled_buckets: int
+    by_noise_max: list[MeshmapNoiseQuartile]
+    buckets: list[MeshmapSampledNoiseBucket]
+
+
 class MeshmapCorrupt(_MeshmapWindow):
     """`meshmap_corrupt` result."""
 

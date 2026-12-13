@@ -20,6 +20,7 @@ from .. import meshmap_record as mr
 from ..schemas import (
     MeshmapCorrupt,
     MeshmapFei,
+    MeshmapFrameRssi,
     MeshmapLinkQuality,
     MeshmapLinks,
     MeshmapMobility,
@@ -33,6 +34,7 @@ from ..schemas import (
     MeshmapRecordings,
     MeshmapRedundancy,
     MeshmapRelays,
+    MeshmapSampledNoise,
     MeshmapSnapshot,
     MeshmapSummary,
     MeshmapTopology,
@@ -723,6 +725,81 @@ def meshmap_fei(
             /var/lib/meshtasticd/meshmap.db.
     """
     return cast(MeshmapFei, _run(lambda m: m.fei(since, until, limit, min_frames), db))
+
+
+@app.tool()
+def meshmap_frame_rssi(
+    since: str | int | None = None,
+    until: str | int | None = None,
+    limit: int = 50,
+    min_frames: int = 5,
+    db: str | None = None,
+) -> MeshmapFrameRssi:
+    """RSSI sampled during each frame's airtime (schema v3), good copies against CRC-failed.
+
+    meshtasticd samples the radio's instantaneous RSSI while a frame arrives (when
+    MeshMap.RssiSampleMs is set) and stores n, min, max and mean per frame. `rise` is the
+    highest sample minus the frame's own RSSI and `span` the highest minus the lowest: a burst
+    of interference over a frame shows as a larger rise or span. Overall for every sampled
+    LoRa copy (`good`) and every sampled CRC-failed frame (`corrupt_frames`), then per
+    transmitter as in meshmap_fei: the sender when heard direct, the relay byte when relayed,
+    with only the failed frames a good copy matches to it. Busiest first.
+
+    Returns `{min_frames, frames, frames_sampled, corrupt, corrupt_sampled, good:
+    {samples_per_frame, rise_db, span_db}, corrupt_frames: {...}, corrupt_minus_good_median_db:
+    {rise, span}, total, truncated, transmitters: [{kind, nodenum, node_id, relay_byte,
+    resolved_id, method, frames, rise_db, span_db, corrupt_frames, corrupt_rise_db,
+    corrupt_span_db, corrupt_minus_good_median_db}], notes}`; each stats object is
+    `{n, mean, median, min, max, stdev}`.
+
+    Args:
+        since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
+            (no zone = UTC) or epoch ms; omit for the first frame.
+        until: Window end, in the same forms; omit for the newest frame.
+        limit: Most transmitters to return (1-1000).
+        min_frames: Leave out transmitters with fewer sampled good plus failed frames.
+        db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
+            /var/lib/meshtasticd/meshmap.db.
+    """
+    return cast(MeshmapFrameRssi, _run(lambda m: m.frame_rssi(since, until, limit, min_frames), db))
+
+
+@app.tool()
+def meshmap_sampled_noise(
+    since: str | int | None = None,
+    until: str | int | None = None,
+    bucket_s: int = 60,
+    limit: int = 50,
+    db: str | None = None,
+) -> MeshmapSampledNoise:
+    """The radio's sampled RSSI over time (schema v3 noise table), with CRC failures per bucket.
+
+    meshtasticd keeps every instantaneous RSSI sample (when MeshMap.RssiSampleMs is set), frames
+    included, as n/min/mean/max per 10 s. This groups them per `bucket_s` and counts the LoRa
+    copies and CRC-failed frames received in each bucket. `by_noise_max` ranks the sampled
+    buckets by their loudest sample and splits them into quartiles with the corrupt share of
+    each: failures caused by bursts of interference crowd into the top quartile. Unlike
+    meshmap_noise_floor, which estimates the floor from weak copies' rssi - snr, this reads the
+    radio directly. `buckets` is oldest first, the newest `limit` of them.
+
+    Returns `{bucket_s, samples, noise_dbm: {min, mean, max, median_bucket_mean},
+    buckets_sampled, frames, corrupt, corrupt_in_unsampled_buckets, by_noise_max: [{quartile,
+    noise_max_dbm: {min, max}, buckets, frames, corrupt, corrupt_ratio}], total, truncated,
+    buckets: [{start_ms, start_iso, samples, noise_dbm: {min, mean, max}, frames, corrupt}],
+    notes}`.
+
+    Args:
+        since: Window start: relative to the newest frame ("-2h", "-30m", "-1d"), ISO 8601
+            (no zone = UTC) or epoch ms; omit for the first frame.
+        until: Window end, in the same forms; omit for the newest frame.
+        bucket_s: Bucket width in seconds, a multiple of 10 (10-604800).
+        limit: Most buckets to return, the newest (1-1000).
+        db: Path to meshmap.db or its directory; default `$MESHTASTIC_MCP_MESHMAP_DB`, then
+            /var/lib/meshtasticd/meshmap.db.
+    """
+    return cast(
+        MeshmapSampledNoise, _run(lambda m: m.sampled_noise(since, until, bucket_s, limit), db)
+    )
 
 
 @app.tool()

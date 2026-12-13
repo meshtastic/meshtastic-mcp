@@ -1522,6 +1522,38 @@ def _to_v2(path) -> None:
     conn.close()
 
 
+def _to_v3(path) -> None:
+    conn = sqlite3.connect(path)
+    conn.executescript((SCHEMA_DIR / "migration_v3.sql").read_text())
+    conn.execute("PRAGMA user_version=3")
+    conn.commit()
+    conn.close()
+
+
+def test_schema_v3_opens_and_merges_noise_with_older_files(nodedb_db, tmp_path) -> None:
+    """Guards schema v3 (RSSI samples and the noise table): a current meshtasticd migrates its
+    file to v3, so a reader stuck at v2 would refuse it. A merge with v1 and v2 files reads as
+    v3 and keeps the v3 file's noise rows, once each, rather than an empty noise table."""
+    v1, v2 = tmp_path / "v1.db", tmp_path / "v2.db"
+    v1.write_bytes(nodedb_db.read_bytes())
+    _to_v2(nodedb_db)
+    v2.write_bytes(nodedb_db.read_bytes())
+    _to_v3(nodedb_db)
+    conn = sqlite3.connect(nodedb_db)
+    conn.execute("INSERT INTO noise VALUES (?, 5, -120, -115.5, -110)", (T0,))
+    conn.commit()
+    conn.close()
+    again = tmp_path / "v3b.db"
+    again.write_bytes(nodedb_db.read_bytes())
+    with meshmap.open_db(nodedb_db) as db:
+        assert (db.version, db.has_fei, db.has_rssi_samples, db.has_noise) == (3, True, True, True)
+    with meshmap.open_db(v2) as db:
+        assert (db.version, db.has_rssi_samples, db.has_noise) == (2, False, False)
+    with meshmap.open_merged([v1, v2, nodedb_db, again]) as db:
+        assert (db.version, db.has_rssi_samples, db.has_noise) == (3, True, True)
+        assert db.conn.execute("SELECT count(*) FROM noise").fetchone()[0] == 1
+
+
 def test_schema_v2_opens_and_merges_with_v1(nodedb_db, tmp_path) -> None:
     """Guards schema v2 (fei_hz): meshtasticd migrates its file in place, so a reader that
     still demanded v1 would refuse every database from a current build. v1 files keep
@@ -1538,12 +1570,17 @@ def test_schema_v2_opens_and_merges_with_v1(nodedb_db, tmp_path) -> None:
         assert (db.version, db.has_fei) == (2, True)
 
 
-@pytest.mark.parametrize("version", [2, 3, 4])
-def test_pre_release_versions_are_refused(nodedb_db, version) -> None:
+@pytest.mark.parametrize(
+    ("version", "columns"),
+    [(2, ()), (3, ()), (3, ("fei_hz",)), (3, ("rssi_n",)), (4, ("fei_hz", "rssi_n"))],
+)
+def test_pre_release_versions_are_refused(nodedb_db, version, columns) -> None:
     """Guards against misreading a pre-release file: a MeshMap build before the schema was
-    collapsed to v1 wrote v2 and v3 with other columns, so v2 opens only with fei_hz and
-    anything newer than v2 is refused."""
+    collapsed to v1 wrote v2 and v3 with other columns, so v2 opens only with fei_hz, v3 only
+    with fei_hz and rssi_n, and anything newer than v3 is refused."""
     conn = sqlite3.connect(nodedb_db)
+    for column in columns:
+        conn.execute(f"ALTER TABLE rx_frame ADD COLUMN {column}")
     conn.execute(f"PRAGMA user_version={version}")
     conn.close()
     with pytest.raises(meshmap.MeshMapError, match=f"schema v{version}.*pre-release"):
@@ -6102,3 +6139,204 @@ def test_fei_tool_result_satisfies_its_schema(server, tmp_path, fei) -> None:
     result = _call(server, "meshmap_fei", {"db": str(db), "min_frames": 1})
     assert result.is_error is False, result.content
     assert result.structured_content["total"] == (5 if fei else 0)
+
+
+# ---------- RSSI samples and noise (schema v3) ----------------------------------
+#
+# On the CRC-failed fixture: good copy i (time order, 0-8) has rise i and span i + 10 dB, and
+# the last (F9, via 0xc3) has no samples. Failed frame j (0-6) has rise 10 (j + 1) and span
+# rise + 5, and j = 5 (the header error) has none. Matched failures: C2 -> 0xa1, C1 and C7 ->
+# 0xb2.
+
+
+def _rssi_db(path: Path) -> Path:
+    _fei_db(path)
+    _to_v3(path)
+    conn = sqlite3.connect(path)
+    good = conn.execute("SELECT rowid, rssi FROM rx_frame ORDER BY rx_time_ms").fetchall()
+    for i, (rid, rssi) in enumerate(good[:-1]):
+        conn.execute(
+            "UPDATE rx_frame SET rssi_n = 4, rssi_max = ?, rssi_min = ?, rssi_mean = ?"
+            " WHERE rowid = ?",
+            (rssi + i, rssi - 10, rssi - 1.5, rid),
+        )
+    bad = conn.execute("SELECT rowid, rssi FROM rx_corrupt ORDER BY rx_time_ms").fetchall()
+    for j, (rid, rssi) in enumerate(bad):
+        if j == 5:
+            continue
+        rise = 10 * (j + 1)
+        conn.execute(
+            "UPDATE rx_corrupt SET rssi_n = 3, rssi_max = ?, rssi_min = ?, rssi_mean = ?"
+            " WHERE rowid = ?",
+            (rssi + rise, rssi - 5, float(rssi), rid),
+        )
+    conn.commit()
+    conn.close()
+    return path
+
+
+def test_frame_rssi_compares_failed_frames_with_good_ones_per_transmitter(tmp_path) -> None:
+    """Guards meshmap_frame_rssi, built to test whether CRC failures come from bursts of
+    interference: rise (the highest sample over the frame's own RSSI) and span (highest minus
+    lowest) are compared between failed and good frames, overall and per transmitter, with a
+    failed frame counted toward a transmitter only when a good copy matches it. Frames with no
+    samples count in the totals but in no statistics, so 0xc3 (its only copy unsampled) is
+    absent."""
+    with meshmap.open_db(_rssi_db(tmp_path / "rssi.db")) as db:
+        r = db.frame_rssi(min_frames=1)
+    assert (r["frames"], r["frames_sampled"], r["corrupt"], r["corrupt_sampled"]) == (9, 8, 7, 6)
+    assert (r["good"]["rise_db"]["median"], r["good"]["span_db"]["median"]) == (3.5, 13.5)
+    assert r["good"]["samples_per_frame"]["median"] == 4
+    bad = r["corrupt_frames"]
+    assert (bad["rise_db"]["median"], bad["span_db"]["median"]) == (35.0, 40.0)
+    assert r["corrupt_minus_good_median_db"] == {"rise": 31.5, "span": 26.5}
+    t = _by_transmitter(r)
+    assert set(t) == {"0xa1", "0xb2", meshmap.node_id(A), meshmap.node_id(B)}
+    a1 = t["0xa1"]
+    assert (a1["frames"], a1["rise_db"]["median"], a1["span_db"]["median"]) == (6, 4.5, 14.5)
+    assert (a1["corrupt_frames"], a1["corrupt_rise_db"]["median"]) == (1, 20.0)
+    assert a1["corrupt_minus_good_median_db"] == {"rise": 15.5, "span": 10.5}
+    b2 = t["0xb2"]
+    assert (b2["frames"], b2["corrupt_frames"], b2["corrupt_rise_db"]["median"]) == (0, 2, 40.0)
+    assert b2["corrupt_minus_good_median_db"] == {"rise": None, "span": None}
+    assert (t[meshmap.node_id(B)]["frames"], t[meshmap.node_id(B)]["rise_db"]["median"]) == (1, 3)
+    assert r["transmitters"][0] is a1  # busiest first
+    with meshmap.open_db(tmp_path / "rssi.db") as db:
+        assert set(_by_transmitter(db.frame_rssi(min_frames=2))) == {"0xa1", "0xb2"}
+
+
+def test_frame_rssi_without_the_columns_or_samples_says_why(tmp_path) -> None:
+    """Guards the empty cases: a v2 database has no sample columns, and a v3 one recorded with
+    sampling off has only NULLs; each returns no transmitters and a note saying why."""
+    with meshmap.open_db(_fei_db(tmp_path / "v2.db")) as db:
+        r = db.frame_rssi()
+    assert (r["transmitters"], r["frames"]) == ([], 0)
+    assert any("schema v2 has no RSSI samples" in n for n in r["notes"])
+    off = _fei_db(tmp_path / "off.db")
+    _to_v3(off)
+    with meshmap.open_db(off) as db:
+        r = db.frame_rssi()
+    assert (r["transmitters"], r["frames"], r["frames_sampled"]) == ([], 9, 0)
+    assert any("sampling is off" in n for n in r["notes"])
+
+
+# Noise buckets of 60 s from NOISE0: k = 0-10, k = 6 (holding C4) unsampled. Bucket k's six 10 s
+# rows r = 0-5 have n r + 1, mean M - 10 - r, min -120 - k (row 0 one lower) and max M (row 0)
+# or M - 5. So its n-weighted mean is M - 13.33 where averaging the rows would give M - 12.5,
+# its min and max are both on its first row, and ranking by min would order the
+# buckets by k. The loud buckets hold the failures.
+NOISE0 = 1_700_000_160_000
+NOISE_MAX = {0: -95, 1: -60, 2: -62, 3: -96, 4: -64, 5: -97, 7: -58, 8: -98, 9: -66, 10: -99}
+
+
+def _noise_db(path: Path) -> Path:
+    _rssi_db(path)
+    conn = sqlite3.connect(path)
+    for k, m in NOISE_MAX.items():
+        for r in range(6):
+            conn.execute(
+                "INSERT INTO noise VALUES (?, ?, ?, ?, ?)",
+                (
+                    NOISE0 + k * 60_000 + r * 10_000,
+                    r + 1,
+                    -120 - k - (r == 0),
+                    m - 10 - r,
+                    m if r == 0 else m - 5,
+                ),
+            )
+    conn.commit()
+    conn.close()
+    return path
+
+
+def test_sampled_noise_buckets_and_ranks_failures_by_loudest_sample(tmp_path) -> None:
+    """Guards meshmap_sampled_noise: the 10 s noise rows are combined per bucket_s with an
+    n-weighted mean, each bucket counts the good LoRa copies and CRC-failed frames received in
+    it, and by_noise_max splits the sampled buckets into quartiles by their loudest sample
+    with the corrupt share of each, which is how a burst-interference cause would show. A
+    failure in an unsampled bucket is counted apart; `buckets` keeps the newest `limit`."""
+    with meshmap.open_db(_noise_db(tmp_path / "noise.db")) as db:
+        r = db.sampled_noise(bucket_s=60)
+        short = db.sampled_noise(bucket_s=60, limit=3)
+    assert (r["samples"], r["buckets_sampled"], r["frames"], r["corrupt"]) == (210, 10, 9, 7)
+    assert r["noise_dbm"] == {"min": -131, "mean": -92.8, "max": -58, "median_bucket_mean": -93.8}
+    assert r["corrupt_in_unsampled_buckets"] == 1
+    q = [(x["buckets"], x["frames"], x["corrupt"], x["corrupt_ratio"]) for x in r["by_noise_max"]]
+    assert q == [(2, 0, 0, None), (3, 4, 0, 0.0), (2, 3, 2, 0.4), (3, 2, 4, 0.667)]
+    assert r["by_noise_max"][3]["noise_max_dbm"] == {"min": -62, "max": -58}
+    k1 = r["buckets"][1]
+    assert k1["start_ms"] == NOISE0 + 60_000
+    assert (k1["samples"], k1["noise_dbm"], k1["frames"], k1["corrupt"]) == (
+        21,
+        {"min": -122, "mean": -73.3, "max": -60},
+        0,
+        1,
+    )
+    k6 = r["buckets"][6]
+    assert (k6["start_ms"], k6["samples"], k6["noise_dbm"], k6["corrupt"]) == (
+        NOISE0 + 6 * 60_000,
+        0,
+        None,
+        1,
+    )
+    assert (r["total"], r["truncated"], len(r["buckets"])) == (11, False, 11)
+    assert (short["total"], short["truncated"]) == (11, True)
+    assert [b["start_ms"] for b in short["buckets"]] == [NOISE0 + k * 60_000 for k in (8, 9, 10)]
+
+
+def test_sampled_noise_bucket_s_must_be_whole_noise_rows(tmp_path) -> None:
+    """Guards bucket_s: meshtasticd's noise rows are 10 s, so a bucket that is not a multiple of
+    10 s would split rows between buckets; it is refused, and 10 s itself reads row by row."""
+    with meshmap.open_db(_noise_db(tmp_path / "noise.db")) as db:
+        with pytest.raises(meshmap.MeshMapError, match="multiple of 10"):
+            db.sampled_noise(bucket_s=15)
+        r = db.sampled_noise(bucket_s=10, limit=1000)
+    assert r["buckets_sampled"] == 60
+
+
+def test_sampled_noise_without_the_table_or_samples_says_why(tmp_path) -> None:
+    with meshmap.open_db(_fei_db(tmp_path / "v2.db")) as db:
+        r = db.sampled_noise()
+    assert (r["buckets"], r["samples"]) == ([], 0)
+    assert any("schema v2 has no noise table" in n for n in r["notes"])
+    with meshmap.open_db(_rssi_db(tmp_path / "off.db")) as db:
+        r = db.sampled_noise()
+    assert (r["buckets_sampled"], r["corrupt"], r["by_noise_max"]) == (0, 7, [])
+    assert any("sampling is off" in n for n in r["notes"])
+
+
+@pytest.mark.parametrize("noise", [True, False])
+def test_frame_rssi_and_sampled_noise_tool_results_satisfy_their_schemas(
+    server, tmp_path, noise
+) -> None:
+    """Guards both tools' outputSchemas, with samples and without (sampling off)."""
+    db = _noise_db(tmp_path / "n.db") if noise else _fei_db(tmp_path / "n.db")
+    if not noise:
+        _to_v3(db)
+    for tool in ("meshmap_frame_rssi", "meshmap_sampled_noise"):
+        result = _call(server, tool, {"db": str(db)})
+        assert result.is_error is False, (tool, result.content)
+
+
+def test_cli_frame_rssi_and_sampled_noise_print_their_own_blocks(tmp_path, capsys) -> None:
+    """Guards the dashed subcommands: the CLI dispatches on the name with dashes turned to
+    underscores, so `frame-rssi` and `sampled-noise` must be matched that way or they fall
+    through to another analysis's arguments (`--limit` read as bucket_s) and the generic
+    printer; the truncation line counts the rows shown."""
+    from meshtastic_mcp import __main__ as cli
+
+    db = str(_noise_db(tmp_path / "noise.db"))
+    with pytest.raises(SystemExit) as exit_:
+        cli.main(["meshmap", "sampled-noise", "--db", db, "--limit", "2"])
+    assert exit_.value.code == 0
+    out = capsys.readouterr().out
+    assert "210 samples in 10 buckets: min -131 mean -92.8 max -58 dBm" in out
+    assert "quartile 4 (max -62..-58 dBm): 3 buckets, 2 good, 4 failed, ratio 0.667" in out
+    assert "(showing 2 of 11; raise --limit)" in out
+    with pytest.raises(SystemExit) as exit_:
+        cli.main(["meshmap", "frame-rssi", "--db", db, "--min-frames", "1", "--limit", "1"])
+    assert exit_.value.code == 0
+    out = capsys.readouterr().out
+    assert "corrupt - good median: rise 31.5 dB, span 26.5 dB" in out
+    assert "relay 0xa1 -> !222200a1: 6 good, rise median 4.5  | 1 failed, rise median 20" in out
+    assert "(showing 1 of 4; raise --limit)" in out

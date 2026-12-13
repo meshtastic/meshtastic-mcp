@@ -33,10 +33,13 @@ DB_ENV = "MESHTASTIC_MCP_MESHMAP_DB"
 DEFAULT_DB = Path("/var/lib/meshtasticd/meshmap.db")
 DB_FILENAME = "meshmap.db"
 
-SCHEMA_VERSION = 2  # the newest meshtasticd writes; v1 still reads (it lacks fei_hz)
+SCHEMA_VERSION = 3  # the newest meshtasticd writes; v1 and v2 still read
 # The column each version adds to rx_frame. A pre-release MeshMap build used v2 and v3 for
-# other schemas, so a v2 file without fei_hz is one of those.
-SCHEMA_MARKERS = {1: None, 2: "fei_hz"}
+# other schemas, so a file missing any marker up to its version is one of those.
+SCHEMA_MARKERS = {1: None, 2: "fei_hz", 3: "rssi_n"}
+RSSI_SAMPLE_COLUMNS = ("rssi_n", "rssi_min", "rssi_max", "rssi_mean")
+NOISE_ROW_MS = 10_000  # meshtasticd's noise bucket (NOISE_BUCKET_MS)
+SAMPLED_NOISE_BUCKET_S = 60
 BUSY_TIMEOUT_S = 5.0
 ANALYSIS_TIME_LIMIT_S = 30.0
 QUERY_TIME_LIMIT_S = 10.0
@@ -302,18 +305,19 @@ def _schema_version(conn: sqlite3.Connection, path: Path) -> int:
             f"{path} is not a meshmap database (user_version {version}, "
             f"{'no rx_frame table' if 'rx_frame' not in tables else 'no schema version'})"
         )
-    marker = SCHEMA_MARKERS.get(version, "")
-    if marker:
-        columns = {r[1] for r in conn.execute("PRAGMA table_info(rx_frame)")}
-        if marker not in columns:
-            marker = ""
-    if marker == "":
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(rx_frame)")}
+    missing = (
+        [m for v in range(2, version + 1) if (m := SCHEMA_MARKERS[v]) and m not in columns]
+        if version in SCHEMA_MARKERS
+        else None
+    )
+    if missing is None or missing:
         raise SchemaVersionError(
             f"{path} has meshmap schema v{version}"
-            f"{' without rx_frame.fei_hz' if version == 2 else ''}; this meshtastic-mcp reads"
-            f" v1 and v2. A v2 without fei_hz, or a v3, comes from a pre-release MeshMap build:"
-            " move it aside and let meshtasticd collect a fresh one. Otherwise upgrade"
-            " meshtastic-mcp"
+            f"{' without rx_frame.' + ', '.join(missing) if missing else ''}; this"
+            f" meshtastic-mcp reads v1 to v{SCHEMA_VERSION}. A file missing those columns, or"
+            f" a v{SCHEMA_VERSION + 1}, comes from a pre-release MeshMap build: move it aside and"
+            " let meshtasticd collect a fresh one. Otherwise upgrade meshtastic-mcp"
         )
     return version
 
@@ -359,7 +363,7 @@ def resolve_dbs(
 # The tables a merge copies, and the columns of rx_frame it leaves out (reach needs neither
 # payloads nor CRC-failed frames, traceroutes or remote reports).
 MERGE_GLOB = "meshmap*.db"
-_MERGE_TABLES = ("session", "node", "nodedb", "position", "rx_frame")
+_MERGE_TABLES = ("session", "node", "nodedb", "position", "rx_frame", "noise")
 _MERGE_SKIP = {"rx_frame": {"payload"}}
 
 
@@ -534,8 +538,8 @@ def stats(values: list[float]) -> dict[str, Any] | None:
     }
 
 
-def _fei_stats(values: list[float]) -> dict[str, Any] | None:
-    """`stats` in Hz rounded to 0.1, with `stdev` (null for one value)."""
+def _spread(values: list[float]) -> dict[str, Any] | None:
+    """`stats` rounded to 0.1, with `stdev` (null for one value)."""
     if not values:
         return None
     return {
@@ -545,6 +549,30 @@ def _fei_stats(values: list[float]) -> dict[str, Any] | None:
         "min": round(min(values), 1),
         "max": round(max(values), 1),
         "stdev": round(statistics.stdev(values), 1) if len(values) > 1 else None,
+    }
+
+
+def _transmitter(kind: str, key: int, resolver: _Resolver) -> dict[str, Any]:
+    """A per-transmitter entry's identity: a direct sender, or a relay byte and its node."""
+    if kind == "direct":
+        return {
+            "kind": kind,
+            "nodenum": key,
+            "node_id": node_id(key),
+            "relay_byte": None,
+            "resolved": key,
+            "resolved_id": node_id(key),
+            "method": "direct",
+        }
+    res = resolver.whole(key)
+    return {
+        "kind": kind,
+        "nodenum": None,
+        "node_id": None,
+        "relay_byte": key,
+        "resolved": res["resolved"],
+        "resolved_id": res["resolved_id"],
+        "method": res["method"],
     }
 
 
@@ -1248,6 +1276,12 @@ class MeshMap:
         # Schema v2: the chip's frequency error estimate per frame, in both frame tables.
         self.has_fei = "fei_hz" in frame_columns
         self.fei_column = "fei_hz" if self.has_fei else "NULL AS fei_hz"
+        # Schema v3: RSSI sampled during each frame's airtime, and the noise table of all samples.
+        self.has_rssi_samples = "rssi_n" in frame_columns
+        self.rssi_sample_columns = ", ".join(
+            c if self.has_rssi_samples else f"NULL AS {c}" for c in RSSI_SAMPLE_COLUMNS
+        )
+        self.has_noise = "noise" in self.tables
         # Positions: the position table as MeshMap writes it, and NodeDB's stored positions.
         self.has_positions = "position" in self.tables and any(
             r[1] == "packet_id" for r in self._rows("PRAGMA table_info(position)")
@@ -4180,7 +4214,8 @@ class MeshMap:
         return list(
             self._rows(
                 "SELECT rowid AS id, rx_time_ms, size, snr, rssi, airtime_ms, error, header_valid,"
-                f" raw, {self.fei_column} FROM rx_corrupt WHERE {_in_window()}"
+                f" raw, {self.fei_column}, {self.rssi_sample_columns} FROM rx_corrupt"
+                f" WHERE {_in_window()}"
                 f" ORDER BY rx_time_ms {'DESC' if newest_first else 'ASC'}",
                 (start, start, end, end),
             )
@@ -4683,7 +4718,20 @@ class MeshMap:
             "notes": notes,
         }
 
-    # ---- frequency error
+    # ---- per transmitter: frequency error, sampled RSSI
+
+    def _corrupt_transmitter(self, row: sqlite3.Row) -> tuple[str, int] | None:
+        """The transmitter of a CRC-failed frame, ("direct", sender) or ("relay_byte", byte),
+        when a good copy matches it and the bytes that name it are not in an errored block."""
+        c = self._analyse_corrupt(row, CORRUPT_WINDOW_S * 1000, CORRUPT_MAX_ERROR_FRACTION)
+        hs = c.get("hop_start")
+        if c["tier"] != "matched" or c["hop_limit_suspect"] or hs is None:
+            return None
+        if hs == c["hop_limit"]:
+            return ("direct", c["sender"])
+        if hs > c["hop_limit"] and not c["relay_byte_suspect"]:
+            return ("relay_byte", c["relay_byte"])
+        return None
 
     def fei(
         self,
@@ -4735,16 +4783,11 @@ class MeshMap:
                 if row["fei_hz"] is None:
                     continue
                 counts["corrupt_with_fei"] += 1
-                c = self._analyse_corrupt(row, CORRUPT_WINDOW_S * 1000, CORRUPT_MAX_ERROR_FRACTION)
-                hs = c.get("hop_start")
-                if c["tier"] != "matched" or c["hop_limit_suspect"] or hs is None:
+                tx = self._corrupt_transmitter(row)
+                if tx is None:
                     unattributed.append(row["fei_hz"])
-                elif hs == c["hop_limit"]:
-                    group("direct", c["sender"])["corrupt"].append(row["fei_hz"])
-                elif hs > c["hop_limit"] and not c["relay_byte_suspect"]:
-                    group("relay_byte", c["relay_byte"])["corrupt"].append(row["fei_hz"])
                 else:
-                    unattributed.append(row["fei_hz"])
+                    group(*tx)["corrupt"].append(row["fei_hz"])
         else:
             notes.append(
                 f"schema v{self.version} has no fei_hz: meshtasticd writes it from schema v2"
@@ -4764,39 +4807,20 @@ class MeshMap:
             if len(g["good"]) + len(g["corrupt"]) < min_frames:
                 continue
             good, bad = g["good"], g["corrupt"]
-            e: dict[str, Any] = {"kind": kind}
-            if kind == "direct":
-                e.update(
-                    nodenum=key,
-                    node_id=node_id(key),
-                    relay_byte=None,
-                    resolved=key,
-                    resolved_id=node_id(key),
-                    method="direct",
-                )
-            else:
-                res = resolver.whole(key)
-                e.update(
-                    nodenum=None,
-                    node_id=None,
-                    relay_byte=key,
-                    resolved=res["resolved"],
-                    resolved_id=res["resolved_id"],
-                    method=res["method"],
-                )
+            e = _transmitter(kind, key, resolver)
             median = statistics.median(good) if good else None
             e.update(
                 frames=len(good),
-                fei_hz=_fei_stats(good),
+                fei_hz=_spread(good),
                 offset_from_common_hz=None
                 if median is None or common is None
                 else round(median - common, 1),
                 by_cr=[
-                    {"cr": cr, "frames": len(v), "fei_hz": _fei_stats(v)}
+                    {"cr": cr, "frames": len(v), "fei_hz": _spread(v)}
                     for cr, v in sorted(g["by_cr"].items())
                 ],
                 corrupt_frames=len(bad),
-                corrupt_fei_hz=_fei_stats(bad),
+                corrupt_fei_hz=_spread(bad),
                 corrupt_minus_good_median_hz=None
                 if median is None or not bad
                 else round(statistics.median(bad) - median, 1),
@@ -4821,10 +4845,274 @@ class MeshMap:
             **counts,
             "common_offset_hz": None if common is None else round(common, 1),
             "corrupt_unattributed": len(unattributed),
-            "corrupt_unattributed_fei_hz": _fei_stats(unattributed),
+            "corrupt_unattributed_fei_hz": _spread(unattributed),
             "total": len(entries),
             "truncated": len(entries) > limit,
             "transmitters": entries[:limit],
+            "notes": notes,
+        }
+
+    def frame_rssi(
+        self,
+        since: TimeArg = None,
+        until: TimeArg = None,
+        limit: int = DEFAULT_LIMIT,
+        min_frames: int = 1,
+    ) -> dict[str, Any]:
+        """RSSI sampled during each frame's airtime (schema v3) against the frame's own RSSI:
+        rise = rssi_max - rssi, span = rssi_max - rssi_min. Good copies against CRC-failed
+        frames, overall and per transmitter (sender when direct, relay byte when relayed)."""
+        _check_limit(limit)
+        if min_frames < 1:
+            raise MeshMapError(f"min_frames must be at least 1, got {min_frames}")
+        w = self.window(since, until)
+        notes = self._notes(w)
+        groups: dict[tuple[str, int], dict[str, list[float]]] = {}
+
+        def group(kind: str, key: int) -> dict[str, list[float]]:
+            g = groups.get((kind, key))
+            if g is None:
+                g = groups[(kind, key)] = {"rise": [], "span": [], "c_rise": [], "c_span": []}
+            return g
+
+        counts = {"frames": 0, "frames_sampled": 0, "corrupt": 0, "corrupt_sampled": 0}
+        good: dict[str, list[float]] = {"rise": [], "span": [], "n": []}
+        bad: dict[str, list[float]] = {"rise": [], "span": [], "n": []}
+        sampled = "rssi_n IS NOT NULL AND rssi IS NOT NULL"
+        if self.has_rssi_samples:
+            for kind, col, where in (
+                ("direct", "sender", _DIRECT),
+                ("relay_byte", "relay_byte", _RELAYED),
+            ):
+                for r in self._rows(
+                    f"SELECT {col} AS k, rssi, rssi_min, rssi_max FROM rx_frame"
+                    f" WHERE {where} AND {sampled} AND {_in_window()}",
+                    w.params(),
+                ):
+                    g = group(kind, r["k"])
+                    g["rise"].append(r["rssi_max"] - r["rssi"])
+                    g["span"].append(r["rssi_max"] - r["rssi_min"])
+            for r in self._rows(
+                f"SELECT COUNT(*), COUNT(rssi_n) FROM rx_frame WHERE {_RF_LAST_HOP} AND"
+                f" {_in_window()}",
+                w.params(),
+            ):
+                counts["frames"], counts["frames_sampled"] = r[0], r[1]
+            for r in self._rows(
+                f"SELECT rssi, rssi_n, rssi_min, rssi_max FROM rx_frame WHERE {_RF_LAST_HOP}"
+                f" AND {sampled} AND {_in_window()}",
+                w.params(),
+            ):
+                good["rise"].append(r["rssi_max"] - r["rssi"])
+                good["span"].append(r["rssi_max"] - r["rssi_min"])
+                good["n"].append(r["rssi_n"])
+            for row in self._corrupt_rows(w.start, w.end) if self.has_corrupt else []:
+                counts["corrupt"] += 1
+                if row["rssi_n"] is None or row["rssi"] is None:
+                    continue
+                counts["corrupt_sampled"] += 1
+                rise, span = row["rssi_max"] - row["rssi"], row["rssi_max"] - row["rssi_min"]
+                bad["rise"].append(rise)
+                bad["span"].append(span)
+                bad["n"].append(row["rssi_n"])
+                tx = self._corrupt_transmitter(row)
+                if tx is not None:
+                    group(*tx)["c_rise"].append(rise)
+                    group(*tx)["c_span"].append(span)
+        else:
+            notes.append(
+                f"schema v{self.version} has no RSSI samples: meshtasticd writes them from"
+                " schema v3"
+            )
+        if (
+            self.has_rssi_samples
+            and counts["frames"] + counts["corrupt"]
+            and not counts["frames_sampled"] + counts["corrupt_sampled"]
+        ):
+            notes.append(_NO_SAMPLES_NOTE)
+
+        def diff(c: list[float], g: list[float]) -> float | None:
+            return round(statistics.median(c) - statistics.median(g), 1) if c and g else None
+
+        resolver = _Resolver(self)
+        entries = []
+        for (kind, key), g in groups.items():
+            if len(g["rise"]) + len(g["c_rise"]) < min_frames:
+                continue
+            e = _transmitter(kind, key, resolver)
+            e.update(
+                frames=len(g["rise"]),
+                rise_db=_spread(g["rise"]),
+                span_db=_spread(g["span"]),
+                corrupt_frames=len(g["c_rise"]),
+                corrupt_rise_db=_spread(g["c_rise"]),
+                corrupt_span_db=_spread(g["c_span"]),
+                corrupt_minus_good_median_db={
+                    "rise": diff(g["c_rise"], g["rise"]),
+                    "span": diff(g["c_span"], g["span"]),
+                },
+            )
+            entries.append(e)
+        entries.sort(
+            key=lambda e: (
+                -(e["frames"] + e["corrupt_frames"]),
+                e["kind"],
+                e["relay_byte"] or e["nodenum"] or 0,
+            )
+        )
+        return {
+            **self._header(w),
+            "min_frames": min_frames,
+            **counts,
+            "good": {
+                "samples_per_frame": _spread(good["n"]),
+                "rise_db": _spread(good["rise"]),
+                "span_db": _spread(good["span"]),
+            },
+            "corrupt_frames": {
+                "samples_per_frame": _spread(bad["n"]),
+                "rise_db": _spread(bad["rise"]),
+                "span_db": _spread(bad["span"]),
+            },
+            "corrupt_minus_good_median_db": {
+                "rise": diff(bad["rise"], good["rise"]),
+                "span": diff(bad["span"], good["span"]),
+            },
+            "total": len(entries),
+            "truncated": len(entries) > limit,
+            "transmitters": entries[:limit],
+            "notes": notes,
+        }
+
+    # ---- sampled noise
+
+    def sampled_noise(
+        self,
+        since: TimeArg = None,
+        until: TimeArg = None,
+        bucket_s: int = SAMPLED_NOISE_BUCKET_S,
+        limit: int = DEFAULT_LIMIT,
+    ) -> dict[str, Any]:
+        """The noise table (schema v3) per `bucket_s`: the RSSI samples' n, min, mean and max,
+        with the LoRa copies and CRC-failed frames received in each bucket, and the corrupt
+        share by quartile of bucket max noise."""
+        _check_limit(limit)
+        if not NOISE_ROW_MS // 1000 <= bucket_s <= 604_800 or bucket_s * 1000 % NOISE_ROW_MS:
+            raise MeshMapError(
+                f"bucket_s must be a multiple of {NOISE_ROW_MS // 1000} between"
+                f" {NOISE_ROW_MS // 1000} and 604800, got {bucket_s}"
+            )
+        w = self.window(since, until)
+        notes = self._notes(w)
+        span_ms = bucket_s * 1000
+        buckets: dict[int, dict[str, Any]] = {}
+
+        def bucket(t: int) -> dict[str, Any]:
+            start = t // span_ms * span_ms
+            b = buckets.get(start)
+            if b is None:
+                b = buckets[start] = {
+                    "n": 0,
+                    "min": None,
+                    "max": None,
+                    "sum": 0.0,
+                    "frames": 0,
+                    "corrupt": 0,
+                }
+            return b
+
+        if self.has_noise:
+            for r in self._rows(
+                f"SELECT t_ms, n, min, mean, max FROM noise WHERE {_in_window('t_ms')}",
+                w.params(),
+            ):
+                b = bucket(r["t_ms"])
+                b["n"] += r["n"]
+                b["sum"] += r["mean"] * r["n"]
+                b["min"] = r["min"] if b["min"] is None else min(b["min"], r["min"])
+                b["max"] = r["max"] if b["max"] is None else max(b["max"], r["max"])
+            for r in self._rows(
+                f"SELECT rx_time_ms FROM rx_frame WHERE {_RF_LAST_HOP} AND {_in_window()}",
+                w.params(),
+            ):
+                bucket(r[0])["frames"] += 1
+            for r in self._corrupt_rows(w.start, w.end) if self.has_corrupt else []:
+                bucket(r["rx_time_ms"])["corrupt"] += 1
+        else:
+            notes.append(
+                f"schema v{self.version} has no noise table: meshtasticd writes it from schema v3"
+            )
+        rows = []
+        for start, b in sorted(buckets.items()):
+            rows.append(
+                {
+                    "start_ms": start,
+                    "start_iso": iso_ms(start),
+                    "samples": b["n"],
+                    "noise_dbm": None
+                    if not b["n"]
+                    else {
+                        "min": b["min"],
+                        "mean": round(b["sum"] / b["n"], 1),
+                        "max": b["max"],
+                    },
+                    "frames": b["frames"],
+                    "corrupt": b["corrupt"],
+                }
+            )
+        sampled = [r for r in rows if r["samples"]]
+        if self.has_noise and rows and not sampled:
+            notes.append(_NO_SAMPLES_NOTE)
+        ranked = sorted(sampled, key=lambda r: (r["noise_dbm"]["max"], r["start_ms"]))
+        quartiles = []
+        if len(ranked) >= 4:
+            for q in range(4):
+                part = ranked[q * len(ranked) // 4 : (q + 1) * len(ranked) // 4]
+                frames = sum(r["frames"] for r in part)
+                corrupt = sum(r["corrupt"] for r in part)
+                quartiles.append(
+                    {
+                        "quartile": q + 1,
+                        "noise_max_dbm": {
+                            "min": part[0]["noise_dbm"]["max"],
+                            "max": part[-1]["noise_dbm"]["max"],
+                        },
+                        "buckets": len(part),
+                        "frames": frames,
+                        "corrupt": corrupt,
+                        "corrupt_ratio": round(corrupt / (corrupt + frames), 3)
+                        if corrupt + frames
+                        else None,
+                    }
+                )
+        elif sampled:
+            notes.append(
+                f"{len(sampled)} sampled bucket(s): by_noise_max needs at least 4; try a"
+                " smaller bucket_s or a longer window"
+            )
+        total = sum(r["samples"] for r in sampled)
+        return {
+            **self._header(w),
+            "bucket_s": bucket_s,
+            "samples": total,
+            "noise_dbm": None
+            if not total
+            else {
+                "min": min(r["noise_dbm"]["min"] for r in sampled),
+                "mean": round(sum(buckets[r["start_ms"]]["sum"] for r in sampled) / total, 1),
+                "max": max(r["noise_dbm"]["max"] for r in sampled),
+                "median_bucket_mean": round(
+                    statistics.median(r["noise_dbm"]["mean"] for r in sampled), 1
+                ),
+            },
+            "buckets_sampled": len(sampled),
+            "frames": sum(r["frames"] for r in rows),
+            "corrupt": sum(r["corrupt"] for r in rows),
+            "corrupt_in_unsampled_buckets": sum(r["corrupt"] for r in rows if not r["samples"]),
+            "by_noise_max": quartiles,
+            "total": len(rows),
+            "truncated": len(rows) > limit,
+            "buckets": rows[-limit:],
             "notes": notes,
         }
 
@@ -4875,6 +5163,10 @@ _LINK_RANK = {"neighbour": 0, "path": 1, "mqtt": 2, "observed": 3}
 # add the origin -> uplink path to the downlink one: anything about the origin (the hops it took,
 # whether we heard it directly, the frames it originated) reads _ORIGIN_RF, which leaves those out.
 _RF_LAST_HOP = f"transport IN {LORA_TRANSPORTS}"
+_NO_SAMPLES_NOTE = (
+    "no RSSI samples: sampling is off (MeshMap.RssiSampleMs in config.yaml), or the database"
+    " was recorded from receive reports, which carry none"
+)
 _ORIGIN_RF = f"{_RF_LAST_HOP} AND via_mqtt = 0"
 # A frame our radio heard straight from its sender: no hops taken, over LoRa, not via MQTT.
 _DIRECT = f"hop_start IS NOT NULL AND hop_start = hop_limit AND {_ORIGIN_RF}"

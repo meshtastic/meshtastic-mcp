@@ -43,6 +43,8 @@ TYPED = {
     "meshmap_redundancy",
     "meshmap_corrupt",
     "meshmap_fei",
+    "meshmap_frame_rssi",
+    "meshmap_sampled_noise",
     "meshmap_query",
     "meshmap_snapshot",
     "meshmap_record_start",

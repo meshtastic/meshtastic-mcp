@@ -39,7 +39,7 @@ from meshtastic.protobuf import config_pb2, mesh_pb2
 
 log = logging.getLogger("meshtastic_mcp.meshmap_record")
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # meshtasticd's MeshMap schema v1 (src/modules/Native/MeshMapModule.cpp, MIGRATIONS[0]).
 SCHEMA_V1 = """
@@ -157,7 +157,29 @@ MIGRATION_V2 = """
 ALTER TABLE rx_frame ADD COLUMN fei_hz REAL;
 ALTER TABLE rx_corrupt ADD COLUMN fei_hz REAL;
 """
-MIGRATIONS = (SCHEMA_V1, MIGRATION_V2)
+# v3 (MIGRATIONS[2]): RSSI sampled during each frame, and the noise table of every sample.
+# Receive reports carry neither, so a recorded file leaves the columns NULL and noise empty.
+MIGRATION_V3 = """
+ALTER TABLE rx_frame ADD COLUMN rssi_n INTEGER;
+ALTER TABLE rx_frame ADD COLUMN rssi_min INTEGER;
+ALTER TABLE rx_frame ADD COLUMN rssi_max INTEGER;
+ALTER TABLE rx_frame ADD COLUMN rssi_mean REAL;
+ALTER TABLE rx_corrupt ADD COLUMN rssi_n INTEGER;
+ALTER TABLE rx_corrupt ADD COLUMN rssi_min INTEGER;
+ALTER TABLE rx_corrupt ADD COLUMN rssi_max INTEGER;
+ALTER TABLE rx_corrupt ADD COLUMN rssi_mean REAL;
+CREATE TABLE noise(
+  t_ms INTEGER NOT NULL,
+  n INTEGER NOT NULL,
+  min INTEGER NOT NULL,
+  mean REAL NOT NULL,
+  max INTEGER NOT NULL
+);
+CREATE INDEX noise_time ON noise(t_ms);
+"""
+MIGRATIONS = (SCHEMA_V1, MIGRATION_V2, MIGRATION_V3)
+# The column each version adds to rx_frame; a file missing one up to its version is pre-release.
+SCHEMA_MARKERS = {2: "fei_hz", 3: "rssi_n"}
 
 # Port numbers (portnums.proto) and other firmware constants the writer mirrors.
 ROUTING_APP = 5
@@ -303,13 +325,14 @@ class MeshMapWriter:
             "SELECT count(*) FROM sqlite_master WHERE type = 'table'"
         ).fetchone()[0]
         columns = {r[1] for r in self.conn.execute("PRAGMA table_info(rx_frame)")}
-        ours = (
-            (version == 0 and not tables) or version == 1 or (version == 2 and "fei_hz" in columns)
+        ours = (version == 0 and not tables) or (
+            1 <= version <= SCHEMA_VERSION
+            and all(SCHEMA_MARKERS[v] in columns for v in range(2, version + 1))
         )
         if not ours:
             self.conn.close()
             raise RecordError(
-                f"{self.path} is not an empty file or a meshmap v1 or v2 database "
+                f"{self.path} is not an empty file or a meshmap v1 to v{SCHEMA_VERSION} database "
                 f"(user_version {version}, {tables} tables); choose another path"
             )
         for v in range(version, SCHEMA_VERSION):

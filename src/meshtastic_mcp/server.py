@@ -227,6 +227,7 @@ from .tools.local_model import triage_window as triage_window
 from .tools.local_model import vision_oracle as vision_oracle
 from .tools.meshmap import meshmap_corrupt as meshmap_corrupt
 from .tools.meshmap import meshmap_fei as meshmap_fei
+from .tools.meshmap import meshmap_frame_rssi as meshmap_frame_rssi
 from .tools.meshmap import meshmap_link_quality as meshmap_link_quality
 from .tools.meshmap import meshmap_links as meshmap_links
 from .tools.meshmap import meshmap_mobility as meshmap_mobility
@@ -241,6 +242,7 @@ from .tools.meshmap import meshmap_record_status as meshmap_record_status
 from .tools.meshmap import meshmap_record_stop as meshmap_record_stop
 from .tools.meshmap import meshmap_redundancy as meshmap_redundancy
 from .tools.meshmap import meshmap_relays as meshmap_relays
+from .tools.meshmap import meshmap_sampled_noise as meshmap_sampled_noise
 from .tools.meshmap import meshmap_snapshot as meshmap_snapshot
 from .tools.meshmap import meshmap_summary as meshmap_summary
 from .tools.meshmap import meshmap_topology as meshmap_topology
@@ -522,6 +524,8 @@ _READ_ONLY: set[str] = {
     "meshmap_redundancy",
     "meshmap_corrupt",
     "meshmap_fei",
+    "meshmap_frame_rssi",
+    "meshmap_sampled_noise",
     "meshmap_query",
     "meshmap_snapshot",
     "meshmap_record_status",  # reads recording run-state (counts); never mutates
@@ -816,6 +820,8 @@ _TITLE_OVERRIDES: dict[str, str] = {
     "meshmap_redundancy": "MeshMap Redundancy",
     "meshmap_corrupt": "MeshMap CRC-Failed Frames",
     "meshmap_fei": "MeshMap Frequency Error",
+    "meshmap_frame_rssi": "MeshMap Frame RSSI Samples",
+    "meshmap_sampled_noise": "MeshMap Sampled Noise",
     "meshmap_query": "MeshMap SQL Query",
     "meshmap_snapshot": "MeshMap Snapshot",
     "meshmap_record_start": "MeshMap Record (Start)",
