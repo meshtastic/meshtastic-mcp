@@ -22,7 +22,7 @@ MeshMap:
 A node whose firmware sends receive reports can be recorded over its client connection, serial
 or TCP. The recorder sends `ToRadio.rx_report_subscription` with `rx_reports` and
 `overheard_traceroutes` on, then writes one `rx_frame` row per `FromRadio.rx_report` and the
-payload rows from the packets the node delivers. The result is a schema v1 database that
+payload rows from the packets the node delivers. The result is a schema v2 database that
 every `meshmap_*` tool reads.
 
 | Tool | CLI | Does |
@@ -36,7 +36,8 @@ every `meshmap_*` tool reads.
 - A dropped link is reopened with backoff (2 s, doubling to 60 s). The subscription is sent
   again whenever the node finishes a config dump, because the node drops it on disconnect and
   at every config request.
-- `db` must be a new file or a schema v1 database. Rows are appended. A `session` row is added
+- `db` must be a new file or a schema v1 or v2 database. A v1 file is migrated to v2. Rows are
+  appended. A `session` row is added
   when the radio settings differ from the last one written. `nodedb` is snapshotted on
   connect and every 5 minutes.
 - `rx_time_ms` is the node's uptime mapped to this host's clock, using the fastest delivery
@@ -51,7 +52,8 @@ every `meshmap_*` tool reads.
 
 Differences from a database meshtasticd writes:
 
-- `rx_frame.payload` is NULL and `rx_corrupt` is empty: reports carry no air bytes.
+- `rx_frame.payload` and `fei_hz` are NULL and `rx_corrupt` is empty: reports carry no air
+  bytes and no frequency error.
 - Payload rows (`remote_report`, `route_hop`, `position`, `node.role`/`hw_model`) come from
   overheard traceroutes (every copy) and from packets the node delivers to its client: those
   addressed to it or broadcast on its channels. A unicast between two other nodes is recorded
@@ -67,8 +69,9 @@ Every tool and subcommand takes a `db` path (a file, or a directory holding `mes
 Without one they use `$MESHTASTIC_MCP_MESHMAP_DB`, then `/var/lib/meshtasticd/meshmap.db`.
 `doctor` reports whether that database is readable and its schema version.
 
-The database must be schema version 1 (`PRAGMA user_version`); any other version is refused.
-A version 2 or 3 database comes from a pre-release MeshMap build: stop meshtasticd, move the
+The database must be schema version 1 or 2 (`PRAGMA user_version`). meshtasticd migrates a v1
+file to v2 in place, adding `fei_hz`. A version 2 database without `rx_frame.fei_hz`, or a
+version 3, comes from a pre-release MeshMap build and is refused: stop meshtasticd, move the
 file aside and start meshtasticd again to collect a fresh one. Until meshtasticd writes its
 first `session` row, our own node, our own echoes and airtime are unknown, every `self` flag
 is false, and each result's `notes` says so.
@@ -644,8 +647,8 @@ Parameters: `match_window_s` (default 60, CLI `--match-window-s`), `max_error_fr
 
 | Table | Rows |
 | --- | --- |
-| `rx_frame` | One per copy heard: `rx_time_ms`, sender, destination, packet id, channel hash, `hop_start`, `hop_limit`, `relay_byte`, `next_hop_byte` (null for pre-2.3 senders), transport, `snr`, `rssi` (LoRa only), `size` (bytes after the 16-byte header), `airtime_ms` (as the radio timed it; null when unknown or not LoRa), `cr` (the x of coding rate 4/x from its LoRa header, 5-8; null when unknown or not LoRa; absent from older databases), `portnum`, `decoded` (0 no channel, 1 decoded, 2 decode failed), `payload` (the encrypted bytes after the header, as received; null on older rows). `our_action` is not written yet. |
-| `rx_corrupt` | One per frame that failed the LoRa CRC: `rx_time_ms`, `size` (the whole frame, header included), `snr`, `rssi`, `airtime_ms`, `error` (RadioLib state), `header_valid` (1: the LoRa PHY header's CRC passed, so the length is right; it says nothing about the 16-byte mesh header, which is payload to the PHY. 0: PHY header error. Null unknown), `raw` (the whole frame as read; null when `header_valid` is 0). Absent from databases written before MeshMap kept CRC-failed frames. |
+| `rx_frame` | One per copy heard: `rx_time_ms`, sender, destination, packet id, channel hash, `hop_start`, `hop_limit`, `relay_byte`, `next_hop_byte` (null for pre-2.3 senders), transport, `snr`, `rssi` (LoRa only), `size` (bytes after the 16-byte header), `airtime_ms` (as the radio timed it; null when unknown or not LoRa), `cr` (the x of coding rate 4/x from its LoRa header, 5-8; null when unknown or not LoRa; absent from older databases), `portnum`, `decoded` (0 no channel, 1 decoded, 2 decode failed), `payload` (the encrypted bytes after the header, as received; null on older rows), `fei_hz` (v2: the radio's frequency error estimate for the frame in Hz, SX126x only; null when unknown, and on v1 or recorded databases). `our_action` is not written yet. |
+| `rx_corrupt` | One per frame that failed the LoRa CRC: `rx_time_ms`, `size` (the whole frame, header included), `snr`, `rssi`, `airtime_ms`, `error` (RadioLib state), `header_valid` (1: the LoRa PHY header's CRC passed, so the length is right; it says nothing about the 16-byte mesh header, which is payload to the PHY. 0: PHY header error. Null unknown), `raw` (the whole frame as read; null when `header_valid` is 0), `fei_hz` (v2, as in `rx_frame`). Absent from databases written before MeshMap kept CRC-failed frames. |
 | `node` | One per sender: first and last heard (epoch s), role and hardware model from NODEINFO. |
 | `position` | One per decoded POSITION_APP packet (not per copy), keyed by (`nodenum`, `packet_id`), from the first copy heard: `rx_time_ms`, `pos_time` (the sender's fix time, s), `latitude_i` / `longitude_i` (1e-7 degree), `altitude` (m MSL), `precision_bits`, `location_source` (LocSource), `ground_speed` (m/s); null when the sender left them unset. Packets with no coordinates are not stored. |
 | `remote_report` | TRACEROUTE, NEIGHBORINFO, TELEMETRY and ROUTING payloads, once per copy, with `request_id`. |

@@ -335,8 +335,8 @@ def _sdk_cli_check() -> Check:
 
 
 def _meshmap_check() -> Check:
-    """MeshMap analysis (`meshmap_*` tools): needs a meshtasticd MeshMap database (schema v1)
-    this user can read, at $MESHTASTIC_MCP_MESHMAP_DB or /var/lib/meshtasticd/meshmap.db.
+    """MeshMap analysis (`meshmap_*` tools): needs a meshtasticd MeshMap database (schema v1
+    or v2) this user can read, at $MESHTASTIC_MCP_MESHMAP_DB or /var/lib/meshtasticd/meshmap.db.
     """
     from . import meshmap
 

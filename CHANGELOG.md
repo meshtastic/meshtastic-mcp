@@ -6,6 +6,10 @@ All notable changes are documented here. Format loosely follows
 ## [Unreleased]
 
 ### Added
+- **MeshMap schema v2** - the `meshmap_*` tools read schema v2 databases, which add `fei_hz`
+  (the radio's frequency error estimate per frame) to `rx_frame` and `rx_corrupt`, as well as
+  v1. A v2 file without `fei_hz` (a pre-release build) is still refused. The recorder writes
+  v2 and migrates a v1 file it appends to.
 - **MeshMap recording from any node** - `meshmap_record_start`, `meshmap_record_status`,
   `meshmap_record_stop` and `meshtastic-mcp meshmap record` subscribe to a node's receive
   reports (`ToRadio.rx_report_subscription`) over serial or TCP and write a MeshMap schema v1

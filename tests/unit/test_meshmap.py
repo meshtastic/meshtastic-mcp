@@ -1514,14 +1514,39 @@ def test_empty_session_and_nodedb_tables_read_as_empty(tmp_path) -> None:
     assert (s["sessions"], r["relays"]) == ([], [])
 
 
-@pytest.mark.parametrize("version", [2, 3, 4])
-def test_only_schema_v1_opens_and_pre_release_versions_are_refused(nodedb_db, version) -> None:
+def _to_v2(path) -> None:
+    conn = sqlite3.connect(path)
+    conn.executescript((SCHEMA_DIR / "migration_v2.sql").read_text())
+    conn.execute("PRAGMA user_version=2")
+    conn.commit()
+    conn.close()
+
+
+def test_schema_v2_opens_and_merges_with_v1(nodedb_db, tmp_path) -> None:
+    """Guards schema v2 (fei_hz): meshtasticd migrates its file in place, so a reader that
+    still demanded v1 would refuse every database from a current build. v1 files keep
+    opening, and a merge of both reads as v2 with fei_hz NULL for the v1 rows."""
+    v1 = tmp_path / "v1.db"
+    v1.write_bytes(nodedb_db.read_bytes())
+    _to_v2(nodedb_db)
     with meshmap.open_db(nodedb_db) as db:
+        assert (db.version, db.has_fei) == (2, True)
         assert db.summary()["tables"]["nodedb"] == len(NODEDB)
+    with meshmap.open_db(v1) as db:
+        assert (db.version, db.has_fei) == (1, False)
+    with meshmap.open_merged([v1, nodedb_db]) as db:
+        assert (db.version, db.has_fei) == (2, True)
+
+
+@pytest.mark.parametrize("version", [2, 3, 4])
+def test_pre_release_versions_are_refused(nodedb_db, version) -> None:
+    """Guards against misreading a pre-release file: a MeshMap build before the schema was
+    collapsed to v1 wrote v2 and v3 with other columns, so v2 opens only with fei_hz and
+    anything newer than v2 is refused."""
     conn = sqlite3.connect(nodedb_db)
     conn.execute(f"PRAGMA user_version={version}")
     conn.close()
-    with pytest.raises(meshmap.MeshMapError, match=f"schema v{version};.*pre-release"):
+    with pytest.raises(meshmap.MeshMapError, match=f"schema v{version}.*pre-release"):
         meshmap.open_db(nodedb_db)
 
 

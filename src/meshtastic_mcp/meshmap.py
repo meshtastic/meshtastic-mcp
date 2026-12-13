@@ -33,7 +33,10 @@ DB_ENV = "MESHTASTIC_MCP_MESHMAP_DB"
 DEFAULT_DB = Path("/var/lib/meshtasticd/meshmap.db")
 DB_FILENAME = "meshmap.db"
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # the newest meshtasticd writes; v1 still reads (it lacks fei_hz)
+# The column each version adds to rx_frame. A pre-release MeshMap build used v2 and v3 for
+# other schemas, so a v2 file without fei_hz is one of those.
+SCHEMA_MARKERS = {1: None, 2: "fei_hz"}
 BUSY_TIMEOUT_S = 5.0
 ANALYSIS_TIME_LIMIT_S = 30.0
 QUERY_TIME_LIMIT_S = 10.0
@@ -299,11 +302,18 @@ def _schema_version(conn: sqlite3.Connection, path: Path) -> int:
             f"{path} is not a meshmap database (user_version {version}, "
             f"{'no rx_frame table' if 'rx_frame' not in tables else 'no schema version'})"
         )
-    if version != SCHEMA_VERSION:
+    marker = SCHEMA_MARKERS.get(version, "")
+    if marker:
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(rx_frame)")}
+        if marker not in columns:
+            marker = ""
+    if marker == "":
         raise SchemaVersionError(
-            f"{path} has meshmap schema v{version}; this meshtastic-mcp reads only "
-            f"v{SCHEMA_VERSION}. A v2 or v3 database comes from a pre-release MeshMap build: move "
-            "it aside and let meshtasticd collect a fresh one. Otherwise upgrade meshtastic-mcp"
+            f"{path} has meshmap schema v{version}"
+            f"{' without rx_frame.fei_hz' if version == 2 else ''}; this meshtastic-mcp reads"
+            f" v1 and v2. A v2 without fei_hz, or a v3, comes from a pre-release MeshMap build:"
+            " move it aside and let meshtasticd collect a fresh one. Otherwise upgrade"
+            " meshtastic-mcp"
         )
     return version
 
@@ -405,12 +415,13 @@ def open_merged(dbs: Iterable[str | os.PathLike[str]]) -> MeshMap:
                         rows.setdefault(row, row)
             marks = ", ".join("?" * len(widest))
             mem.executemany(f"INSERT INTO {table} VALUES ({marks})", rows.values())
-        mem.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        version = max(m.version for m in opened)  # the union holds the newest file's columns
+        mem.execute(f"PRAGMA user_version={version}")
         mem.commit()
         mem.execute("PRAGMA query_only=ON")
         mem.set_authorizer(_authorize)
         mem.row_factory = sqlite3.Row
-        merged = MeshMap(mem, opened[0].path, SCHEMA_VERSION)
+        merged = MeshMap(mem, opened[0].path, version)
         merged.label = " + ".join(str(m.path) for m in opened)
         merged.sources = [m.span() for m in opened]
     finally:
@@ -1220,6 +1231,8 @@ class MeshMap:
         self.has_payload = "payload" in frame_columns
         # rx_frame.cr, the coding rate each LoRa copy's header carried, came after payload.
         self.cr_column = "cr" if "cr" in frame_columns else "NULL AS cr"
+        # Schema v2: the chip's frequency error estimate per frame, in both frame tables.
+        self.has_fei = "fei_hz" in frame_columns
         # Positions: the position table as MeshMap writes it, and NodeDB's stored positions.
         self.has_positions = "position" in self.tables and any(
             r[1] == "packet_id" for r in self._rows("PRAGMA table_info(position)")

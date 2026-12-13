@@ -1,6 +1,6 @@
 -- SPDX-FileCopyrightText: Meshtastic contributors
 -- SPDX-License-Identifier: GPL-3.0-only
--- Copy of meshtasticd's MeshMap schema v1, the only migration (src/modules/Native/MeshMapModule.cpp, MIGRATIONS).
+-- Copy of meshtasticd's MeshMap schema v1 (src/modules/Native/MeshMapModule.cpp, MIGRATIONS[0]).
 CREATE TABLE rx_frame(
   rx_time_ms INTEGER NOT NULL,
   sender INTEGER NOT NULL,

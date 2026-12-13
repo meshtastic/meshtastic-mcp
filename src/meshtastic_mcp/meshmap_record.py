@@ -39,7 +39,7 @@ from meshtastic.protobuf import config_pb2, mesh_pb2
 
 log = logging.getLogger("meshtastic_mcp.meshmap_record")
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # meshtasticd's MeshMap schema v1 (src/modules/Native/MeshMapModule.cpp, MIGRATIONS[0]).
 SCHEMA_V1 = """
@@ -150,6 +150,14 @@ CREATE TABLE nodedb(
   precision_bits INTEGER /*NULL when NodeDB's is 0, unset*/);
 CREATE INDEX nodedb_heard ON nodedb(last_heard);
 """
+
+# v2 (MIGRATIONS[1]): the chip's frequency error estimate per frame. Receive reports carry none,
+# so a recorded file leaves it NULL.
+MIGRATION_V2 = """
+ALTER TABLE rx_frame ADD COLUMN fei_hz REAL;
+ALTER TABLE rx_corrupt ADD COLUMN fei_hz REAL;
+"""
+MIGRATIONS = (SCHEMA_V1, MIGRATION_V2)
 
 # Port numbers (portnums.proto) and other firmware constants the writer mirrors.
 ROUTING_APP = 5
@@ -289,19 +297,23 @@ class MeshMapWriter:
         self._last_session: SessionParams | None = None
 
     def _migrate(self) -> None:
+        """Bring the file to SCHEMA_VERSION one migration at a time, as meshtasticd does."""
         version = int(self.conn.execute("PRAGMA user_version").fetchone()[0])
-        if version == SCHEMA_VERSION:
-            return
         tables = self.conn.execute(
             "SELECT count(*) FROM sqlite_master WHERE type = 'table'"
         ).fetchone()[0]
-        if version != 0 or tables:
+        columns = {r[1] for r in self.conn.execute("PRAGMA table_info(rx_frame)")}
+        ours = (
+            (version == 0 and not tables) or version == 1 or (version == 2 and "fei_hz" in columns)
+        )
+        if not ours:
             self.conn.close()
             raise RecordError(
-                f"{self.path} is not an empty file or a meshmap v{SCHEMA_VERSION} database "
+                f"{self.path} is not an empty file or a meshmap v1 or v2 database "
                 f"(user_version {version}, {tables} tables); choose another path"
             )
-        self.conn.executescript(f"BEGIN;{SCHEMA_V1}PRAGMA user_version={SCHEMA_VERSION};COMMIT;")
+        for v in range(version, SCHEMA_VERSION):
+            self.conn.executescript(f"BEGIN;{MIGRATIONS[v]}PRAGMA user_version={v + 1};COMMIT;")
 
     # -- transactions --
 
