@@ -2037,9 +2037,9 @@ Destructive, open world.
 
 ESP32 only: erase the whole flash and write the factory image (bin/device-install.sh).
 
-Writes bootloader, app, OTA and LittleFS from the factory.bin, building it first if it
-is missing. Requires confirm=True, or the user's answer when the client can ask
-(always, unless `MESHTASTIC_MCP_CONFIRM=agent`). Runs as a background task where
+Writes bootloader, app, OTA and LittleFS from the factory.bin, building it first.
+Requires confirm=True, or the user's answer when the client can ask (always, unless
+`MESHTASTIC_MCP_CONFIRM=agent`). Runs as a background task where
 supported; the flash cannot be canceled mid-write, so after a cancel or timeout follow
 its `job_id` with `flash_poll`. See docs/firmware-builds.md.
 
@@ -2051,7 +2051,7 @@ Returns `{job_id, exit_code, stdout_tail, stderr_tail, duration_s, ...}`.
 | `env` | string | required | The PlatformIO env to flash. |
 | `port` | string | required | The board's serial port as `list_devices` reports it. |
 | `confirm` | boolean | `false` | `True` once the user agreed; omitted, a client that can ask prompts the human. |
-| `skip_build` | boolean | `false` | `skip_build=True` requires a prior build instead of building a missing image; it cannot combine with `userprefs`. |
+| `skip_build` | boolean | `false` | Flash the newest existing image without building; it cannot combine with `userprefs`. |
 | `userprefs` | object | `null` | `USERPREFS_*` values to bake in; forces a rebuild. |
 
 ### `esptool_chip_info`
@@ -2989,7 +2989,7 @@ Returns `{job_id, exit_code, stdout_tail, stderr_tail, duration_s, ...}`.
 | `env` | string | required | The PlatformIO env to flash. |
 | `port` | string | required | The board's serial port as `list_devices` reports it. |
 | `confirm` | boolean | `false` | `True` once the user agreed; omitted, a client that can ask prompts the human. |
-| `skip_build` | boolean | `false` | Require a prior build instead of building a missing image; it cannot combine with `userprefs`. |
+| `skip_build` | boolean | `false` | Flash the newest existing image without building; it cannot combine with `userprefs`. |
 | `userprefs` | object | `null` | `USERPREFS_*` values to bake into the firmware.bin; forces a rebuild. |
 
 ### `vanity_grind_poll`
