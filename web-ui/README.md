@@ -1,49 +1,34 @@
-# FleetSuite — web UI
+# FleetSuite web UI
 
-Vue 3 + Vite + Tailwind v4 + Pinia single-page app for the Meshtastic test
-harness (the graphical alternative to the `meshtastic-mcp-test-tui` terminal UI).
-It talks to the FastAPI backend in
-`../src/meshtastic_mcp/web` over REST + a single `/ws` WebSocket.
+The Vue 3, Vite, Tailwind v4 and Pinia single-page app for the bench control plane: devices, cameras, builds, test runs and nightly reports. It talks to the FastAPI backend in `../src/meshtastic_mcp/web` over REST and one `/ws` WebSocket. Install the backend with the `[web]` extra.
 
 ## Develop
 
 ```bash
-# from the repo root: runs the backend + this dev server together (HMR)
-./scripts/web-dev.sh
+./scripts/web-dev.sh      # from the repo root: backend and Vite dev server together, with HMR
 ```
 
-or manually:
+Or by hand, in two terminals:
 
 ```bash
-# terminal 1 — backend (from the repo root)
-.venv/bin/python -m uvicorn meshtastic_mcp.web.app:create_app \
-  --factory --port 8765 --reload
-# terminal 2 — frontend (proxies /api + /ws → :8765)
-cd web-ui && npm install && npm run dev
+.venv/bin/python -m uvicorn meshtastic_mcp.web.app:create_app --factory --port 8765 --reload
+cd web-ui && npm install && npm run dev      # proxies /api and /ws to :8765
 ```
 
-## Build (production)
+## Build
 
 ```bash
 npm run build      # emits into ../src/meshtastic_mcp/web/static (gitignored)
 ```
 
-Then `meshtastic-mcp-web` serves that build and the API on one port and opens a
-pywebview window (`--browser` to serve only).
+`meshtastic-mcp-web` then serves that build and the API on one port and opens a pywebview window; `--browser` serves only. The type check is `npx vue-tsc --noEmit`.
 
 ## Layout
 
-- `stores/` — Pinia stores. `ws.ts` owns the single WebSocket and dispatches
-  topic-tagged frames; `devices` / `cameras` / `firmware` / `tests` hydrate via
-  REST and apply live deltas.
-- `components/` — `DeviceCard` (keyed by serial → follows the device across
-  ports), `CameraFeed` (MJPEG `<img>`), `TestDashboard` (counters/tree/logs),
-  etc.
-- `api/client.ts` — thin REST wrappers (relative URLs; same build works behind
-  pywebview and the dev proxy).
+- `stores/`: Pinia stores. `ws.ts` owns the WebSocket and dispatches topic-tagged frames; the others hydrate over REST and apply live deltas.
+- `components/`: the panes and cards, for example `DeviceCard` (keyed by serial, so it follows a device across ports), `CameraFeed` and `TestDashboard`.
+- `api/client.ts`: thin REST wrappers with relative URLs, so one build works behind pywebview and the dev proxy.
 
 ## macOS camera permission
 
-`cv2.VideoCapture` inherits the launching process's TCC Camera grant. Launched
-from a terminal, the first stream prompts for permission. A packaged `.app`
-would need `NSCameraUsageDescription`.
+`cv2.VideoCapture` inherits the launching process's Camera grant. Launched from a terminal, the first stream prompts for permission.
