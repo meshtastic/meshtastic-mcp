@@ -19,7 +19,7 @@ from .. import tasks as tasks_mod
 
 # Report our package version in the MCP handshake; otherwise the SDK falls back to
 # advertising its own version (`pkg_version("mcp")`) as the server version.
-app = FastMCP("meshtastic-mcp", version=_pkg_version)
+app = FastMCP("meshtastic-mcp", version=_pkg_version, strict_input_validation=True)
 tasks_mod.install(app)
 
 

@@ -125,7 +125,8 @@ async def _run_job(
     kind: str,
     label: str,
     fn: Callable[[], dict[str, Any]],
-    poll_tool: str | None = "flash_poll",
+    poll_tool: str | None = "poll_firmware_job",
+    poll_kind: str | None = "flash",
 ) -> dict[str, Any]:
     """Run a blocking flash function as a tracked job, surfacing its failure as a tool error.
 
@@ -135,7 +136,11 @@ async def _run_job(
     """
 
     async def _announce(job_id: str) -> None:
-        follow = f", and {poll_tool}(job_id='{job_id}') follows it" if poll_tool else ""
+        if poll_tool:
+            kind_arg = f"kind='{poll_kind}', " if poll_kind else ""
+            follow = f", and {poll_tool}({kind_arg}job_id='{job_id}') follows it"
+        else:
+            follow = ""
         try:
             await ctx.info(
                 f"{kind} job {job_id} started for {label}; it keeps running if this call is "
