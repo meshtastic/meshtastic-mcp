@@ -122,18 +122,62 @@ class SchemaCompactionTransform(Transform):
 # Response sanitization & payload capping
 # ---------------------------------------------------------------------------
 
+_PRESERVE_RAW_KEYS = frozenset({"data"})
+
+
+def _json_bytes(value: Any) -> bytes:
+    return json.dumps(value, separators=(",", ":"), default=str).encode("utf-8")
+
+
+def _truncate_utf8(text: str, max_bytes: int) -> str:
+    """Truncate `text` cleanly to at most `max_bytes` UTF-8 bytes without splitting codepoints."""
+    if max_bytes <= 0:
+        return ""
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    return raw[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def _fit_json_preview(raw_text: str, max_bytes: int) -> dict[str, Any]:
+    """Build a truncated preview dict whose final JSON-encoded length is <= `max_bytes`."""
+    base: dict[str, Any] = {
+        "truncated": True,
+        "max_bytes": max_bytes,
+        "preview": "",
+        "hint": "Response exceeded size cap; narrow query window or filters.",
+    }
+    overhead = len(_json_bytes(base))
+    if overhead >= max_bytes:
+        return {"truncated": True, "max_bytes": max_bytes}
+
+    # Binary search on raw_text prefix length so JSON escaping (e.g. backslashes/quotes)
+    # is measured on the FINAL serialized payload and can never exceed `max_bytes`.
+    lo, hi = 0, min(len(raw_text), max_bytes - overhead)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        candidate = {**base, "preview": raw_text[:mid]}
+        if len(_json_bytes(candidate)) <= max_bytes:
+            lo = mid
+        else:
+            hi = mid - 1
+    return {**base, "preview": raw_text[:lo]}
+
 
 def strip_nulls(value: Any, *, preserve_top_keys: frozenset[str] = frozenset()) -> Any:
-    """Recursively remove `None` values from dicts while preserving semantic falsy values."""
+    """Recursively remove `None` values from dicts while preserving semantic falsy values,
+    explicit empty dicts (such as diff maps), and caller-owned `data` payloads.
+    """
     if isinstance(value, dict):
         out: dict[str, Any] = {}
         for k, v in value.items():
+            if k in _PRESERVE_RAW_KEYS:
+                if v is not None:
+                    out[k] = v
+                continue
             if v is None and k not in preserve_top_keys:
                 continue
-            cleaned = strip_nulls(v)
-            if isinstance(cleaned, dict) and not cleaned and k not in preserve_top_keys:
-                continue
-            out[k] = cleaned
+            out[k] = strip_nulls(v)
         return out
     if isinstance(value, list):
         return [strip_nulls(item) for item in value]
@@ -141,19 +185,37 @@ def strip_nulls(value: Any, *, preserve_top_keys: frozenset[str] = frozenset()) 
 
 
 def cap_payload(value: Any, *, max_bytes: int = MAX_RESPONSE_BYTES) -> Any:
-    """Ensure the JSON-serialized payload stays within `max_bytes`.
+    """Ensure the final serialized payload stays strictly within `max_bytes` UTF-8 bytes.
 
     Trims large lists or long strings gracefully and marks truncation with counts so an
-    agent knows to narrow filters instead of silently losing data or blowing up context.
+    agent knows to narrow filters instead of blowing up context.
     """
     cleaned = strip_nulls(value)
-    encoded = json.dumps(cleaned, separators=(",", ":"), default=str).encode("utf-8")
-    if len(encoded) <= max_bytes:
+    if isinstance(cleaned, str):
+        if len(cleaned.encode("utf-8")) <= max_bytes:
+            return cleaned
+        suffix = f"\n...[truncated to {max_bytes} bytes; narrow filters]"
+        budget = max(0, max_bytes - len(suffix.encode("utf-8")))
+        return _truncate_utf8(cleaned, budget) + suffix
+
+    if len(_json_bytes(cleaned)) <= max_bytes:
         return cleaned
 
     if isinstance(cleaned, list):
-        kept, omitted = _trim_list(cleaned, max_bytes - 256)
-        return {
+        envelope_overhead = len(
+            _json_bytes(
+                {
+                    "items": [],
+                    "truncated": True,
+                    "returned_count": len(cleaned),
+                    "total_count": len(cleaned),
+                    "omitted_count": len(cleaned),
+                    "hint": "Payload capped for context efficiency; narrow filters or lower limit.",
+                }
+            )
+        )
+        kept, omitted = _trim_list(cleaned, max(0, max_bytes - envelope_overhead))
+        res: dict[str, Any] = {
             "items": kept,
             "truncated": True,
             "returned_count": len(kept),
@@ -161,46 +223,33 @@ def cap_payload(value: Any, *, max_bytes: int = MAX_RESPONSE_BYTES) -> Any:
             "omitted_count": omitted,
             "hint": "Payload capped for context efficiency; narrow filters or lower limit.",
         }
+        if len(_json_bytes(res)) <= max_bytes:
+            return res
+        return _fit_json_preview(_json_bytes(cleaned).decode("utf-8"), max_bytes)
 
     if isinstance(cleaned, dict):
         trimmed = dict(cleaned)
-        # First trim the largest list/string values inside the dict.
         for key in sorted(
             trimmed.keys(),
-            key=lambda k: len(json.dumps(trimmed[k], separators=(",", ":"), default=str)),
+            key=lambda k: len(_json_bytes(trimmed[k])),
             reverse=True,
         ):
             val = trimmed[key]
-            if isinstance(val, list) and len(val) > 1:
-                budget = max(2048, max_bytes // 2)
+            if isinstance(val, list) and val:
+                budget = max(0, min(max_bytes // 2, max_bytes - 512))
                 kept, omitted = _trim_list(val, budget)
                 if omitted > 0:
                     trimmed[key] = kept
                     trimmed["truncated"] = True
                     trimmed[f"{key}_total"] = len(val)
                     trimmed[f"{key}_omitted"] = omitted
-            elif isinstance(val, str) and len(val) > _MAX_STRING_CHARS:
-                trimmed[key] = val[:_MAX_STRING_CHARS] + "...[truncated]"
+            elif isinstance(val, str) and len(val.encode("utf-8")) > _MAX_STRING_CHARS:
+                trimmed[key] = _truncate_utf8(val, _MAX_STRING_CHARS) + "...[truncated]"
                 trimmed["truncated"] = True
-            cur = json.dumps(trimmed, separators=(",", ":"), default=str).encode("utf-8")
-            if len(cur) <= max_bytes:
+            if len(_json_bytes(trimmed)) <= max_bytes:
                 return trimmed
 
-        # Final hard cap fallback if still oversized.
-        raw_text = json.dumps(trimmed, separators=(",", ":"), default=str)
-        preview = raw_text[: max(512, max_bytes - 256)]
-        return {
-            "truncated": True,
-            "max_bytes": max_bytes,
-            "preview": preview,
-            "hint": "Response exceeded size cap; narrow query window or filters.",
-        }
-
-    if isinstance(cleaned, str):
-        return (
-            cleaned[: max(512, max_bytes - 128)]
-            + f"\n...[truncated to {max_bytes} bytes; narrow filters]"
-        )
+        return _fit_json_preview(_json_bytes(trimmed).decode("utf-8"), max_bytes)
 
     return cleaned
 
@@ -209,8 +258,8 @@ def _trim_list(items: list[Any], budget_bytes: int) -> tuple[list[Any], int]:
     kept: list[Any] = []
     used = 2  # []
     for item in items:
-        item_bytes = len(json.dumps(item, separators=(",", ":"), default=str).encode("utf-8")) + 1
-        if used + item_bytes > budget_bytes and kept:
+        item_bytes = len(_json_bytes(item)) + (1 if kept else 0)
+        if used + item_bytes > budget_bytes:
             break
         kept.append(item)
         used += item_bytes

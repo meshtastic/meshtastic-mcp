@@ -26,21 +26,25 @@ in both apps, and picking a colour is just a pattern over the id.
 
 | Tool | Needs | What it does |
 |---|---|---|
-| `vanity_preview` | — | What node id + colour a private key produces. No device, no GPU. |
-| `vanity_grind_start` | `mvgrind` | Launch a grind in the background, get a `job_id`. |
-| `vanity_grind_poll` | `mvgrind` | Status, progress, and any verified hits so far. |
-| `vanity_grind_stop` | `mvgrind` | Stop a grind; keep what it already found. |
-| `vanity_apply` | — | Write a key to a device, moving it to the matching NodeNum. |
+| `preview_vanity_identity` | — | Preview derived node id + colour from a local `key_file`, or poll a grind `job_id` (private keys stay on disk). |
+| `start_vanity_grind` | `mvgrind` | Launch a grind in the background, get a `job_id`. |
+| `stop_vanity_grind` | `mvgrind` | Stop a grind; keep what it already found. |
+| `apply_vanity_identity` | — | Write a key from a `job_id` + `hit_index` or local `key_file` to a device, moving it to the matching NodeNum. |
 
-Grinding is capability-gated on the binary; preview and apply are **core** — a
-key ground on a friend's GPU is still inspectable and applicable here.
+Grinding is capability-gated on the binary; preview and apply register under the `rf` toolset so a
+key ground on a friend's GPU is still inspectable and applicable via `key_file` without passing
+raw private keys in MCP tool arguments.
 
 ## A worked run
 
 ```python
-vanity_grind_start(color="crimson", tol=6)  # -> {"job_id": "ea27…"}
-vanity_grind_poll("ea27…")  # -> hits[0].node_id "!19d70f3f", verified true
-vanity_apply(private_key=hits[0]["private_key_hex"], port="/dev/ttyUSB0", confirm=True)
+start_vanity_grind(color="crimson", tol=6)  # -> {"job_id": "ea27…"}
+preview_vanity_identity(
+    job_id="ea27…"
+)  # -> hits[0].node_id "!19d70f3f", verified true (no secret echoed)
+apply_vanity_identity(job_id="ea27…", hit_index=0, port="/dev/ttyUSB0", confirm=True)
+# or from a local 0600 key file:
+# apply_vanity_identity(key_file="/path/to/key.txt", port="/dev/ttyUSB0", confirm=True)
 # -> {"changed": true, "node_id": "!19d70f3f", "verified": true}
 ```
 

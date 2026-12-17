@@ -11,11 +11,49 @@ from typing import Any, cast
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
 
-from .. import ble_sniffer, rf_oracle, vanity
+from .. import ble_sniffer, jobs, rf_oracle, vanity
 from .. import confirm as confirm_mod
 from .. import pa_sweep as pa_sweep_mod
 from ._app import app, ble_sniffer_tool, sdr_tool, vanity_tool
 from ._shared import _off_loop
+
+_PUBLIC_HIT_FIELDS = frozenset(
+    {
+        "node_id",
+        "node_num",
+        "public_key_hex",
+        "public_key_b64",
+        "color",
+        "clamped",
+        "verified",
+        "reported_node_id",
+    }
+)
+
+
+def _extract_hit_key(hit: dict[str, Any]) -> str:
+    key = hit.get("private_key_hex") or hit.get("private_key_b64") or hit.get("private_key")
+    if not key:
+        raise ToolError("Vanity hit record does not contain key material.")
+    return str(key)
+
+
+def _sanitize_vanity_job(result: dict[str, Any]) -> dict[str, Any]:
+    """Strip private keys and raw grinder log tails from vanity job responses."""
+    out = {k: v for k, v in result.items() if k != "log_tail"}
+    if isinstance(out.get("hits"), list):
+        out["hits"] = [
+            {k: v for k, v in h.items() if k in _PUBLIC_HIT_FIELDS}
+            for h in out["hits"]
+            if isinstance(h, dict)
+        ]
+    return out
+
+
+def _require_job_kind(job_id: str, expected_kind: str) -> None:
+    state = jobs.state_of(job_id)
+    if state is not None and state.get("kind") != expected_kind:
+        raise ToolError(f"Unknown {expected_kind} job_id {job_id!r}")
 
 
 def _load_vanity_key(*, key_file: str | None, job_id: str | None, hit_index: int) -> str:
@@ -30,17 +68,20 @@ def _load_vanity_key(*, key_file: str | None, job_id: str | None, hit_index: int
         if hits:
             if hit_index < 0 or hit_index >= len(hits):
                 raise ToolError(f"hit_index {hit_index} out of range (0..{len(hits) - 1})")
-            return str(hits[hit_index]["private_key"])
+            return _extract_hit_key(hits[hit_index])
         # Plain single-key file (hex or base64)
-        text = path.read_text(encoding="utf-8").strip().splitlines()[0].strip()
-        return text
-    poll = vanity.grind_poll(job_id or "", tail_lines=1)
+        lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        if not lines:
+            raise ToolError(f"Key file {path} is empty or contains no key material.")
+        return lines[0]
+    _require_job_kind(job_id or "", "vanity-grinds")
+    poll = vanity.grind_poll(job_id or "", tail_lines=0)
     hits = poll.get("hits") or []
     if not hits:
         raise ToolError(f"No hits found yet for grind job {job_id!r}")
     if hit_index < 0 or hit_index >= len(hits):
         raise ToolError(f"hit_index {hit_index} out of range (0..{len(hits) - 1})")
-    return str(hits[hit_index]["private_key"])
+    return _extract_hit_key(hits[hit_index])
 
 
 # ---------- RF reads -------------------------------------------------------
@@ -78,6 +119,7 @@ def get_ble_sniffer_status(
 ) -> dict[str, Any]:
     """Check BLE sniffer readiness, or pass `job_id` to poll an active capture's advertisers."""
     if job_id is not None:
+        _require_job_kind(job_id, ble_sniffer._JOB_KIND)
         return ble_sniffer.capture_poll(
             job_id, tail_lines=tail_lines, max_advertisers=max_advertisers
         )
@@ -96,20 +138,11 @@ def preview_vanity_identity(
     Never echoes raw private keys; pass `key_file` or `job_id` to `apply_vanity_identity`.
     """
     if job_id is not None and key_file is None:
-        poll = dict(vanity.grind_poll(job_id, tail_lines=tail_lines))
-        if isinstance(poll.get("hits"), list):
-            poll["hits"] = [
-                {k: v for k, v in h.items() if k != "private_key"}
-                for h in poll["hits"]
-                if isinstance(h, dict)
-            ]
-        return poll
+        _require_job_kind(job_id, "vanity-grinds")
+        return _sanitize_vanity_job(dict(vanity.grind_poll(job_id, tail_lines=tail_lines)))
     key = _load_vanity_key(key_file=key_file, job_id=job_id, hit_index=hit_index)
     desc = dict(vanity.describe_key(key))
-    desc.pop("private_key", None)
-    desc.pop("private_key_b64", None)
-    desc.pop("private_key_hex", None)
-    return desc
+    return {k: v for k, v in desc.items() if k in _PUBLIC_HIT_FIELDS}
 
 
 # ---------- RF writes ------------------------------------------------------
@@ -256,14 +289,8 @@ def start_vanity_grind(
 @vanity_tool()
 def stop_vanity_grind(job_id: str) -> dict[str, Any]:
     """Stop a running GPU vanity grind job."""
-    out = dict(vanity.grind_stop(job_id))
-    if isinstance(out.get("hits"), list):
-        out["hits"] = [
-            {k: v for k, v in h.items() if k != "private_key"}
-            for h in out["hits"]
-            if isinstance(h, dict)
-        ]
-    return out
+    _require_job_kind(job_id, "vanity-grinds")
+    return _sanitize_vanity_job(dict(vanity.grind_stop(job_id)))
 
 
 @app.tool()
@@ -282,9 +309,11 @@ async def apply_vanity_identity(
     Irreversibly changes NodeNum/keys and reboots the board; requires `confirm=True`.
     """
     key = _load_vanity_key(key_file=key_file, job_id=job_id, hit_index=hit_index)
+    desc = vanity.describe_key(key)
+    pub_id = f"{desc['node_id']} (pubkey {desc['public_key_b64']})"
     pending = await confirm_mod.gate(
         ctx,
-        f"replace the identity (NodeNum and keys) of the node on {port or 'the default port'}",
+        f"replace the identity of {port or 'the default port'} with {pub_id}",
         confirm,
         irreversible=True,
     )

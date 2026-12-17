@@ -40,7 +40,7 @@ def test_every_registered_tool_is_annotated(server):
 
 def test_destructive_core_tools_carry_destructive_hint(server):
     tools = _tools(server)
-    for name in ("control_device_power", "export_recorder"):
+    for name in ("control_device_power", "export_recorder", "save_config_snapshot"):
         assert name in tools
         ann = tools[name].annotations
         assert ann.destructive_hint is True
@@ -51,7 +51,6 @@ def test_non_destructive_writes_are_not_marked_destructive(server):
     tools = _tools(server)
     for name in (
         "set_config",
-        "save_config_snapshot",
         "manage_recorder",
         "mark_recorder_event",
         "send_text",

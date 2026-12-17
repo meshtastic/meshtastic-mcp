@@ -25,9 +25,12 @@ def list_discord_channels(
     refresh: bool = False,
     include_unreadable: bool = False,
     include_status: bool = False,
+    status_only: bool = False,
 ) -> dict[str, Any]:
-    """List readable Discord channels and active threads (`include_status=True` for bridge info)."""
+    """List readable Discord channels and active threads (`status_only=True` skips guild lookup)."""
     client = _discord()
+    if status_only:
+        return discord_mod.status(client)
     chans = client.channels(refresh=refresh, include_unreadable=include_unreadable)
     out: dict[str, Any] = {
         "count": len(chans),

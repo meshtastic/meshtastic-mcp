@@ -299,7 +299,6 @@ _READ_ONLY: set[str] = {
 _NON_DESTRUCTIVE_WRITES: set[str] = {
     # core
     "set_config",
-    "save_config_snapshot",
     "send_text",
     "manage_recorder",
     "mark_recorder_event",
@@ -350,6 +349,7 @@ _DESTRUCTIVE: set[str] = {
     # core
     "control_device_power",
     "export_recorder",
+    "save_config_snapshot",
     # hardware
     "control_usb_power",
     "trigger_bootloader",
@@ -373,7 +373,6 @@ _DESTRUCTIVE: set[str] = {
 
 _IDEMPOTENT_WRITES: set[str] = {
     "set_config",
-    "save_config_snapshot",
     "manage_recorder",
     "set_userprefs",
     "measure_tx_power",
@@ -636,7 +635,7 @@ def inbound_loop() -> str:
     """Drive the device->app inbound loop and report a verdict."""
     return (
         "Run the inbound (device->app) e2e loop. Read meshtastic://e2e/loop-inbound and "
-        "meshtastic://e2e/harness first. Emit `LOOP inbound PASS|FAIL marker=... latency=...`."
+        "meshtastic://e2e/harness first. Emit `LOOP inbound PASS|FAIL token=... latency=...`."
     )
 
 
@@ -645,7 +644,9 @@ def compare_firmware(ref_a: str = "", ref_b: str = "") -> str:
     """Assess app-facing behavioral delta between two firmware refs."""
     return (
         f"Compare firmware {ref_a or '<ref A>'} vs {ref_b or '<ref B>'} for app-facing impact:\n"
-        "1. Build each ref and run inbound/outbound/node-sync loops against the same app build.\n"
-        "2. Diff protobuf/config/packet fields, latency, and any PASS<->FAIL flip.\n"
-        "3. Report a per-loop verdict table and flag breaking changes."
+        "1. Build each: `scripts/build_meshtasticd.sh --env native-macos --ref <ref>` (records "
+        "the resolved sha), or use the CI `firmware_ref` input.\n"
+        "2. Run inbound/outbound/node-sync loops against the same pinned app build.\n"
+        "3. Diff protobuf/config/packet fields, latency, and any PASS<->FAIL flip.\n"
+        "4. Report a per-loop verdict table, both resolved shas, and any breaking changes."
     )

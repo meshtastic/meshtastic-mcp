@@ -67,6 +67,23 @@ def test_scoped_multi_tokens_load_and_verify() -> None:
     assert asyncio.run(v.verify_token("z" * 40)) is None
 
 
+@pytest.mark.parametrize("bad_scopes", [False, 0, "", {}])
+def test_malformed_falsy_scopes_are_rejected(bad_scopes) -> None:
+    raw = json.dumps([{"token": GOOD, "scopes": bad_scopes}])
+    with pytest.raises(serve.TokenConfigError, match="scopes"):
+        serve.load_tokens({serve.TOKENS_ENV: raw})
+
+
+def test_duplicate_tokens_and_unknown_toolset_scopes_are_rejected() -> None:
+    dup = json.dumps([{"token": GOOD, "scopes": ["read_only"]}, {"token": GOOD, "scopes": []}])
+    with pytest.raises(serve.TokenConfigError, match="duplicates"):
+        serve.load_tokens({serve.TOKENS_ENV: dup})
+
+    bad_scope = json.dumps([{"token": GOOD, "scopes": ["toolset:replaay"]}])
+    with pytest.raises(serve.TokenConfigError, match="unknown toolset scope"):
+        serve.load_tokens({serve.TOKENS_ENV: bad_scope})
+
+
 def test_serving_removes_the_token_from_the_environment(monkeypatch) -> None:
     import sys
     import types

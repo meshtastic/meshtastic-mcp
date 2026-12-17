@@ -510,6 +510,7 @@ def _build_e2e_cases(server, monkeypatch, tmp_path: Path) -> dict[str, tuple[dic
     )
 
     # Android
+    from meshtastic_mcp.emulator import atak as atak_mod
     from meshtastic_mcp.emulator import avd
 
     monkeypatch.setattr(avd, "docs_search", lambda q: "kb://doc")
@@ -524,6 +525,7 @@ def _build_e2e_cases(server, monkeypatch, tmp_path: Path) -> dict[str, tuple[dic
     monkeypatch.setattr(avd, "screenshot", lambda p, **k: Path(p).write_bytes(b"\x89PNG"))
     monkeypatch.setattr(avd, "tap", lambda x, y, serial=None: None)
     monkeypatch.setattr(avd, "clear_logcat", lambda serial=None: None)
+    monkeypatch.setattr(atak_mod, "share_item", lambda serial, name: {"shared": True, "name": name})
     monkeypatch.setattr(android_tools, "_ATAK_FLEET", None)
 
     # Discord
@@ -861,12 +863,222 @@ def test_response_size_cap_and_null_stripping(server, monkeypatch) -> None:
 
     assert res.is_error is False
     raw_text = res.content[0].text
-    assert len(raw_text.encode("utf-8")) <= mcp_guards.MAX_RESPONSE_BYTES + 512
+    assert len(raw_text.encode("utf-8")) <= mcp_guards.MAX_RESPONSE_BYTES
     parsed = json.loads(raw_text)
     assert parsed.get("truncated") is True
     # Ensure null fields were stripped inside kept nodes
     first_node = parsed["nodes"][0]
     assert "position" not in first_node and "snr" not in first_node
+
+
+def test_unknown_toolset_token_scope_leaves_empty_ceiling(server, monkeypatch) -> None:
+    """A token with an unrecognized `toolset:` scope must never bypass authorization."""
+    bad_token = AccessToken(token="z" * 40, client_id="typo", scopes=["toolset:replaay"])
+    monkeypatch.setattr(toolsets, "get_access_token", lambda: bad_token)
+    monkeypatch.setattr(
+        toolsets,
+        "get_http_request",
+        lambda: SimpleNamespace(query_params={"toolsets": "all"}),
+    )
+    saved = _set_scope(server, {})
+    try:
+        assert _list_wire_tools(server.app) == []
+        assert _call(server.app, "list_devices", {}).is_error is True
+        assert _call(server.app, "get_replay_status", {}).is_error is True
+    finally:
+        _restore_scope(server, saved)
+
+
+def test_cap_payload_strict_bytes_and_preserves_empty_dicts_and_marker_data() -> None:
+    # 1. Escaping bomb: 12,000 backslashes must never exceed max_bytes after final JSON encoding
+    bomb = {"events": [{"ts": 1.0, "data": {"sample": "\\" * 12_000}}]}
+    capped_bomb = mcp_guards.cap_payload(bomb, max_bytes=4096)
+    assert len(json.dumps(capped_bomb, separators=(",", ":")).encode("utf-8")) <= 4096
+
+    # 2. Oversized first list item must not bypass cap
+    huge_list = [{"blob": "x" * 10_000}, {"blob": "small"}]
+    capped_list = mcp_guards.cap_payload(huge_list, max_bytes=2048)
+    assert len(json.dumps(capped_list, separators=(",", ":")).encode("utf-8")) <= 2048
+
+    # 3. Multibyte UTF-8 plain text capped by UTF-8 bytes
+    capped_str = mcp_guards.cap_payload("€" * 5000, max_bytes=1024)
+    assert isinstance(capped_str, str)
+    assert len(capped_str.encode("utf-8")) <= 1024
+
+    # 4. Empty change maps and caller-owned marker `data` nulls are preserved
+    diff_res = mcp_guards.strip_nulls(
+        {"changed": {}, "added": {}, "removed": {}, "identical": True, "unused": None}
+    )
+    assert diff_res == {"changed": {}, "added": {}, "removed": {}, "identical": True}
+
+    marker_res = mcp_guards.strip_nulls(
+        {"label": "m", "note": None, "data": {"reading": None, "valid": False}}
+    )
+    assert "note" not in marker_res
+    assert marker_res["data"] == {"reading": None, "valid": False}
+
+
+def test_vanity_key_containment_and_ble_job_kind_isolation(server, monkeypatch, tmp_path) -> None:
+    from fastmcp.exceptions import ToolError
+
+    from meshtastic_mcp import jobs, vanity
+
+    sk_hex = "40" + "11" * 30 + "40"
+    desc = vanity.describe_key(sk_hex)
+    fake_hit = {
+        **desc,
+        "private_key_hex": sk_hex,
+        "private_key_b64": "fake-b64-secret",
+        "verified": True,
+    }
+    monkeypatch.setattr(
+        vanity,
+        "grind_poll",
+        lambda jid, tail_lines=12: {
+            "job_id": jid,
+            "status": "done",
+            "hits": [fake_hit],
+            "log_tail": [f"private_key_hex={sk_hex}"],
+        },
+    )
+    monkeypatch.setattr(
+        vanity,
+        "grind_stop",
+        lambda jid: {
+            "job_id": jid,
+            "stopped": True,
+            "hits": [fake_hit],
+            "log_tail": [f"private_key_hex={sk_hex}"],
+        },
+    )
+    monkeypatch.setattr(jobs, "state_of", lambda jid: {"kind": "vanity-grinds"})
+
+    # Preview and stop must strip private_key_hex, private_key_b64, and log_tail
+    prev = server.preview_vanity_identity(job_id="v1")
+    assert "log_tail" not in prev
+    assert "private_key_hex" not in prev["hits"][0]
+    assert "private_key_b64" not in prev["hits"][0]
+    assert prev["hits"][0]["node_id"] == desc["node_id"]
+
+    stopped = server.stop_vanity_grind("v1")
+    assert "log_tail" not in stopped
+    assert "private_key_hex" not in stopped["hits"][0]
+
+    # apply_vanity_identity loads private_key_hex from grind hit without KeyError
+    # and binds confirmation to the derived public node_id/public_key_b64 (never the secret)
+    applied: list[str] = []
+    seen_gates: list[str] = []
+    monkeypatch.setattr(
+        vanity,
+        "apply_key",
+        lambda **k: applied.append(k["private_key"]) or {"ok": True},
+    )
+    from meshtastic_mcp import confirm as confirm_mod
+
+    async def fake_gate(_ctx, action: str, _confirm: bool = False, **_kwargs) -> None:
+        seen_gates.append(action)
+
+    monkeypatch.setattr(confirm_mod, "gate", fake_gate)
+    asyncio.run(server.apply_vanity_identity(None, job_id="v1", confirm=True))  # type: ignore[arg-type]
+    assert applied == [sk_hex]
+    assert desc["node_id"] in seen_gates[-1]
+    assert desc["public_key_b64"] in seen_gates[-1]
+    assert sk_hex not in seen_gates[-1]
+
+    # Swapping a key file changes the confirmation binding
+    key_file = tmp_path / "swap.key"
+    key_file.write_text(f"{sk_hex}\n", encoding="utf-8")
+    asyncio.run(server.apply_vanity_identity(None, key_file=str(key_file), confirm=True))  # type: ignore[arg-type]
+    sk_hex_2 = "40" + "22" * 30 + "40"
+    desc_2 = vanity.describe_key(sk_hex_2)
+    key_file.write_text(f"{sk_hex_2}\n", encoding="utf-8")
+    asyncio.run(server.apply_vanity_identity(None, key_file=str(key_file), confirm=True))  # type: ignore[arg-type]
+    assert desc["node_id"] in seen_gates[-2]
+    assert desc_2["node_id"] in seen_gates[-1]
+    assert seen_gates[-1] != seen_gates[-2]
+
+    # Empty key file must raise ToolError (not IndexError)
+    empty = tmp_path / "empty.key"
+    empty.write_text("   \n", encoding="utf-8")
+    with pytest.raises(ToolError, match="empty"):
+        server.preview_vanity_identity(key_file=str(empty))
+
+    # BLE status must reject non-BLE job kinds (e.g., vanity-grinds)
+    with pytest.raises(ToolError, match="Unknown ble-captures job_id"):
+        server.get_ble_sniffer_status(job_id="v1")
+
+
+def test_firmware_rejects_dropped_build_flags_and_core_coerces_bool_strings(
+    server, monkeypatch
+) -> None:
+    from fastmcp.exceptions import ToolError
+
+    # flash_firmware must reject build_flags for erase/update modes
+    with pytest.raises(ToolError, match="build_flags"):
+        asyncio.run(
+            server.flash_firmware(
+                None,  # type: ignore[arg-type]
+                env="tbeam",
+                port="/dev/ttyFAKE0",
+                mode="update",
+                build_flags={"DEBUG_HEAP": 1},
+                confirm=True,
+            )
+        )
+
+    # set_config must coerce "false" -> False (not bool("false") == True)
+    seen: list[bool] = []
+    monkeypatch.setattr(
+        server.admin,
+        "set_debug_log_api",
+        lambda enabled, port=None: (
+            seen.append(enabled) or {"ok": True, "debug_log_api_enabled": enabled}
+        ),
+    )
+    out = server.set_config("security.debug_log_api_enabled", "false")
+    assert seen == [False] and out["debug_log_api_enabled"] is False
+
+
+def test_replay_validates_options_and_forwards_traceroute_fields(server, monkeypatch) -> None:
+    from fastmcp.exceptions import ToolError
+
+    with pytest.raises(ToolError, match="hold"):
+        server.start_replay(options={"hold": "false"})
+    with pytest.raises(ToolError, match="clock_anchor"):
+        server.start_replay(options={"clock_anchor": "not-an-int"})
+
+    captured: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "meshtastic_mcp.tools.replay.replay_build.from_kind",
+        lambda kind, args, from_node, to_node: (
+            captured.append({"kind": kind, "args": args, "from": from_node, "to": to_node})
+            or object()
+        ),
+    )
+    monkeypatch.setattr(
+        "meshtastic_mcp.tools.replay.get_replay_manager",
+        lambda: SimpleNamespace(inject=lambda sid, pkts, **kw: {"id": sid, "queued": len(pkts)}),
+    )
+    server.inject_replay_packet(
+        "s1",
+        "traceroute",
+        payload={"destination_node": 99, "request_id": 777},
+        from_node=11,
+        to_node=22,
+    )
+    assert captured[0]["args"]["request_id"] == 777
+    assert captured[0]["to"] == 22
+
+
+def test_instructions_only_mention_confirm_for_tools_that_accept_it(server) -> None:
+    saved = _set_scope(server, {})
+    try:
+        visible = asyncio.run(server.app.list_tools())
+        instr = toolsets.build_instructions(visible)
+    finally:
+        _restore_scope(server, saved)
+    assert "`control_device_power`" in instr
+    assert "`export_recorder`" not in instr
 
 
 def test_stdio_live_handshake_instructions_and_tools_list(tmp_path) -> None:

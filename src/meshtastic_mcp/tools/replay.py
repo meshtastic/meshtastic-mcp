@@ -185,6 +185,51 @@ def start_replay(
     bad_opts = sorted(set(opts) - allowed_opts)
     if bad_opts:
         raise ToolError(f"Unknown replay options: {', '.join(bad_opts)}")
+
+    def _opt_bool(name: str, default: bool) -> bool:
+        val = opts.get(name, default)
+        if not isinstance(val, bool):
+            raise ToolError(f"Replay option `{name}` must be a boolean, got {val!r}")
+        return val
+
+    def _opt_opt_bool(name: str) -> bool | None:
+        val = opts.get(name)
+        if val is not None and not isinstance(val, bool):
+            raise ToolError(f"Replay option `{name}` must be a boolean, got {val!r}")
+        return val
+
+    def _opt_int(name: str, default: int) -> int:
+        val = opts.get(name, default)
+        if isinstance(val, bool) or not isinstance(val, int):
+            raise ToolError(f"Replay option `{name}` must be an integer, got {val!r}")
+        return val
+
+    def _opt_opt_int(name: str) -> int | None:
+        val = opts.get(name)
+        if val is not None and (isinstance(val, bool) or not isinstance(val, int)):
+            raise ToolError(f"Replay option `{name}` must be an integer, got {val!r}")
+        return val
+
+    def _opt_float(name: str, default: float) -> float:
+        val = opts.get(name, default)
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            raise ToolError(f"Replay option `{name}` must be a number, got {val!r}")
+        return float(val)
+
+    max_gap = _opt_float("max_gap", 20.0)
+    node_delay = _opt_float("node_delay", 0.01)
+    announce_interval = _opt_float("announce_interval", 0.0)
+    stats_interval = _opt_float("stats_interval", 5.0)
+    dupe_every = _opt_int("dupe_every", 0)
+    observer_lat = _opt_opt_int("observer_lat")
+    observer_lon = _opt_opt_int("observer_lon")
+    obs_num = _opt_opt_int("observer_num")
+    clock_anchor = _opt_opt_int("clock_anchor")
+    hold = _opt_bool("hold", False)
+    beacon_listen = _opt_bool("beacon_listen", False)
+    mdns = _opt_opt_bool("mdns")
+    local_metrics_interval = _opt_float("local_metrics_interval", 300.0)
+
     try:
         sim_start = None
         start_s = opts.get("start")
@@ -207,34 +252,33 @@ def start_replay(
             channels=opts.get("channels"),
             sim_profile=opts.get("sim_profile"),
         )
-        obs_num = opts.get("observer_num")
         params = ReplayParams(
             host=host,
             port=port,
             speed=speed,
             rate=rate,
             duration=duration,
-            max_gap=float(opts.get("max_gap", 20.0)),
+            max_gap=max_gap,
             start=s_epoch,
             end=e_epoch,
             loop=loop,
             limit_nodes=limit_nodes,
-            node_delay=float(opts.get("node_delay", 0.01)),
-            announce_interval=float(opts.get("announce_interval", 0.0)),
-            stats_interval=float(opts.get("stats_interval", 5.0)),
-            dupe_every=int(opts.get("dupe_every", 0)),
+            node_delay=node_delay,
+            announce_interval=announce_interval,
+            stats_interval=stats_interval,
+            dupe_every=dupe_every,
             modem_preset=str(opts.get("modem_preset", "LONG_FAST")),
             firmware_edition=str(opts.get("firmware_edition", "VANILLA")),
             firmware_version=opts.get("firmware_version"),
-            observer_lat=opts.get("observer_lat"),
-            observer_lon=opts.get("observer_lon"),
-            clock_anchor=opts.get("clock_anchor"),
-            hold=bool(opts.get("hold", False)),
-            beacon_listen=bool(opts.get("beacon_listen", False)),
+            observer_lat=observer_lat,
+            observer_lon=observer_lon,
+            clock_anchor=clock_anchor,
+            hold=hold,
+            beacon_listen=beacon_listen,
             observer_num=obs_num if obs_num is not None else replay_engine.OBSERVER_NUM,
             fuzz=replay_fuzz.from_spec(fuzz, seed=fuzz_seed),
-            mdns=opts.get("mdns"),
-            local_metrics_interval=float(opts.get("local_metrics_interval", 300.0)),
+            mdns=mdns,
+            local_metrics_interval=local_metrics_interval,
         )
         return get_replay_manager().start(cap, params)
     except (replay_engine.PortInUseError, ValueError) as exc:
@@ -298,9 +342,21 @@ def inject_replay_packet(
         msgs = [replay_build.fromradio_from_kind("client_notification", data) for _ in range(n)]
         return get_replay_manager().inject_fromradio(session_id, msgs)
 
+    if kind == "beacon" and "offer_channel_psk_file" in data:
+        psk_path = Path(str(data.pop("offer_channel_psk_file"))).expanduser().resolve()
+        if not psk_path.is_file():
+            raise ToolError(f"Beacon PSK file not found: {psk_path}")
+        psk_lines = [
+            ln.strip() for ln in psk_path.read_text(encoding="utf-8").splitlines() if ln.strip()
+        ]
+        if not psk_lines:
+            raise ToolError(f"Beacon PSK file is empty: {psk_path}")
+        data["offer_channel_psk_hex"] = psk_lines[0]
+
     if kind == "traceroute":
         dest = int(data.get("destination_node", 0x0A1B2C3F))
         frm = from_node if from_node is not None else dest
+        to = to_node if to_node is not None else replay_build.BROADCAST
         route = data.get("route")
         if route:
             effective_route = route
@@ -313,11 +369,10 @@ def inject_replay_packet(
             "snr_towards": data.get("snr_towards"),
             "route_back": data.get("route_back"),
             "snr_back": data.get("snr_back"),
+            "request_id": data.get("request_id", 0),
         }
         pkts = [
-            replay_build.from_kind(
-                "traceroute", tr_args, from_node=frm, to_node=replay_build.BROADCAST
-            )
+            replay_build.from_kind("traceroute", tr_args, from_node=frm, to_node=to)
             for _ in range(n)
         ]
         return get_replay_manager().inject(session_id, pkts, channel=channel, fuzz=fuzz)

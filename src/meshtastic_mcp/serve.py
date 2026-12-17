@@ -90,14 +90,30 @@ def load_tokens(env: Mapping[str, str] | None = None) -> list[TokenEntry]:
         if not isinstance(parsed, list) or not parsed:
             raise TokenConfigError(f"{TOKENS_ENV} must be a non-empty JSON list of token objects")
         entries: list[TokenEntry] = []
+        seen_tokens: set[str] = set()
+        from . import toolsets
+
+        valid_toolsets = toolsets.known_toolsets() | {"all"}
         for idx, item in enumerate(parsed):
             if not isinstance(item, dict) or not isinstance(item.get("token"), str):
                 raise TokenConfigError(f"{TOKENS_ENV}[{idx}] must have a string 'token'")
             secret = _validate_secret(item["token"])
+            if secret in seen_tokens:
+                raise TokenConfigError(f"{TOKENS_ENV}[{idx}] duplicates an earlier token")
+            seen_tokens.add(secret)
             cid = str(item.get("client_id") or f"client-{idx}")
-            raw_scopes = item.get("scopes") or []
+            raw_scopes = item.get("scopes", [])
             if not isinstance(raw_scopes, list) or not all(isinstance(s, str) for s in raw_scopes):
                 raise TokenConfigError(f"{TOKENS_ENV}[{idx}].scopes must be a list of strings")
+            for raw_scope in raw_scopes:
+                norm = raw_scope.strip().lower()
+                if norm.startswith("toolset:"):
+                    val = norm.split(":", 1)[1].strip()
+                    if val not in valid_toolsets:
+                        raise TokenConfigError(
+                            f"{TOKENS_ENV}[{idx}] unknown toolset scope {raw_scope!r}; "
+                            f"choose from {sorted(valid_toolsets)}"
+                        )
             entries.append(TokenEntry(token=secret, client_id=cid, scopes=tuple(raw_scopes)))
         return entries
 

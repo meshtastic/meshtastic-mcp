@@ -146,6 +146,12 @@ async def flash_firmware(
 
     `mode`: `pio` (any arch), `erase` (ESP32 factory wipe), `update` (ESP32 OTA partition).
     """
+    if mode in ("erase", "update") and build_flags:
+        raise ToolError(
+            f"`build_flags` is not supported with mode={mode!r}; build first with "
+            "`build_firmware(..., build_flags=...)` then flash with `skip_build=True`, "
+            "or use `mode='pio'`."
+        )
     if mode == "erase":
         pending = await confirm_mod.gate(
             ctx, f"erase flash of {port} and flash {env}", confirm, irreversible=True

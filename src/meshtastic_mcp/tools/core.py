@@ -236,15 +236,30 @@ def set_config(
     """
     norm = path.strip()
     if norm == "security.debug_log_api_enabled":
-        return admin.set_debug_log_api(enabled=bool(value), port=port)
+        if isinstance(value, bool):
+            enabled = value
+        elif isinstance(value, str) and value.strip().lower() in {
+            "true",
+            "1",
+            "yes",
+            "on",
+            "false",
+            "0",
+            "no",
+            "off",
+        }:
+            enabled = value.strip().lower() in {"true", "1", "yes", "on"}
+        elif isinstance(value, int) and value in (0, 1):
+            enabled = bool(value)
+        else:
+            raise ValueError(f"Expected boolean for {norm}, got {value!r}")
+        return admin.set_debug_log_api(enabled=enabled, port=port)
     if norm == "channel.url":
         return admin.set_channel_url(url=str(value), port=port)
     if norm == "owner.long_name":
         return admin.set_owner(long_name=str(value), short_name=None, port=port)
     if norm == "owner.short_name":
-        cur = info.device_info(port=port)
-        long_name = str(cur.get("long_name") or "")
-        return admin.set_owner(long_name=long_name, short_name=str(value), port=port)
+        return admin.set_owner(long_name=None, short_name=str(value), port=port)
     return admin.set_config(path=norm, value=value, port=port)
 
 

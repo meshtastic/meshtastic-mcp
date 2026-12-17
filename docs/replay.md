@@ -65,7 +65,7 @@ The RF gateway observer set by `sim_profile["observer"]` is not the connected no
 - `hold` plays the window once per connection, then stays connected and quiet, and takes a client back after it hangs up, as a radio does.
 - `beacon_listen` advertises the mesh beacon module as listening, so the app keeps the `MESH_BEACON_APP` packets it would otherwise drop.
 
-`screenshot_set_start` uses all three to show the Android and iOS apps one mesh; see [screenshot-set.md](screenshot-set.md).
+`start_screenshot_set` uses all three to show the Android and iOS apps one mesh; see [screenshot-set.md](screenshot-set.md).
 
 ## Client sends
 
@@ -73,7 +73,7 @@ The session answers a connected client's packets as firmware does. Every packet 
 
 ## Discovery
 
-`mdns` advertises the session over mDNS/Bonjour as `_meshtastic._tcp` with the `shortname` and `id` TXT records real firmware publishes, so apps list it in network discovery (as `RPLY_4331`) with no manual IP entry. The default `None` is on unless the session binds loopback only. It is best effort: it prefers the `zeroconf` package, falls back to `dns-sd` or `avahi-publish-service`, and otherwise reports a hint under `mdns` in `replay_status`.
+`mdns` advertises the session over mDNS/Bonjour as `_meshtastic._tcp` with the `shortname` and `id` TXT records real firmware publishes, so apps list it in network discovery (as `RPLY_4331`) with no manual IP entry. The default `None` is on unless the session binds loopback only. It is best effort: it prefers the `zeroconf` package, falls back to `dns-sd` or `avahi-publish-service`, and otherwise reports a hint under `mdns` in `get_replay_status`.
 
 ## Fuzzing
 
@@ -86,31 +86,35 @@ The session answers a connected client's packets as firmware does. Every packet 
 | `adversary` | Spoofing, flooding, forged ACKs, rogue ADMIN, evil-twin impersonation. |
 | `chaos` | Everything, frame corruption included. |
 
-`fuzz_seed` seeds it so a crash reproduces. `replay_status` reports fuzz activity (counts and recent events) under `fuzz`. `replay_fuzz_presets` lists the presets with the fault categories each enables.
+`fuzz_seed` seeds it so a crash reproduces. `get_replay_status` reports fuzz activity (counts and recent events) under `fuzz` and lists presets when `include_fuzz_presets=True`.
 
 ## Injecting packets into a running session
 
-The inject tools emit packets on a live session's connection, through the same send path as the stream, to drive app features on demand. They are the targeted counterpart to the fuzzer's random campaigns. Unless `from_node` is given, the sender is a synthetic injector node.
+`inject_replay_packet` emits packets on a live session's connection, through the same send path as the stream, to drive app features on demand. It is the targeted counterpart to the fuzzer's random campaigns. Unless `from_node` is given, the sender is a synthetic injector node.
 
-`replay_inject(session_id, kind, args)` builds a packet from a high-level `kind`:
+`inject_replay_packet(session_id, kind, payload=...)` builds a packet from `kind`:
 
-| `kind` | `args` |
+| `kind` | `payload` |
 | --- | --- |
 | `waypoint` | `lat`, `lon`, `name`, `geofence_radius` (m), `bbox` `[south, west, north, east]`, `notify_on_enter`, `notify_on_exit`, `notify_favorites_only`, `icon` |
 | `position` | `lat`, `lon`, `altitude` |
 | `text` | `body` |
 | `nodeinfo` | `id`, `long_name`, `short_name`, `hw_model`, `role` |
+| `beacon` | `message`, `offer_channel_name`, `offer_channel_psk_file` (local file holding hex/base64 PSK), `offer_region`, `offer_preset` |
+| `traceroute` | `route`, `snr_towards`, `route_back`, `snr_back`, `request_id` |
+| `fileinfo` | `file_name`, `size_bytes` |
+| `client_notification` | `variant`, `message`, `level`, `nonce`, `remote_longname`, `security_number`, `verification_characters`, `is_sender` |
 | `raw` | `portnum`, `payload_hex` |
 
 `fuzz=True` runs each packet through the session's active fuzz mutator first, to inject a deliberately malformed packet. `count` repeats the inject.
 
-A geofence test: start a session, then
+A geofence test: start a session with `start_replay`, then
 
 ```python
-replay_inject(
+inject_replay_packet(
     sid,
     "waypoint",
-    {
+    payload={
         "lat": 37.0,
         "lon": -122.0,
         "geofence_radius": 500,
@@ -119,13 +123,13 @@ replay_inject(
         "name": "Test",
     },
 )
-replay_inject(sid, "position", {"lat": 37.0, "lon": -122.0}, from_node=tracker)
+inject_replay_packet(sid, "position", payload={"lat": 37.0, "lon": -122.0}, from_node=tracker)
 ```
 
-The wrappers below build one packet type with typed arguments:
+Kind-specific details:
 
-- `replay_inject_waypoint` sends `WAYPOINT_APP` (portnum 8) with full geofence support: `geofence_radius` (a circle in meters), `bbox` (the waypoint's `bounding_box`, `[south, west, north, east]` in decimal degrees), either or both, plus `notify_on_enter`, `notify_on_exit` and `notify_favorites_only`, so an app's enter and exit alerts (the Apple app's, for one) can be exercised without hardware. Follow it with `replay_inject(sid, "position", {"lat": ..., "lon": ...}, from_node=tracker)` to move a synthetic node across the boundary.
-- `replay_inject_beacon` sends `MESH_BEACON_APP` (portnum 37), the same packet as `replay_inject(sid, "beacon", ...)`, which lets an app (the Apple app among others) exercise Local Mesh Discovery (capturing beacons, adding a beacon's preset or channel to a scan, offering "switch to this channel") without beaconing hardware. `message` is the beacon text (at most 100 bytes on real firmware); `offer_channel_name` and `offer_channel_psk_hex` advertise a channel the app can offer to switch to; `offer_region` and `offer_preset` advertise the beaconed mesh's LoRa region and preset.
-- `replay_inject_traceroute` sends an unsolicited `TRACEROUTE_APP` RouteDiscovery reply. It carries no `request_id`, and an app shows a traceroute response only for a request it sent (Android's `TracerouteHandlerImpl.isOurRequest`), so the app records it as an observed traceroute. To test the request UI (hop list, SNR coloring, map flyover), send a traceroute from the app; the engine answers it with the matching `request_id`. `destination_node` is the node the reply comes from. `route` lists the node numbers along the path, destination last; without it a synthetic origin, relay and destination path is used so the UI has hops to render. `snr_towards` and `snr_back` are per-hop SNR values; omit them and the reply carries none, so pass them to test SNR coloring.
-- `replay_inject_fileinfo` sends a raw `FileInfo` FromRadio message. It is a handshake-only FromRadio variant (`STATE_SEND_FILEMANIFEST`) with no MeshPacket envelope, which real firmware sends only during the config handshake. Most app handlers do not gate on handshake state, so this exercises that path in a long-running session: many entries with `count` (each gets a distinct `file_name` suffix, to probe whether a client caps its manifest), or malformed ones (a huge `file_name`, a negative `size_bytes`).
-- `replay_inject_client_notification` sends a `ClientNotification`, a top-level FromRadio with no MeshPacket envelope that firmware pushes for events the client must surface. A healthy device cannot produce them on demand, so this drives the app's notification UI. `variant` is `low_entropy_key` (the default: the pre-2.8 weak-key detection, "Compromised keys were detected and regenerated.", which pairs with the firmware fix that rejects a restored weak key), `duplicated_public_key` (another node advertises a key that duplicates a known one), `key_verification_number_request`, `key_verification_number_inform` or `key_verification_final` (the three steps of contact key verification; `nonce`, `remote_longname`, `security_number`, `verification_characters` and `is_sender` fill their fields), or `text` (only `message` and `level`). `message` overrides the canned text, which follows firmware's wording; `level` is `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. `count` repeats it.
+- `kind="waypoint"` sends `WAYPOINT_APP` (portnum 8) with full geofence support: `geofence_radius` (a circle in meters), `bbox` (the waypoint's `bounding_box`, `[south, west, north, east]` in decimal degrees), either or both, plus `notify_on_enter`, `notify_on_exit` and `notify_favorites_only`, so an app's enter and exit alerts (the Apple app's, for one) can be exercised without hardware. Follow it with `inject_replay_packet(sid, "position", payload={"lat": ..., "lon": ...}, from_node=tracker)` to move a synthetic node across the boundary.
+- `kind="beacon"` sends `MESH_BEACON_APP` (portnum 37), which lets an app (the Apple app among others) exercise Local Mesh Discovery (capturing beacons, adding a beacon's preset or channel to a scan, offering "switch to this channel") without beaconing hardware. `message` is the beacon text (at most 100 bytes on real firmware); `offer_channel_name` and `offer_channel_psk_file` (a local file path holding the PSK — inline secrets are rejected) advertise a channel the app can offer to switch to; `offer_region` and `offer_preset` advertise the beaconed mesh's LoRa region and preset.
+- `kind="traceroute"` sends a `TRACEROUTE_APP` RouteDiscovery reply (passing `request_id` when supplied, defaulting to 0). An app shows a traceroute response only for a request it sent (Android's `TracerouteHandlerImpl.isOurRequest`), so an unsolicited reply (`request_id=0`) is recorded as an observed traceroute. To test the request UI (hop list, SNR coloring, map flyover), send a traceroute from the app; the engine answers it with the matching `request_id`. `route` lists the node numbers along the path, destination last; without it a synthetic origin, relay and destination path is used so the UI has hops to render. `snr_towards` and `snr_back` are per-hop SNR values; omit them and the reply carries none, so pass them to test SNR coloring.
+- `kind="fileinfo"` sends a raw `FileInfo` FromRadio message. It is a handshake-only FromRadio variant (`STATE_SEND_FILEMANIFEST`) with no MeshPacket envelope, which real firmware sends only during the config handshake. Most app handlers do not gate on handshake state, so this exercises that path in a long-running session: many entries with `count` (each gets a distinct `file_name` suffix, to probe whether a client caps its manifest), or malformed ones (a huge `file_name`, a negative `size_bytes`).
+- `kind="client_notification"` sends a `ClientNotification`, a top-level FromRadio with no MeshPacket envelope that firmware pushes for events the client must surface. A healthy device cannot produce them on demand, so this drives the app's notification UI. `variant` is `low_entropy_key` (the default: the pre-2.8 weak-key detection, "Compromised keys were detected and regenerated.", which pairs with the firmware fix that rejects a restored weak key), `duplicated_public_key` (another node advertises a key that duplicates a known one), `key_verification_number_request`, `key_verification_number_inform` or `key_verification_final` (the three steps of contact key verification; `nonce`, `remote_longname`, `security_number`, `verification_characters` and `is_sender` fill their fields), or `text` (only `message` and `level`). `message` overrides the canned text, which follows firmware's wording; `level` is `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. `count` repeats it.

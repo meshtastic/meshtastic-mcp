@@ -135,6 +135,7 @@ class _Node:
         self.moduleConfig = localonly_pb2.LocalModuleConfig()
         self.channels: list = []
         self.sent: list = []
+        self.power_calls: list[tuple[str, int]] = []
 
     def setOwner(self, long_name=None, short_name=None) -> None:
         pass
@@ -146,10 +147,10 @@ class _Node:
         self.channels = [SimpleNamespace(role=1), SimpleNamespace(role=2), SimpleNamespace(role=0)]
 
     def reboot(self, secs=10) -> None:
-        pass
+        self.power_calls.append(("reboot", secs))
 
     def shutdown(self, secs=10) -> None:
-        pass
+        self.power_calls.append(("shutdown", secs))
 
     def _sendAdmin(self, msg) -> None:
         self.sent.append(msg)
@@ -218,17 +219,24 @@ def test_save_and_diff_config_snapshots(server, monkeypatch, tmp_path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("action", "key"),
+    ("action", "key", "expected", "expected_wire"),
     [
-        ("reboot", "rebooting_in_s"),
-        ("shutdown", "shutting_down_in_s"),
-        ("factory_reset", "full"),
-        ("factory_reset_full", "full"),
+        ("reboot", "rebooting_in_s", 10, ("reboot", 10)),
+        ("shutdown", "shutting_down_in_s", 10, ("shutdown", 10)),
+        ("factory_reset", "full", False, "factory_reset_config"),
+        ("factory_reset_full", "full", True, "factory_reset_device"),
     ],
 )
-def test_control_device_power_actions(server, iface, action, key) -> None:
+def test_control_device_power_actions(server, iface, action, key, expected, expected_wire) -> None:
     out = _ok(_call(server, "control_device_power", {"action": action, "confirm": True}))
-    assert out["ok"] is True and key in out
+    assert out["ok"] is True and out[key] == expected
+    if isinstance(expected_wire, tuple):
+        assert iface.localNode.power_calls == [expected_wire]
+        assert iface.localNode.sent == []
+    else:
+        assert iface.localNode.power_calls == []
+        assert len(iface.localNode.sent) == 1
+        assert iface.localNode.sent[0].WhichOneof("payload_variant") == expected_wire
 
 
 class _Meter:
