@@ -46,11 +46,11 @@ def test_build_runs_inline_on_a_plain_app(monkeypatch, tmp_path) -> None:
 
     monkeypatch.setattr(flash, "build_start", fake_build_start)
     app = FastMCP("t")
-    app.tool()(getattr(server.build, "fn", server.build))
+    app.tool()(getattr(server.build_firmware, "fn", server.build_firmware))
 
     async def run():
         async with Client(app) as client:
-            return await client.call_tool("build", {"env": "e"})
+            return await client.call_tool("build_firmware", {"env": "e"})
 
     data = asyncio.run(run()).structured_content
     assert data["status"] == "done" and data["exit_code"] == 0 and data["log_tail"] == ["built"]

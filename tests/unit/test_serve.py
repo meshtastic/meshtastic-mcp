@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""The HTTP serve mode refuses to run without a strong token and accepts only that token."""
+"""The HTTP serve mode enforces strong tokens and supports scoped multi-token configs."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 
 import pytest
@@ -13,6 +14,7 @@ import pytest
 from meshtastic_mcp import serve
 
 GOOD = "x" * 40
+GOOD2 = "y" * 40
 
 
 def test_missing_token_refuses_to_start() -> None:
@@ -44,6 +46,25 @@ def test_verifier_accepts_only_the_configured_token() -> None:
     assert asyncio.run(v.verify_token(GOOD)) is not None
     assert asyncio.run(v.verify_token(GOOD + "x")) is None
     assert asyncio.run(v.verify_token("")) is None
+
+
+def test_scoped_multi_tokens_load_and_verify() -> None:
+    raw = json.dumps(
+        [
+            {"token": GOOD, "client_id": "ro-agent", "scopes": ["read_only", "toolset:core"]},
+            {"token": GOOD2, "client_id": "admin", "scopes": ["toolset:all"]},
+        ]
+    )
+    entries = serve.load_tokens({serve.TOKENS_ENV: raw})
+    assert len(entries) == 2
+    v = serve.BenchTokenVerifier(entries)
+    t1 = asyncio.run(v.verify_token(GOOD))
+    t2 = asyncio.run(v.verify_token(GOOD2))
+    assert (
+        t1 is not None and t1.client_id == "ro-agent" and t1.scopes == ["read_only", "toolset:core"]
+    )
+    assert t2 is not None and t2.client_id == "admin" and t2.scopes == ["toolset:all"]
+    assert asyncio.run(v.verify_token("z" * 40)) is None
 
 
 def test_serving_removes_the_token_from_the_environment(monkeypatch) -> None:

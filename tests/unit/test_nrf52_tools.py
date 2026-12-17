@@ -105,8 +105,9 @@ def test_an_image_for_the_other_softdevice_is_refused_before_asking(
     monkeypatch.setattr(nrf52_bootloader, "flash_uf2", lambda *a, **k: pytest.fail("flashed"))
     handler, seen = _accept()
     image = _uf2(tmp_path / "s140v7.uf2", 0x27000)
-    result = _call(_app(server, "nrf52_flash_uf2"), "nrf52_flash_uf2", {"uf2_path": image}, handler)
-    assert result.is_error is True and "other SoftDevice" in result.content[0].text
+    args = {"backend": "nrf52_uf2", "image_path": image}
+    result = _call(_app(server, "flash_hardware_image"), "flash_hardware_image", args, handler)
+    assert result.is_error is True and "starts at" in result.content[0].text
     assert seen == []
 
 
@@ -118,7 +119,8 @@ def test_a_matching_image_asks_then_flashes_as_a_job(server, monkeypatch, tmp_pa
     )
     handler, seen = _accept()
     image = _uf2(tmp_path / "s140v6.uf2", 0x26000)
-    result = _call(_app(server, "nrf52_flash_uf2"), "nrf52_flash_uf2", {"uf2_path": image}, handler)
+    args = {"backend": "nrf52_uf2", "image_path": image}
+    result = _call(_app(server, "flash_hardware_image"), "flash_hardware_image", args, handler)
     assert result.is_error is False and len(seen) == 1
     assert result.structured_content["job_id"]
 
@@ -132,16 +134,19 @@ def test_a_copy_the_bootloader_did_not_take_is_an_error(server, monkeypatch, tmp
         lambda d, p, timeout_s: {"ok": True, "outcome": "still_present"},
     )
     image = _uf2(tmp_path / "s140v6.uf2", 0x26000)
-    args = {"uf2_path": image, "confirm": True}
-    assert _call(_app(server, "nrf52_flash_uf2"), "nrf52_flash_uf2", args).is_error is True
+    args = {"backend": "nrf52_uf2", "image_path": image, "confirm": True}
+    assert (
+        _call(_app(server, "flash_hardware_image"), "flash_hardware_image", args).is_error is True
+    )
 
 
 def test_factory_erase_refuses_a_bootloader_without_it(server, monkeypatch, tmp_path) -> None:
     drive = _drive(tmp_path, INFO_OLD)
     monkeypatch.setattr("meshtastic_mcp.tools.hardware._uf2_drive", lambda port: drive)
     handler, seen = _accept()
-    result = _call(_app(server, "nrf52_factory_erase"), "nrf52_factory_erase", {}, handler)
-    assert result.is_error is True and "does not accept" in result.content[0].text
+    args = {"backend": "nrf52"}
+    result = _call(_app(server, "erase_hardware_flash"), "erase_hardware_flash", args, handler)
+    assert result.is_error is True and "does not support" in result.content[0].text
     assert seen == []
 
 
@@ -156,7 +161,8 @@ def test_factory_erase_asks_then_writes_the_erase_file(server, monkeypatch, tmp_
 
     monkeypatch.setattr(nrf52_bootloader, "factory_erase", fake_erase)
     handler, seen = _accept()
-    result = _call(_app(server, "nrf52_factory_erase"), "nrf52_factory_erase", {}, handler)
+    args = {"backend": "nrf52"}
+    result = _call(_app(server, "erase_hardware_flash"), "erase_hardware_flash", args, handler)
     assert result.is_error is False and len(seen) == 1
     assert written == [nrf52_bootloader.factory_erase_uf2_bytes()]
 
@@ -164,7 +170,7 @@ def test_factory_erase_asks_then_writes_the_erase_file(server, monkeypatch, tmp_
 def test_a_backup_with_no_current_uf2_is_a_tool_error(server, monkeypatch, tmp_path) -> None:
     drive = _drive(tmp_path, INFO_OTAFIX)
     monkeypatch.setattr("meshtastic_mcp.tools.hardware._uf2_drive", lambda port: drive)
-    result = _call(_app(server, "nrf52_backup_firmware"), "nrf52_backup_firmware", {})
+    result = _call(_app(server, "backup_nrf52_firmware"), "backup_nrf52_firmware", {})
     assert result.is_error is True and "CURRENT.UF2" in result.content[0].text
 
 
@@ -172,13 +178,13 @@ def test_a_backup_copies_current_uf2_into_the_data_dir(server, monkeypatch, tmp_
     drive = _drive(tmp_path, INFO_OTAFIX)
     _uf2(tmp_path / "RAK4631" / "CURRENT.UF2", 0x26000)
     monkeypatch.setattr("meshtastic_mcp.tools.hardware._uf2_drive", lambda port: drive)
-    result = _call(_app(server, "nrf52_backup_firmware"), "nrf52_backup_firmware", {})
+    result = _call(_app(server, "backup_nrf52_firmware"), "backup_nrf52_firmware", {})
     assert result.is_error is False
     assert "uf2-backups" in result.structured_content["path"]
 
 
 def test_enter_uf2_sends_nothing_without_a_confirmation(server, monkeypatch) -> None:
     monkeypatch.setattr(admin, "enter_uf2_mode", lambda **k: pytest.fail("sent"))
-    app = _app(server, "nrf52_enter_uf2")
-    result = _call(app, "nrf52_enter_uf2", {"port": "/dev/x"})
+    app = _app(server, "trigger_bootloader")
+    result = _call(app, "trigger_bootloader", {"mode": "nrf52_uf2", "port": "/dev/x"})
     assert result.is_error is True and "confirm=True" in result.content[0].text

@@ -1993,7 +1993,7 @@ def test_mcp_replay_start_wires_dupe_every(monkeypatch):
     )
     monkeypatch.setattr("meshtastic_mcp.tools.replay.get_replay_manager", lambda: Manager())
 
-    assert server.replay_start(dupe_every=23, mdns=False) == {"id": "test"}
+    assert server.start_replay(options={"dupe_every": 23, "mdns": False}) == {"id": "test"}
     assert captured is not None
     assert captured.dupe_every == 23
 
