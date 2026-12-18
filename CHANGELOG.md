@@ -5,6 +5,23 @@ All notable changes are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+- **Replay on a serial line** - `replay_start(serial=...)` and `meshtastic-mcp replay --serial`
+  serve the session as a radio's `serial.mode PROTO` UART instead of TCP. `serial="pty"` creates
+  a pseudo-terminal a client opens like a USB serial radio (`meshtastic --port <path>`); any
+  other value attaches to an existing tty as the radio, such as an emulator's UART pty or a
+  USB-UART adapter. `serial_baud` (default 38400) is the line speed and the pace of pty writes.
+  With `loop`, a device that went away is reopened when it is back (`replay/serial_link.py`).
+- **Replay answers a client's setup requests** - `get_canned_message_module_messages_request`
+  gets `canned_messages` (`replay_start` param, `--canned-messages`; default the firmware's
+  list) and `set_canned_message_module_messages` replaces it; a ringtone request gets the
+  firmware's default RTTTL; `set_channel`, a LoRa `set_config` and an External Notification
+  `set_module_config` are kept and served on the next sync; `set_time_only`,
+  `set_fixed_position` and `add_contact` are logged as events. Nothing is transmitted.
+- **`.mtcap` captures** - `capture.from_mtcap` reads a client-side log of the `FromRadio`
+  frames a radio sent, with full fidelity. `replay`, `capture-stats` and `replay_start` take a
+  `*.mtcap` as a source.
+
 ### Fixed
 - **`capture_display` on 480x320 TFTs** - a BaseUI mono frame may be up to 65535 bytes, the
   firmware's 16-bit frame size; the client capped it at 16384, so a 480x320 panel's 19200-byte

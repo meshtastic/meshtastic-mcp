@@ -1,6 +1,6 @@
 # Replay: a simulated Meshtastic device
 
-`replay_start` serves a capture as a radio over TCP, the inverse of the recorder. An app, an Android emulator at `10.0.2.2:<port>`, or the meshtastic Python library connects to `host:port`, does the want-config handshake, and receives a paced stream of packets restamped to "now", as from a real radio. Each session runs in a background thread. The call returns the session status (id, listen address, totals); `replay_status` polls it and `replay_stop` tears it down. `meshtastic-mcp replay` serves the same from a shell.
+`replay_start` serves a capture as a radio over TCP (or a serial line, below), the inverse of the recorder. An app, an Android emulator at `10.0.2.2:<port>`, or the meshtastic Python library connects to `host:port`, does the want-config handshake, and receives a paced stream of packets restamped to "now", as from a real radio. Each session runs in a background thread. The call returns the session status (id, listen address, totals); `replay_status` polls it and `replay_stop` tears it down. `meshtastic-mcp replay` serves the same from a shell.
 
 ## Sources
 
@@ -11,8 +11,20 @@
 | `conference-stress` | The dense-convention stress scenario. | `sim` |
 | `*.db`, `*.db.gz` | A SQLite capture in the Burning Man / DEF CON / MeshCon schema, full-fidelity payloads. | `sqlite` |
 | `*.jsonl` | A recorder `packets.jsonl`, best effort, payloads truncated. | `jsonl` |
+| `*.mtcap` | A client-side log of the `FromRadio` frames a radio sent, full fidelity: the node DB from `node_info`, channels from `channel`, packets from `packet`. | `mtcap` |
 
 `kind="auto"` (the default) infers the kind from the source string.
+
+An `.mtcap` file is a 16-byte header (`MTCAP`, version byte 1, two zero bytes, the start as little-endian `u32` epoch seconds or 0 when the client had no clock, four reserved bytes), then records of `u32` milliseconds since the start, `u16` length and that many bytes of `FromRadio`, all little-endian. A client with no database or protobuf encoder can write one, so a walk through a mesh becomes a capture. A record cut short at the end is ignored.
+
+## Serial line
+
+`serial` serves the session on a serial line instead of TCP, as a radio with `serial.mode PROTO` does on its UART, for clients that talk to a radio over a UART rather than the network. `host`, `port` and `mdns` are then unused.
+
+- `serial="pty"` creates a pseudo-terminal. Its path is `serial.path` in the status (also `connect[0]`), and a client opens it like a USB serial radio: `meshtastic --port <path> --info`.
+- Any other value is the path of an existing tty to attach to as the radio: an emulator's UART pty, or a USB-UART adapter wired to a device.
+
+`serial_baud` (default 38400, the firmware serial module's default) is the line speed set on a device and the pace writes to a pty are spaced at; 0 is unpaced. A serial line has no connect or disconnect: the session counts as connected while the line is open, and a client that restarts just sends `want_config_id` again on the same line. With `loop`, a device that goes away (an emulator that exits, an unplugged adapter) is reopened when it is back. From a shell: `meshtastic-mcp replay meshcon --serial pty`.
 
 ## Pacing and window
 
@@ -70,6 +82,14 @@ The RF gateway observer set by `sim_profile["observer"]` is not the connected no
 ## Client sends
 
 The session answers a connected client's packets as firmware does. Every packet gets a `QueueStatus` carrying its id. A `want_ack` packet is then resolved with a Routing packet whose `request_id` is that id: a broadcast gets the implicit ack from the observer to itself, a unicast to a node in the capture gets that node's ACK, and a unicast to any other node gets `MAX_RETRANSMIT` from the observer. The Routing packet arrives 0.5 to 1.5 seconds after the send. A packet without `want_ack` gets only the `QueueStatus`. Admin and traceroute requests get their own responses.
+
+Admin requests a client sends while setting a radio up are answered or kept as a radio would, and nothing is transmitted:
+
+- `get_canned_message_module_messages_request` gets `canned_messages` (`|`-separated; default the firmware's `Hi|Bye|Yes|No|Ok`), and `set_canned_message_module_messages` replaces that list.
+- `get_ringtone_request` gets the firmware's default RTTTL.
+- `set_channel`, a LoRa `set_config` and an External Notification `set_module_config` are kept and served on the next sync.
+- `set_time_only`, `set_fixed_position` and `add_contact` (a `SharedContact` from a contact link) are taken without an answer, as firmware does, and logged as `time_set`, `fixed_position_set` and `contact_added` events.
+- `begin_edit_settings` and `commit_edit_settings` are accepted.
 
 ## Discovery
 

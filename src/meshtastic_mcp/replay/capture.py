@@ -365,6 +365,90 @@ def from_events(
     return cap
 
 
+MTCAP_MAGIC = b"MTCAP\x01\x00\x00"
+
+
+def from_mtcap(path: str | os.PathLike[str], *, label: str | None = None) -> Capture:
+    """Full-fidelity capture from a client-side frame log (``*.mtcap``).
+
+    The file is what a client of a radio's API saw, as it saw it: every ``FromRadio``
+    frame, with when it came. A small client can write it with no database and no
+    protobuf encoder (an embedded client can log it to a memory card), and a walk
+    through a mesh with one becomes a capture to replay.
+
+    Layout, all little-endian: a 16-byte header (``MTCAP``, a version byte of 1, two
+    zero bytes, the capture's start as epoch seconds or 0 when the client had no clock,
+    four reserved bytes), then records of ``u32`` milliseconds since the start, ``u16``
+    length, and that many bytes of ``FromRadio``. A record cut short by a card pulled
+    mid-write ends the file without error.
+
+    The node DB is the ``node_info`` frames (the last one for a node wins), the channel
+    list the ``channel`` frames, and the packets the ``packet`` frames, already decoded
+    by the radio. Everything else in the log (config, metadata, queue status) is the
+    radio talking about itself, which a replay device says for itself.
+    """
+    import struct
+
+    p = Path(path)
+    data = p.read_bytes()
+    if len(data) < 16 or data[:8] != MTCAP_MAGIC:
+        raise ValueError(f"{p.name}: not an .mtcap capture (version 1)")
+    start = struct.unpack_from("<I", data, 8)[0]
+
+    cap = Capture(label=label or p.stem)
+    nodes: dict[int, NodeRow] = {}
+    names: dict[int, str] = {}
+    packets: list[tuple[int, bytes, int]] = []
+    off = 16
+    while off + 6 <= len(data):
+        ms, length = struct.unpack_from("<IH", data, off)
+        off += 6
+        if off + length > len(data):
+            break
+        fr = mesh_pb2.FromRadio()
+        try:
+            fr.ParseFromString(data[off : off + length])
+        except Exception:
+            off += length
+            continue  # one frame that does not parse does not spoil the rest
+        off += length
+        which = fr.WhichOneof("payload_variant")
+        if which == "node_info":
+            ni = fr.node_info
+            u = ni.user
+            row = NodeRow(
+                ni.num,
+                u.id or f"!{ni.num:08x}",
+                u.long_name or None,
+                u.short_name or None,
+                mesh_pb2.HardwareModel.Name(u.hw_model) if u.hw_model else None,
+                config_pb2.Config.DeviceConfig.Role.Name(u.role),
+            )
+            if ni.HasField("position") and (ni.position.latitude_i or ni.position.longitude_i):
+                row.lat_i, row.lon_i = ni.position.latitude_i, ni.position.longitude_i
+            if len(u.public_key) == 32:
+                row.public_key = bytes(u.public_key)
+            row.is_favorite = ni.is_favorite
+            nodes[ni.num] = row
+        elif which == "channel":
+            ch = fr.channel
+            if ch.role:  # not DISABLED
+                names[ch.index] = ch.settings.name or "LongFast"
+            else:
+                names.pop(ch.index, None)
+        elif which == "packet" and fr.packet.HasField("decoded"):
+            t = fr.packet.rx_time or (start + ms // 1000 if start else ms // 1000)
+            packets.append((t, fr.packet.SerializeToString(), fr.packet.channel))
+
+    cap.nodes = list(nodes.values())
+    cap.channels = [names[i] for i in sorted(names)] or ["LongFast"]
+    primary = names.get(0, cap.channels[0])
+    cap.packets = sorted(
+        ((t, raw, names.get(index, primary)) for t, raw, index in packets), key=lambda x: x[0]
+    )
+    return cap
+
+
 def from_recorder_jsonl(path: str | os.PathLike[str], *, label: str | None = None) -> Capture:
     """Best-effort capture from a recorder ``packets.jsonl`` summary stream.
 

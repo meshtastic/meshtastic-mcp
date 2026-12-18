@@ -62,6 +62,8 @@ def _load_replay_capture(
         )
     if kind == "jsonl" or source.endswith(".jsonl"):
         return replay_capture.from_recorder_jsonl(source)
+    if kind == "mtcap" or source.endswith(".mtcap"):
+        return replay_capture.from_mtcap(source)
     return replay_capture.from_sqlite(source, limit_nodes=limit_nodes, channel_specs=channels)
 
 
@@ -101,6 +103,9 @@ def replay_start(
     clock_anchor: int | None = None,
     hold: bool = False,
     beacon_listen: bool = False,
+    serial: str | None = None,
+    serial_baud: int = 38400,
+    canned_messages: str = "Hi|Bye|Yes|No|Ok",
 ) -> dict[str, Any]:
     """Start a simulated Meshtastic TCP device that streams a capture to an app.
 
@@ -115,8 +120,9 @@ def replay_start(
 
     Args:
         source: `meshcon`/`sim`, `burningman`, `defcon`, `conference-stress` (generated
-            meshes), a `*.db`/`*.db.gz` SQLite capture or a recorder `*.jsonl`.
-        kind: `auto` infers it from `source`; or `sim`, `sqlite`, `jsonl`.
+            meshes), a `*.db`/`*.db.gz` SQLite capture, a recorder `*.jsonl`, or a
+            `*.mtcap` log of the frames a radio sent a client.
+        kind: `auto` infers it from `source`; or `sim`, `sqlite`, `jsonl`, `mtcap`.
         host: Listen address; `0.0.0.0` serves every interface.
         port: TCP port the session listens on for the app.
         speed: Multiplier on the capture's own cadence.
@@ -163,6 +169,13 @@ def replay_start(
             ignored with `loop`.
         beacon_listen: Advertise the mesh beacon module as listening, so the app keeps
             `MESH_BEACON_APP` packets.
+        serial: Serve on a serial line instead of TCP, as a radio's `serial.mode PROTO`
+            UART: `pty` creates a pseudo-terminal (its path is `serial.path` in the
+            status), any other value is an existing tty to attach to as the radio.
+            `host`, `port` and `mdns` are then unused.
+        serial_baud: Line speed set on a tty, and the pace of writes to a pty; 0 is
+            unpaced.
+        canned_messages: The `|`-separated canned messages handed to a client that asks.
     """
     try:
         sim_start = None
@@ -212,9 +225,12 @@ def replay_start(
             fuzz=replay_fuzz.from_spec(fuzz, seed=fuzz_seed),
             mdns=mdns,
             local_metrics_interval=local_metrics_interval,
+            serial=serial,
+            serial_baud=serial_baud,
+            canned_messages=canned_messages,
         )
         return get_replay_manager().start(cap, params)
-    except (replay_engine.PortInUseError, ValueError) as exc:
+    except (replay_engine.PortInUseError, replay_engine.SerialOpenError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
 
 
