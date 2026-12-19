@@ -14,10 +14,12 @@ Both are exercised with ptys only, so the tier stays portable.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import select
 import struct
 import sys
+import threading
 import time
 from collections import Counter
 
@@ -726,4 +728,110 @@ def test_an_existing_tty_is_served_by_one_session_at_a_time(tmp_path):
         assert second["id"] != first["id"]
     finally:
         mgr.stop()
+        os.close(master)
+
+
+def test_a_reconnect_restarts_a_finished_stream():
+    """A non-loop stream ends and its thread exits, but the line stays open with
+    `hold`. A client that reconnects with a new want_config must get a fresh
+    stream — the restart is keyed on the stream thread's liveness, not a flag
+    that, once set, never let another stream start."""
+    cap = _capture(nodes=4)
+    sess = ReplaySession(
+        "restream",
+        cap,
+        ReplayParams(serial="pty", serial_baud=0, rate=2000, node_delay=0, loop=False, hold=True),
+    )
+    sess.start()
+    client = None
+    try:
+        client = _Tty.open(_status_dict(sess)["serial"]["path"])
+        client.sync(1)
+        # Keep reading so the finite pass can finish (an unread line stalls).
+        deadline = time.time() + 15
+        while not sess.state.pass_complete and time.time() < deadline:
+            with contextlib.suppress(TimeoutError):
+                client.frame(timeout=1.0)
+        assert sess.state.pass_complete
+        assert sess.state.ended is False  # `hold` keeps the line open
+        # The stream thread is gone...
+        assert _wait(
+            lambda: (
+                not any(
+                    t.name == f"replay-stream-{sess.state.id}" and t.is_alive()
+                    for t in threading.enumerate()
+                )
+            )
+        )
+        # ...so a reconnect must start a new one and packets must flow again.
+        client.sync(2)
+        streamed = 0
+        t0 = time.time()
+        while streamed < 5 and time.time() - t0 < 10:
+            streamed += client.frame().WhichOneof("payload_variant") == "packet"
+        assert streamed >= 5
+    finally:
+        if client is not None:
+            client.close()
+        sess.stop()
+
+
+def test_stop_releases_the_serial_line_before_it_returns(tmp_path):
+    """stop() must not return until the worker has closed the exclusive tty, or a
+    replacement session on the same path races that close and fails to open."""
+    from meshtastic_mcp.replay.engine import ReplayManager
+
+    master, slave = os.openpty()
+    path = os.ttyname(slave)
+    os.close(slave)
+    mgr = ReplayManager()
+    try:
+        started = mgr.start(_capture(), ReplayParams(serial=path, node_delay=0))
+        worker = mgr._sessions[started["id"]].state.thread
+        mgr.stop(started["id"])
+        # The worker has fully unwound — and so released the port — before stop
+        # returned, so the same line opens again at once with no race.
+        assert worker is not None and not worker.is_alive()
+        again = mgr.start(_capture(), ReplayParams(serial=path, node_delay=0))
+        assert again["id"] != started["id"]
+    finally:
+        mgr.stop()
+        os.close(master)
+
+
+def test_injector_workers_do_not_accumulate_across_reconnects(tmp_path):
+    """Each serial reconnect starts a fresh pair of injector workers; the previous
+    connection's pair must end with it (its cancel is set), not linger on the
+    queue until the session stops and pile up one pair per reconnect."""
+    link = tmp_path / "uart.tty"
+
+    def fresh_pty() -> int:
+        master, slave = os.openpty()
+        if link.exists():
+            link.unlink()
+        os.symlink(os.ttyname(slave), link)
+        os.close(slave)
+        return master
+
+    def live_injectors(sid: str) -> int:
+        want = {f"replay-inject-{sid}", f"replay-inject-fr-{sid}"}
+        return sum(1 for t in threading.enumerate() if t.is_alive() and t.name in want)
+
+    master = fresh_pty()
+    sess = ReplaySession(
+        "injacc", _capture(), ReplayParams(serial=str(link), rate=300, node_delay=0, loop=True)
+    )
+    sess.start()
+    try:
+        for nonce in range(1, 5):
+            assert _wait(lambda: sess.state.connected, timeout=5)
+            assert _Tty(master).sync(nonce)["my_info"] == 1
+            os.close(master)  # the client goes away
+            link.unlink()
+            assert _wait(lambda: not sess.state.connected, timeout=5)
+            master = fresh_pty()  # it comes back
+        # However many reconnects, only the current connection's pair is live.
+        assert _wait(lambda: live_injectors(sess.state.id) <= 2, timeout=5)
+    finally:
+        sess.stop()
         os.close(master)

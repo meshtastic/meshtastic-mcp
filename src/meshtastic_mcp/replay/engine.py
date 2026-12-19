@@ -558,6 +558,17 @@ class ReplaySession:
         if self._client is not None:
             with contextlib.suppress(OSError):
                 self._client.shutdown(socket.SHUT_RDWR)
+        # A serial session holds its tty exclusively (open_device uses flock), and
+        # the worker closes it only as it unwinds. A replacement session on the
+        # same path must not race that close, so wait for the worker to finish
+        # before reporting the stop complete. (Not from inside the worker itself.)
+        thread = self.state.thread
+        if (
+            self.params.serial is not None
+            and thread is not None
+            and thread is not threading.current_thread()
+        ):
+            thread.join(timeout=5.0)
 
     # -- server loop --
     def _accept_loop(self) -> None:
@@ -648,6 +659,10 @@ class ReplaySession:
         except (OSError, ConnectionError) as exc:
             error = str(exc)
         finally:
+            # End this connection's injector workers (and any in-flight node-DB
+            # send) so they do not linger until session stop and accumulate across
+            # reconnects; a queued injection is handed back for the next client.
+            cancel.set()
             with contextlib.suppress(OSError):
                 client.close()
             # A preempted connection must not touch its successor's state.
@@ -730,7 +745,11 @@ class ReplaySession:
 
     def _serve_client(self, client: _Conn, cancel: threading.Event | None = None) -> None:
         send_lock = threading.Lock()
-        streaming = [False]
+        # The live stream thread for this connection, or None/dead. A serial
+        # client can reconnect (a fresh want_config) after the old stream severed;
+        # keyed on the thread's liveness, the next want_config restarts it. A bool
+        # here never reset, so once set it blocked every restart.
+        stream_thread: list[threading.Thread | None] = [None]
 
         def send(fr: mesh_pb2.FromRadio) -> None:
             data = _frame(fr.SerializeToString())
@@ -741,16 +760,18 @@ class ReplaySession:
 
         # injector: drains replay_inject()'d packets onto the live connection,
         # through the same send path (and optional fuzz mutator) as the stream.
+        # `cancel` ends it with the connection (see _run_client), so reconnects do
+        # not leave a worker per past connection blocked on the queue.
         threading.Thread(
             target=self._inject_loop,
-            args=(send,),
+            args=(send, cancel),
             daemon=True,
             name=f"replay-inject-{self.state.id}",
         ).start()
         # same, for raw top-level FromRadio injection (inject_fromradio()).
         threading.Thread(
             target=self._inject_fromradio_loop,
-            args=(send,),
+            args=(send, cancel),
             daemon=True,
             name=f"replay-inject-fr-{self.state.id}",
         ).start()
@@ -786,14 +807,15 @@ class ReplaySession:
                 if not nodeless:
                     self.state.synced = True
                     self._log_event("client_synced", nonce=nonce)
-                if not nodeless and not streaming[0]:
-                    streaming[0] = True
-                    threading.Thread(
+                if not nodeless and (stream_thread[0] is None or not stream_thread[0].is_alive()):
+                    stream_t = threading.Thread(
                         target=self._stream,
                         args=(send, client),
                         daemon=True,
                         name=f"replay-stream-{self.state.id}",
-                    ).start()
+                    )
+                    stream_thread[0] = stream_t
+                    stream_t.start()
             elif tr.HasField("packet"):
                 self._handle_client_packet(tr.packet, send)
             elif tr.HasField("heartbeat") and tr.heartbeat.nonce != 1:
@@ -1460,13 +1482,16 @@ class ReplaySession:
             self._inject_fr_q.put(fr)
         return len(messages)
 
-    def _inject_fromradio_loop(self, send: Any) -> None:
+    def _inject_fromradio_loop(self, send: Any, cancel: threading.Event | None = None) -> None:
         stop = self.state.stop
-        while not stop.is_set():
+        while not stop.is_set() and (cancel is None or not cancel.is_set()):
             try:
                 fr = self._inject_fr_q.get(timeout=0.5)
             except queue.Empty:
                 continue
+            if cancel is not None and cancel.is_set():
+                self._inject_fr_q.put(fr)  # this connection is gone; hand to the next
+                return
             try:
                 send(fr)
             except (OSError, ConnectionError):
@@ -1489,13 +1514,16 @@ class ReplaySession:
             self._inject_q.put((mp, channel, fuzz))
         return len(packets)
 
-    def _inject_loop(self, send: Any) -> None:
+    def _inject_loop(self, send: Any, cancel: threading.Event | None = None) -> None:
         stop = self.state.stop
-        while not stop.is_set():
+        while not stop.is_set() and (cancel is None or not cancel.is_set()):
             try:
                 mp, ch_name, fuzz = self._inject_q.get(timeout=0.5)
             except queue.Empty:
                 continue
+            if cancel is not None and cancel.is_set():
+                self._inject_q.put((mp, ch_name, fuzz))  # this connection is gone; hand to the next
+                return
             slot = self._slot(ch_name)
             if slot is None:
                 continue
