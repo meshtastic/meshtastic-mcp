@@ -434,6 +434,8 @@ def _cmd_capture_stats(args) -> int:
             )
         elif src.endswith(".jsonl"):
             cap = _capture.from_recorder_jsonl(src)
+        elif src.endswith(".mtcap"):
+            cap = _capture.from_mtcap(src)
         else:
             cap = _capture.from_sqlite(src, limit_nodes=0)
     except Exception as e:
@@ -441,7 +443,7 @@ def _cmd_capture_stats(args) -> int:
         return 1
     stats = _metrics.capture_stats(cap)
     # observation-level extras only the SQLite packet_seen table carries
-    if not (src in _sim.PRESETS or src == "sim" or src.endswith(".jsonl")):
+    if not (src in _sim.PRESETS or src == "sim" or src.endswith((".jsonl", ".mtcap"))):
         try:
             stats["observed"] = _metrics.sqlite_extra_stats(_capture._resolve_db(src))
         except Exception:
@@ -540,6 +542,8 @@ def _build_replay_session(args):
         )
     elif args.source.endswith(".jsonl"):
         cap = replay_capture.from_recorder_jsonl(args.source)
+    elif args.source.endswith(".mtcap"):
+        cap = replay_capture.from_mtcap(args.source, limit_nodes=200)  # as from_sqlite's default
     else:
         cap = replay_capture.from_sqlite(args.source)
 
@@ -559,6 +563,9 @@ def _build_replay_session(args):
         mdns=False if args.no_mdns else None,
         local_metrics_interval=args.local_metrics_interval,
         beacon_listen=getattr(args, "beacon_listen", False),
+        serial=args.serial,
+        serial_baud=args.serial_baud,
+        canned_messages=args.canned_messages,
     )
     if args.fuzz:
         from meshtastic_mcp.replay import fuzz as replay_fuzz
@@ -571,18 +578,23 @@ def _cmd_replay(args) -> int:
     """Serve a replay session in the foreground. Ctrl-C to stop."""
     import time
 
-    from meshtastic_mcp.replay.engine import _status_dict
+    from meshtastic_mcp.replay.engine import PortInUseError, SerialOpenError, _status_dict
 
     try:
         sess = _build_replay_session(args)
-    except ValueError as exc:
+        sess.start()
+    except (ValueError, PortInUseError, SerialOpenError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    sess.start()
     st = _status_dict(sess)
     print(f"serving {st['capture']}: {st['packets_total']} packets, {st['nodes']} nodes")
     print(f"mode: {st['mode']}  loop: {st['loop']}")
-    print(f"connect: {', '.join(st['connect'])}")
+    if st["serial"]:
+        ser = st["serial"]
+        speed = f"{ser['baud']} baud" if ser["baud"] else "unpaced"
+        print(f"serial ({ser['mode']}): {ser['path']}  {speed}")
+    else:
+        print(f"connect: {', '.join(st['connect'])}")
     if st["mdns"]:
         m = st["mdns"]
         label = m["display_name"] if m["advertised"] else f"off ({m['error']})"
@@ -756,7 +768,8 @@ def main(argv=None) -> None:
         "source",
         nargs="?",
         default="meshcon",
-        help="sim preset (meshcon/burningman/defcon/conference-stress) or a *.db/*.jsonl capture",
+        help="sim preset (meshcon/burningman/defcon/conference-stress), "
+        "or a *.db/*.jsonl/*.mtcap capture",
     )
     rpl.add_argument("--host", default="0.0.0.0", help="bind address (default 0.0.0.0)")
     rpl.add_argument("--port", type=int, default=4403, help="listen port (0 = auto-pick)")
@@ -811,6 +824,26 @@ def main(argv=None) -> None:
         help="advertise the mesh beacon module listening, so the app keeps MESH_BEACON_APP packets",
     )
     rpl.add_argument(
+        "--serial",
+        default=None,
+        metavar="pty|PATH",
+        help="serve on a serial line instead of TCP: 'pty' creates a pseudo-terminal and "
+        "prints its path; PATH attaches to an existing tty as the radio (an emulator's "
+        "UART pty, a USB-UART adapter)",
+    )
+    rpl.add_argument(
+        "--canned-messages",
+        default="Hi|Bye|Yes|No|Ok",
+        metavar="A|B|C",
+        help="the radio's canned messages, handed to a client that asks for them",
+    )
+    rpl.add_argument(
+        "--serial-baud",
+        type=int,
+        default=38400,
+        help="serial line speed: set on a device, paced on a pty (0 = unpaced; default 38400)",
+    )
+    rpl.add_argument(
         "--local-metrics-interval",
         type=float,
         default=300.0,
@@ -826,7 +859,8 @@ def main(argv=None) -> None:
     )
     cst.add_argument(
         "source",
-        help="path to a *.db/*.db.gz/*.jsonl capture, or a sim preset (meshcon/burningman/defcon)",
+        help="path to a *.db/*.db.gz/*.jsonl/*.mtcap capture, "
+        "or a sim preset (meshcon/burningman/defcon)",
     )
     cst.add_argument("--sim-nodes", type=int, default=800, help="nodes when source is a preset")
     cst.add_argument("--sim-days", type=int, default=3, help="days when source is a preset")
