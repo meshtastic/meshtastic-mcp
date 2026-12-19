@@ -21,7 +21,7 @@ from mcp.types import ToolAnnotations
 from . import admin as admin
 from . import ble_sniffer as ble_sniffer
 from . import boards as boards
-from . import capabilities, info, schema_compaction, toolsets
+from . import capabilities, info, response_guard, schema_compaction, toolsets
 from . import config as config
 from . import connection as connection
 from . import devices as devices
@@ -514,15 +514,20 @@ class _AnnotationTransform(Transform):
 
 
 # Install transforms & middleware:
-# 1. Toolset scoping (default: all; opt-in `core` / subsets via env or HTTP query narrowing)
+# 1. Toolset scoping (default: all; opt-in `core` / subsets via env, token scopes, or HTTP query)
 # 2. Annotations (accurate readOnly/destructive/idempotent/openWorld hints)
-# 3. Schema compaction (from PR 1: strip wire outputSchema, unwrap nullable anyOf, drop titles)
+# 3. Schema compaction (PR 1: strip wire outputSchema, unwrap nullable anyOf, drop titles)
 # 4. Dynamic per-caller instructions tailored strictly to visible tools
+# 5. Strict unknown-arg rejection + scoped response cap (PR 4)
 _TOOLSET_TRANSFORM = toolsets.ToolsetTransform(os.environ, lambda: _READ_ONLY)
+_RESPONSE_GUARD = response_guard.ResponseGuardMiddleware(
+    max_response_bytes=response_guard.configured_max_response_bytes(os.environ)
+)
 app.add_transform(_TOOLSET_TRANSFORM)
 app.add_transform(_AnnotationTransform())
 app.add_transform(schema_compaction.SchemaCompactionTransform())
 app.add_middleware(toolsets.DynamicInstructionsMiddleware())
+app.add_middleware(_RESPONSE_GUARD)
 
 
 # ---------- MCP resources (readable context, no tool round-trip) -----------
