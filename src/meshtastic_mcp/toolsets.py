@@ -1,17 +1,19 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Tool grouping, opt-in scoping, and dynamic server instructions.
+"""Tool grouping, per-caller scoping, and dynamic server instructions.
 
 By default (`MESHTASTIC_MCP_TOOLSETS` unset or `all`), every capability-active toolset is
 exposed for backwards compatibility. Callers and operators can opt into the compact `core`
 toolset (18 tools) or any subset via:
 - Process env: `MESHTASTIC_MCP_TOOLSETS=core` (or comma-separated names / `all`),
   `MESHTASTIC_MCP_READ_ONLY=1`
+- HTTP bearer token scopes: `read_only`, `toolset:<name>`, `toolset:all`
 - HTTP query parameters: `?read_only=true`, `?toolsets=core,replay`
 
 Query parameters can narrow (or select within server-permitted toolsets) but can NEVER
-widen past an explicit `MESHTASTIC_MCP_TOOLSETS` subset or disable `MESHTASTIC_MCP_READ_ONLY=1`.
+widen past an explicit `MESHTASTIC_MCP_TOOLSETS` subset, a bearer token's scope ceiling,
+or disable a server/token `read_only` lock.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
-from fastmcp.server.dependencies import get_http_request
+from fastmcp.server.dependencies import get_access_token, get_http_request
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.server.transforms import GetToolNext, Transform
 from fastmcp.tools import Tool
@@ -210,6 +212,33 @@ def read_only_requested(env: Mapping[str, str]) -> bool:
     return env.get(READ_ONLY_ENV, "").strip().lower() in _TRUTHY
 
 
+def _scope_ceiling(scopes: Sequence[str] | None) -> tuple[frozenset[str] | None, bool]:
+    """Extract `(allowed_toolsets, force_read_only)` from bearer token scopes.
+
+    Returns `(None, False)` when no scopes constrain the caller. If any `toolset:`
+    scope is declared (other than `toolset:all`), unknown names never widen the ceiling:
+    a token with only unrecognized `toolset:` names gets an empty `frozenset()` ceiling.
+    """
+    if not scopes:
+        return None, False
+    force_ro = any(s.strip().lower() in {"read_only", "readonly", "read-only"} for s in scopes)
+    explicit: set[str] = set()
+    allow_all = False
+    saw_toolset_scope = False
+    for raw in scopes:
+        s = raw.strip().lower()
+        if s.startswith("toolset:"):
+            saw_toolset_scope = True
+            val = s.split(":", 1)[1].strip()
+            if val == "all":
+                allow_all = True
+            elif val in known_toolsets():
+                explicit.add(val)
+    if allow_all or not saw_toolset_scope:
+        return None, force_ro
+    return frozenset(explicit), force_ro
+
+
 def _http_query_overrides() -> tuple[str | None, bool]:
     """Read optional `?toolsets=...` and `?read_only=true` from the active HTTP request."""
     try:
@@ -222,8 +251,18 @@ def _http_query_overrides() -> tuple[str | None, bool]:
     return q_toolsets, q_ro
 
 
+def _token_scopes() -> Sequence[str] | None:
+    try:
+        tok = get_access_token()
+    except RuntimeError:
+        return None
+    if tok is None:
+        return None
+    return tok.scopes
+
+
 class ToolsetTransform(Transform):
-    """Scope tools per process env and HTTP query parameters.
+    """Scope tools per process env, bearer token scopes, and HTTP query parameters.
 
     Hidden tools are excluded from both `tools/list` and `tools/call`.
     """
@@ -244,6 +283,7 @@ class ToolsetTransform(Transform):
         *,
         query_toolsets: str | None = None,
         query_read_only: bool = False,
+        token_scopes: Sequence[str] | None = None,
     ) -> tuple[frozenset[str] | None, bool]:
         """Compute `(visible_toolsets, read_only)` for the current caller."""
         if query_toolsets is None and not query_read_only:
@@ -251,18 +291,23 @@ class ToolsetTransform(Transform):
         else:
             q_ts, q_ro = query_toolsets, query_read_only
 
-        read_only = self._env_read_only or q_ro
+        scopes = _token_scopes() if token_scopes is None else token_scopes
+        tok_toolsets, tok_ro = _scope_ceiling(scopes)
+
+        read_only = self._env_read_only or tok_ro or q_ro
 
         if q_ts is not None and q_ts.strip():
             try:
                 requested = parse_toolsets(q_ts)
             except ToolsetError:
                 return frozenset(), read_only
+        elif tok_toolsets is not None:
+            requested = tok_toolsets
         else:
             requested = self._env_toolsets
 
-        # If the operator explicitly constrained MESHTASTIC_MCP_TOOLSETS to a subset (not 'all'),
-        # a caller query can only narrow within that ceiling.
+        # Apply hard ceilings (monotonic narrowing: never widen past env or token scope):
+        # 1. Explicit MESHTASTIC_MCP_TOOLSETS subset ceiling.
         effective = requested
         if self._env_explicit and self._env_toolsets is not None:
             if effective is None:
@@ -270,11 +315,18 @@ class ToolsetTransform(Transform):
             else:
                 effective = effective & self._env_toolsets
 
+        # 2. Bearer token toolset scope ceiling.
+        if tok_toolsets is not None:
+            if effective is None:
+                effective = tok_toolsets
+            else:
+                effective = effective & tok_toolsets
+
         return effective, read_only
 
     @property
     def active(self) -> bool:
-        return self._env_toolsets is not None or self._env_read_only
+        return True
 
     def _visible(self, name: str) -> bool:
         visible_sets, read_only = self.effective_scope()

@@ -209,3 +209,92 @@ def test_hidden_tool_cannot_be_resolved(server) -> None:
 
     assert asyncio.run(transform.get_tool("control_device_power", call_next)) is None
     assert asyncio.run(transform.get_tool("list_devices", call_next)) is not None
+
+
+def test_bearer_token_scopes_enforce_monotonic_ceiling(server) -> None:
+    t = toolsets.ToolsetTransform({}, lambda: server._READ_ONLY)
+
+    # Read-only core token cannot be widened by query params
+    assert t.effective_scope(token_scopes=["read_only", "toolset:core"], query_toolsets="all") == (
+        frozenset({"core"}),
+        True,
+    )
+    assert t.effective_scope(
+        token_scopes=["read_only", "toolset:core"], query_toolsets="replay"
+    ) == (frozenset(), True)
+    assert t.effective_scope(token_scopes=["read-only", "toolset:core"], query_read_only=False) == (
+        frozenset({"core"}),
+        True,
+    )
+
+    # Multi-toolset token can be narrowed by query params, never widened
+    assert t.effective_scope(
+        token_scopes=["toolset:core", "toolset:replay"], query_toolsets="core"
+    ) == (frozenset({"core"}), False)
+    assert t.effective_scope(
+        token_scopes=["toolset:core", "toolset:replay"], query_toolsets="core,hardware"
+    ) == (frozenset({"core"}), False)
+    assert t.effective_scope(token_scopes=["toolset:core"], query_read_only=True) == (
+        frozenset({"core"}),
+        True,
+    )
+
+    # Unknown toolset-only token fails closed (empty set)
+    assert t.effective_scope(token_scopes=["toolset:nonexistent"]) == (frozenset(), False)
+
+    # Read-only-only token keeps all server-permitted toolsets, read-only
+    assert t.effective_scope(token_scopes=["read_only"]) == (None, True)
+
+    # Env ceiling intersects with token ceiling (neither can widen the other)
+    env_capped = toolsets.ToolsetTransform(
+        {toolsets.TOOLSETS_ENV: "core,display"}, lambda: server._READ_ONLY
+    )
+    assert env_capped.effective_scope(token_scopes=["toolset:all"]) == (
+        frozenset({"core", "display"}),
+        False,
+    )
+    assert env_capped.effective_scope(token_scopes=["toolset:core", "toolset:replay"]) == (
+        frozenset({"core"}),
+        False,
+    )
+
+    env_ro = toolsets.ToolsetTransform({toolsets.READ_ONLY_ENV: "1"}, lambda: server._READ_ONLY)
+    assert env_ro.effective_scope(token_scopes=["toolset:all"]) == (None, True)
+
+
+def test_scoped_token_filters_list_call_and_dynamic_instructions(server, monkeypatch) -> None:
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+    from fastmcp.server.auth import AccessToken
+
+    ro_token = AccessToken(
+        token="t" * 40,
+        client_id="observer",
+        scopes=["read_only", "toolset:core"],
+    )
+    monkeypatch.setattr(toolsets, "get_access_token", lambda: ro_token)
+
+    async def _run():
+        async with Client(server.app) as client:
+            listed = await client.list_tools()
+            names = {tool.name for tool in listed}
+            # Every listed tool must be read-only and in core
+            assert names
+            assert names <= (_CORE & set(server._READ_ONLY))
+            assert "list_devices" in names
+            assert "control_device_power" not in names
+            assert "start_replay" not in names
+
+            # Calling a mutating or out-of-scope tool is rejected before running its handler
+            with pytest.raises(ToolError):
+                await client.call_tool("control_device_power", {"action": "reboot"})
+            with pytest.raises(ToolError):
+                await client.call_tool("start_replay", {})
+
+            # Dynamic instructions reflect only the scoped token's visible tools
+            instructions = client.instructions
+            assert instructions
+            assert "start_replay" not in instructions
+            assert "control_device_power" not in instructions
+
+    asyncio.run(_run())
