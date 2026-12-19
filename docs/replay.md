@@ -24,7 +24,9 @@ An `.mtcap` file is a 16-byte header (`MTCAP`, version byte 1, two zero bytes, t
 - `serial="pty"` creates a pseudo-terminal. Its path is `serial.path` in the status (also `connect[0]`), and a client opens it like a USB serial radio: `meshtastic --port <path> --info`.
 - Any other value is the path of an existing tty to attach to as the radio: an emulator's UART pty, or a USB-UART adapter wired to a device.
 
-`serial_baud` (default 38400, the firmware serial module's default) is the line speed set on a device and the pace writes to a pty are spaced at; 0 is unpaced. A serial line has no connect or disconnect: the session counts as connected while the line is open, and a client that restarts just sends `want_config_id` again on the same line. With `loop`, a device that goes away (an emulator that exits, an unplugged adapter) is reopened when it is back. From a shell: `meshtastic-mcp replay meshcon --serial pty`.
+`serial_baud` (default 38400, the firmware serial module's default) is the line speed set on a device and the pace writes to a pty are spaced at; 0 is unpaced. A serial line has no connect or disconnect: the session counts as `connected` while the line is open, whether or not anything is listening on the far end, and a client that restarts just sends `want_config_id` again on the same line. `synced` in the status (and in each inject reply) is the signal that a client is there: it turns true when a handshake that includes the node DB completes, and false again when a new one starts or the line closes. Wait for it before injecting a stimulus a test depends on; a packet injected before then may be written to a line nobody reads. With `loop`, a device that goes away (an emulator that exits, an unplugged adapter) is reopened when it is back. From a shell: `meshtastic-mcp replay meshcon --serial pty`.
+
+Serial mode needs a POSIX system (Linux, macOS); elsewhere it refuses to start, and TCP replay is unaffected. An existing tty is held by one session at a time: it is opened exclusively, and a second session asking for the same path is refused until the first is stopped.
 
 ## Pacing and window
 
@@ -36,7 +38,7 @@ Highest priority first:
 
 Pacing is deadline-anchored, so drift does not accumulate and a requested rate is delivered. `replay_status` reports `target_rate` against the live `achieved_rate`, so a stress run checks itself.
 
-`start` and `end` (ISO-8601, UTC when no zone is given) window the capture. `loop` restarts at the end. `limit_nodes` caps the node DB of a file source.
+`start` and `end` (ISO-8601, UTC when no zone is given) window the capture. `loop` restarts at the end. `limit_nodes` caps the node DB of a file source (SQLite and `.mtcap`, keeping the most recently heard).
 
 ## Synthetic mesh
 
@@ -90,6 +92,8 @@ Admin requests a client sends while setting a radio up are answered or kept as a
 - `set_channel`, a LoRa `set_config` and an External Notification `set_module_config` are kept and served on the next sync.
 - `set_time_only`, `set_fixed_position` and `add_contact` (a `SharedContact` from a contact link) are taken without an answer, as firmware does, and logged as `time_set`, `fixed_position_set` and `contact_added` events.
 - `begin_edit_settings` and `commit_edit_settings` are accepted.
+
+What a client sets stays for the life of the session: a client that reconnects, or the next one to connect, is served the changed channels (keys included) and LoRa settings. Any client that can reach the session can make these changes; nothing checks who it is. Keep a session to one trust group, and start a fresh one to hand a clean radio to someone else. A channel set with a role the firmware does not know is refused (`channel_set_refused`). The capture's traffic follows the slot, not the channel's name or key: a slot the client disabled gets no traffic, and one it renamed or re-keyed keeps getting that slot's packets.
 
 ## Discovery
 

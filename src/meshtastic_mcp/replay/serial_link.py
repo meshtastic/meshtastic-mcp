@@ -39,10 +39,25 @@ import contextlib
 import errno
 import os
 import select
-import termios
-import time
-import tty
 from typing import Any
+
+# POSIX only. Importing this module must still work elsewhere (the engine imports it
+# whatever the transport, and the MCP server imports the engine), so the terminal
+# modules load here when present and serial mode refuses to start when they are not.
+try:
+    import termios
+    import tty
+except ImportError:  # Windows
+    termios = None  # type: ignore[assignment]
+    tty = None  # type: ignore[assignment]
+
+SUPPORTED = termios is not None
+
+
+def _require_posix() -> None:
+    if not SUPPORTED:
+        raise OSError(errno.ENOTSUP, "serial replay needs a POSIX system (Linux, macOS)")
+
 
 DEFAULT_BAUD = 38400  # the firmware serial module's default (Serial_Baud.BAUD_DEFAULT)
 _DEVICE_FALLBACK_BAUD = 115200  # line speed for a device opened with baud=0
@@ -95,25 +110,34 @@ class SerialLink:
             return data
         return b""
 
+    def _raise_shut(self) -> None:
+        raise BrokenPipeError(errno.EPIPE, f"serial link {self.path} is shut down")
+
     def sendall(self, data: bytes) -> None:
         view = memoryview(data)
         while view:
             if self._shut:
-                raise BrokenPipeError(errno.EPIPE, f"serial link {self.path} is shut down")
-            _, writable, _ = select.select([], [self.fd], [], self._send_timeout)
+                self._raise_shut()
+            # The wake pipe too: shutdown() must end a write that waits on a full line,
+            # whatever send_timeout is (0 waits for ever).
+            woke, writable, _ = select.select([self._wake_r], [self.fd], [], self._send_timeout)
+            if woke or self._shut:
+                self._raise_shut()
             if not writable:
                 raise TimeoutError(
                     f"serial write to {self.path} made no progress in {self._send_timeout}s"
                 )
-            if self._shut:  # closed while we waited: the fd may already be someone else's
-                continue
             try:
                 sent = os.write(self.fd, view[:_WRITE_CHUNK])
             except BlockingIOError:
                 continue
             view = view[sent:]
         if self._pace_baud > 0:
-            time.sleep(len(data) * 10 / self._pace_baud)  # 8N1: 10 bits on the wire per byte
+            # 8N1: 10 bits on the wire per byte. Waited on the wake pipe, so a stop does
+            # not sit out the delay (at a low baud a frame takes seconds).
+            woke, _, _ = select.select([self._wake_r], [], [], len(data) * 10 / self._pace_baud)
+            if woke or self._shut:
+                self._raise_shut()
 
     def shutdown(self, how: int = 0) -> None:
         """End the link from any thread: a blocked ``recv`` returns ``b""``."""
@@ -143,6 +167,7 @@ class Pty:
     """
 
     def __init__(self) -> None:
+        _require_posix()
         self.master, self.slave = os.openpty()
         # Binary-clean: no echo, no CR/LF translation, no line buffering.
         tty.setraw(self.slave)
@@ -168,8 +193,11 @@ def open_device(path: str, baud: int, *, send_timeout: float) -> SerialLink:
 
     pyserial does the line setup (raw mode, the speed, including the non-standard
     ones a plain termios call cannot set on macOS); the I/O is :class:`SerialLink`'s.
+    The tty is opened exclusively (``flock``), so a second session, or another
+    program that also asks for exclusive use, cannot share the line.
     Raises ``OSError`` (``serial.SerialException`` is one) when it cannot be opened.
     """
+    _require_posix()
     import serial  # pyserial — a core dependency
 
     port = serial.Serial(
@@ -177,5 +205,6 @@ def open_device(path: str, baud: int, *, send_timeout: float) -> SerialLink:
         baudrate=baud if baud > 0 else _DEVICE_FALLBACK_BAUD,
         timeout=0,
         write_timeout=0,
+        exclusive=True,
     )
     return SerialLink(port.fileno(), path, send_timeout=send_timeout, owner=port)

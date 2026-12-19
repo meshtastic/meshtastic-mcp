@@ -543,7 +543,7 @@ def _build_replay_session(args):
     elif args.source.endswith(".jsonl"):
         cap = replay_capture.from_recorder_jsonl(args.source)
     elif args.source.endswith(".mtcap"):
-        cap = replay_capture.from_mtcap(args.source)
+        cap = replay_capture.from_mtcap(args.source, limit_nodes=200)  # as from_sqlite's default
     else:
         cap = replay_capture.from_sqlite(args.source)
 

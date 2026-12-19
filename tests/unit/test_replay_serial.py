@@ -534,3 +534,194 @@ def test_set_time_only_is_taken_and_logged():
         client.close()
     finally:
         sess.stop()
+
+
+# ── review follow-ups (PR #255) ──────────────────────────────────────────────
+
+
+def _spy(sess: ReplaySession) -> list[tuple[str, dict]]:
+    events: list[tuple[str, dict]] = []
+    real_log = sess._log_event
+
+    def spy(kind: str, **fields):
+        events.append((kind, fields))
+        real_log(kind, **fields)
+
+    sess._log_event = spy  # type: ignore[method-assign]
+    return events
+
+
+def test_shutdown_ends_a_write_blocked_on_a_full_line():
+    """send_timeout=0 waits for ever on a line nobody reads; a stop must still end it."""
+    import threading
+
+    from meshtastic_mcp.replay.serial_link import Pty
+
+    pty = Pty()
+    link = pty.link(send_timeout=0, pace_baud=0)
+    raised: list[BaseException] = []
+
+    def write() -> None:
+        try:
+            link.sendall(b"x" * 1_000_000)  # far more than a pty buffers
+        except BaseException as exc:  # recorded for the assert
+            raised.append(exc)
+
+    t = threading.Thread(target=write, daemon=True)
+    t.start()
+    time.sleep(0.3)
+    assert t.is_alive()  # blocked: the line is full
+    link.shutdown()
+    t.join(timeout=2)
+    try:
+        assert not t.is_alive()
+        assert isinstance(raised[0], BrokenPipeError)
+    finally:
+        link.close()
+        pty.close()
+
+
+def test_shutdown_ends_the_pacing_delay():
+    """At 1 baud a 10-byte frame is 100 s of line time; a stop does not sit it out."""
+    import threading
+
+    from meshtastic_mcp.replay.serial_link import Pty
+
+    pty = Pty()
+    link = pty.link(send_timeout=5, pace_baud=1)
+    raised: list[BaseException] = []
+
+    def write() -> None:
+        try:
+            link.sendall(b"0123456789")
+        except BaseException as exc:
+            raised.append(exc)
+
+    t = threading.Thread(target=write, daemon=True)
+    t.start()
+    time.sleep(0.2)
+    t0 = time.time()
+    link.shutdown()
+    t.join(timeout=2)
+    try:
+        assert not t.is_alive()
+        assert time.time() - t0 < 1.0
+        assert isinstance(raised[0], BrokenPipeError)
+    finally:
+        link.close()
+        pty.close()
+
+
+def test_replay_imports_without_termios_and_serial_refuses():
+    """Windows has no termios: the replay package (and so the MCP server) must still
+    import, TCP replay is unaffected, and serial mode fails start() with a clear error."""
+    import subprocess
+
+    code = (
+        "import sys\n"
+        # pyserial and meshtastic load first: on Windows pyserial has its own backend,
+        # so only this package's use of termios is what is being taken away.
+        "import serial, meshtastic\n"
+        "sys.modules['termios'] = None\n"
+        "sys.modules['tty'] = None\n"
+        "from meshtastic_mcp.replay import ReplayParams, ReplaySession, SerialOpenError, sim\n"
+        "from meshtastic_mcp.replay import serial_link\n"
+        "assert serial_link.SUPPORTED is False\n"
+        "cap = sim.generate(nodes=3, days=1, seed=1, start=1_700_000_000)\n"
+        "try:\n"
+        "    ReplaySession('w', cap, ReplayParams(serial='pty')).start()\n"
+        "except SerialOpenError as e:\n"
+        "    assert 'POSIX' in str(e), e\n"
+        "else:\n"
+        "    raise SystemExit('serial start did not fail')\n"
+        "print('ok')\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "ok"
+
+
+def test_synced_says_a_client_completed_a_handshake():
+    """On a serial line `connected` is only an open line; `synced` is a client that synced."""
+    sess = ReplaySession(
+        "sync", _capture(), ReplayParams(serial="pty", serial_baud=0, rate=1, node_delay=0)
+    )
+    sess.start()
+    try:
+        st = _status_dict(sess)
+        assert st["connected"] is True
+        assert st["synced"] is False  # nobody has said a word on the line yet
+        client = _Tty.open(st["serial"]["path"])
+        client.sync(0x5150)
+        assert _wait(lambda: _status_dict(sess)["synced"])
+        assert sess.inject([mesh_pb2.MeshPacket()]) == 1
+        client.close()
+    finally:
+        sess.stop()
+
+
+def test_unknown_channel_role_is_refused_and_the_session_carries_on():
+    from meshtastic.protobuf import admin_pb2, portnums_pb2
+
+    sess = ReplaySession(
+        "role", _capture(), ReplayParams(serial="pty", serial_baud=0, rate=1, node_delay=0)
+    )
+    events = _spy(sess)
+    sess.start()
+    try:
+        client = _Tty.open(_status_dict(sess)["serial"]["path"])
+        client.sync(4242)
+        req = admin_pb2.AdminMessage()
+        req.set_channel.index = 1
+        req.set_channel.role = 99  # parses; has no name
+        mp = mesh_pb2.MeshPacket(to=sess.params.observer_num, id=0x99)
+        mp.decoded.portnum = portnums_pb2.PortNum.ADMIN_APP
+        mp.decoded.payload = req.SerializeToString()
+        client.send(packet=mp)
+        assert _wait(lambda: any(k == "channel_set_refused" for k, _ in events))
+        assert [f for k, f in events if k == "channel_set_refused"] == [{"index": 1, "role": 99}]
+        assert 1 not in sess._channel_overrides
+        assert client.sync(4243)["my_info"] == 1  # still serving
+        client.close()
+    finally:
+        sess.stop()
+
+
+def test_a_slot_the_client_disabled_carries_no_traffic():
+    from meshtastic.protobuf import channel_pb2
+
+    cap = _capture()
+    sess = ReplaySession("off", cap, ReplayParams(serial="pty", serial_baud=0))
+    name = cap.channels[0]
+    assert sess._slot(name) == 0
+    sess._channel_overrides[0] = channel_pb2.Channel(
+        index=0, role=channel_pb2.Channel.Role.DISABLED
+    )
+    assert sess._slot(name) is None
+    renamed = channel_pb2.Channel(index=0, role=channel_pb2.Channel.Role.PRIMARY)
+    renamed.settings.name = "Other"
+    sess._channel_overrides[0] = renamed
+    assert sess._slot(name) == 0  # renamed, still the slot's traffic
+
+
+def test_an_existing_tty_is_served_by_one_session_at_a_time(tmp_path):
+    from meshtastic_mcp.replay.engine import ReplayManager
+
+    master, slave = os.openpty()
+    path = os.ttyname(slave)
+    os.close(slave)
+    link = tmp_path / "uart.tty"
+    os.symlink(path, link)
+    mgr = ReplayManager()
+    try:
+        first = mgr.start(_capture(), ReplayParams(serial=path, node_delay=0))
+        assert first["serial"]["path"] == path
+        # the same tty, by another name: refused, naming who holds it
+        with pytest.raises(SerialOpenError, match=first["id"]):
+            mgr.start(_capture(), ReplayParams(serial=str(link), node_delay=0))
+        mgr.stop(first["id"])
+        second = mgr.start(_capture(), ReplayParams(serial=str(link), node_delay=0))
+        assert second["id"] != first["id"]
+    finally:
+        mgr.stop()
+        os.close(master)

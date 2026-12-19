@@ -382,6 +382,11 @@ class _SessionState:
     stream_base: int = 0
     local_metrics_sent: int = 0  # DEVICE_METRICS telemetry emitted for the local node
     connected: bool = False
+    # The current client has finished a handshake that included the node DB (its
+    # config_complete_id went out). On TCP a client is connected only once it opens a
+    # socket; on a serial line `connected` just means the line is open, so this is the
+    # signal that the app on the far end is there and listening.
+    synced: bool = False
     error: str | None = None
     ended: bool = False
 
@@ -650,6 +655,7 @@ class ReplaySession:
                 if self._client is client:
                     self.state.error = error
                     self.state.connected = False
+                    self.state.synced = False
                     self.state.pass_complete = False
                     self._client = None
                     self._owner_cancel = None
@@ -765,6 +771,7 @@ class ReplaySession:
                 nonce = tr.want_config_id
                 nodeless = nonce == NONCE_NODELESS
                 self._log_event("want_config", nonce=nonce, nodeless=nodeless)
+                self.state.synced = False  # the client is starting over
                 # Every want_config restarts the handshake, as in firmware, so a config
                 # re-sync on an open socket gets the config again.
                 if nonce == NONCE_DB:
@@ -776,6 +783,9 @@ class ReplaySession:
                 fr = mesh_pb2.FromRadio()
                 fr.config_complete_id = nonce
                 send(fr)
+                if not nodeless:
+                    self.state.synced = True
+                    self._log_event("client_synced", nonce=nonce)
                 if not nodeless and not streaming[0]:
                     streaming[0] = True
                     threading.Thread(
@@ -959,13 +969,22 @@ class ReplaySession:
         return sum(1 for n in self.capture.nodes if n.num & 0xFFFFFFFF not in self._removed_nodes)
 
     def _slot(self, ch_name: str) -> int | None:
-        """The advertised slot for a channel name, or None for a channel past the limit.
+        """The advertised slot for a channel name, or None when nothing should go out.
+
+        None for a channel past the limit, or one whose slot the client disabled.
 
         A name the capture never listed keeps the primary slot.
         """
         if ch_name in self._unadvertised:
             return None
-        return self._ch_index.get(ch_name, 0)
+        slot = self._ch_index.get(ch_name, 0)
+        # A slot the client switched off carries nothing: it would show the packet on a
+        # channel it lists as disabled. (A client that renames or re-keys a slot still
+        # gets the capture's traffic for that slot on it, as the slot is the identity.)
+        override = self._channel_overrides.get(slot)
+        if override is not None and override.role == channel_pb2.Channel.Role.DISABLED:
+            return None
+        return slot
 
     def _send_unless_removed(self, send: Any, mp: mesh_pb2.MeshPacket) -> bool:
         """Send `mp` unless its sender was removed; True when it went out."""
@@ -1019,6 +1038,11 @@ class ReplaySession:
             return  # a batch of settings: each is taken as it comes
         if variant == "set_channel":
             ch = req.set_channel
+            if ch.role not in channel_pb2.Channel.Role.values():
+                # A role this firmware does not know: refused, as firmware would not
+                # store it either, and logged by number (it has no name).
+                self._log_event("channel_set_refused", index=ch.index, role=int(ch.role))
+                return
             if 0 <= ch.index < MAX_CHANNELS:
                 self._channel_overrides[ch.index] = channel_pb2.Channel()
                 self._channel_overrides[ch.index].CopyFrom(ch)
@@ -1672,12 +1696,31 @@ class ReplayManager:
 
     def start(self, capture: Capture, params: ReplayParams) -> dict[str, Any]:
         with self._lock:
+            self._check_serial_free(params.serial)
             self._counter += 1
             sid = f"replay-{self._counter}"
             sess = ReplaySession(sid, capture, params)
             sess.start()
             self._sessions[sid] = sess
         return self.status(sid)
+
+    def _check_serial_free(self, serial: str | None) -> None:
+        """One session per existing tty: two would split one byte stream between them.
+
+        Call with the lock held. The open itself is exclusive too (see
+        `serial_link.open_device`); this gives the clearer error, and covers the time a
+        looping session has the device closed while it waits for it to come back.
+        """
+        if not serial or serial == "pty":
+            return
+        want = os.path.realpath(serial)
+        for other in self._sessions.values():
+            held = other.params.serial
+            if held and held != "pty" and not other.state.ended and os.path.realpath(held) == want:
+                raise SerialOpenError(
+                    f"serial {serial!r} is already served by {other.state.id}; "
+                    "stop that session first"
+                )
 
     def status(self, sid: str | None = None) -> dict[str, Any]:
         with self._lock:
@@ -1699,7 +1742,12 @@ class ReplayManager:
         if sess is None:
             return {"error": f"no session {sid}"}
         n = sess.inject(packets, channel=channel, fuzz=fuzz)
-        return {"id": sid, "queued": n, "connected": sess.state.connected}
+        return {
+            "id": sid,
+            "queued": n,
+            "connected": sess.state.connected,
+            "synced": sess.state.synced,
+        }
 
     def inject_fromradio(self, sid: str, messages: list[mesh_pb2.FromRadio]) -> dict[str, Any]:
         with self._lock:
@@ -1707,7 +1755,12 @@ class ReplayManager:
         if sess is None:
             return {"error": f"no session {sid}"}
         n = sess.inject_fromradio(messages)
-        return {"id": sid, "queued": n, "connected": sess.state.connected}
+        return {
+            "id": sid,
+            "queued": n,
+            "connected": sess.state.connected,
+            "synced": sess.state.synced,
+        }
 
     def stop(self, sid: str | None = None) -> dict[str, Any]:
         with self._lock:
@@ -1772,6 +1825,7 @@ def _status_dict(sess: ReplaySession) -> dict[str, Any]:
         "stats_sent": st.stats_sent,
         "duplicates_seen": st.stats_dupes,
         "connected": st.connected,
+        "synced": st.synced,
         "client": st.client_addr,
         "ended": st.ended,
         "error": st.error,

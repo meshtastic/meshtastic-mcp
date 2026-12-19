@@ -60,10 +60,15 @@ def _load_replay_capture(
         return replay_sim.generate(
             nodes=sim_nodes, days=sim_days, seed=sim_seed, start=sim_start, profile=prof
         )
-    if kind == "jsonl" or source.endswith(".jsonl"):
+    if kind == "auto":  # the file's suffix decides only when no format was named
+        if source.endswith(".jsonl"):
+            kind = "jsonl"
+        elif source.endswith(".mtcap"):
+            kind = "mtcap"
+    if kind == "jsonl":
         return replay_capture.from_recorder_jsonl(source)
-    if kind == "mtcap" or source.endswith(".mtcap"):
-        return replay_capture.from_mtcap(source)
+    if kind == "mtcap":
+        return replay_capture.from_mtcap(source, limit_nodes=max(limit_nodes, 0))
     return replay_capture.from_sqlite(source, limit_nodes=limit_nodes, channel_specs=channels)
 
 

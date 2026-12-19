@@ -368,7 +368,17 @@ def from_events(
 MTCAP_MAGIC = b"MTCAP\x01\x00\x00"
 
 
-def from_mtcap(path: str | os.PathLike[str], *, label: str | None = None) -> Capture:
+def _enum_name(enum_type: Any, value: int) -> str | None:
+    """An enum number's name, or None for one this protobuf version does not know."""
+    try:
+        return enum_type.Name(value)
+    except ValueError:
+        return None
+
+
+def from_mtcap(
+    path: str | os.PathLike[str], *, label: str | None = None, limit_nodes: int = 0
+) -> Capture:
     """Full-fidelity capture from a client-side frame log (``*.mtcap``).
 
     The file is what a client of a radio's API saw, as it saw it: every ``FromRadio``
@@ -386,17 +396,23 @@ def from_mtcap(path: str | os.PathLike[str], *, label: str | None = None) -> Cap
     list the ``channel`` frames, and the packets the ``packet`` frames, already decoded
     by the radio. Everything else in the log (config, metadata, queue status) is the
     radio talking about itself, which a replay device says for itself.
+
+    ``limit_nodes`` > 0 keeps that many nodes, the most recently heard, as
+    :func:`from_sqlite` does; 0 keeps them all.
     """
     import struct
 
     p = Path(path)
-    data = p.read_bytes()
-    if len(data) < 16 or data[:8] != MTCAP_MAGIC:
-        raise ValueError(f"{p.name}: not an .mtcap capture (version 1)")
+    with p.open("rb") as fh:  # the header first: a file that is not one is not read whole
+        head = fh.read(16)
+        if len(head) < 16 or head[:8] != MTCAP_MAGIC:
+            raise ValueError(f"{p.name}: not an .mtcap capture (version 1)")
+        data = head + fh.read()
     start = struct.unpack_from("<I", data, 8)[0]
 
     cap = Capture(label=label or p.stem)
     nodes: dict[int, NodeRow] = {}
+    last_heard: dict[int, int] = {}
     names: dict[int, str] = {}
     packets: list[tuple[int, bytes, int]] = []
     off = 16
@@ -421,15 +437,18 @@ def from_mtcap(path: str | os.PathLike[str], *, label: str | None = None) -> Cap
                 u.id or f"!{ni.num:08x}",
                 u.long_name or None,
                 u.short_name or None,
-                mesh_pb2.HardwareModel.Name(u.hw_model) if u.hw_model else None,
-                config_pb2.Config.DeviceConfig.Role.Name(u.role),
+                # A number newer than this protobuf version reads as unknown, not an error.
+                _enum_name(mesh_pb2.HardwareModel, u.hw_model) if u.hw_model else None,
+                _enum_name(config_pb2.Config.DeviceConfig.Role, u.role),
             )
             if ni.HasField("position") and (ni.position.latitude_i or ni.position.longitude_i):
                 row.lat_i, row.lon_i = ni.position.latitude_i, ni.position.longitude_i
             if len(u.public_key) == 32:
                 row.public_key = bytes(u.public_key)
+                row.key_verified = ni.is_key_manually_verified
             row.is_favorite = ni.is_favorite
             nodes[ni.num] = row
+            last_heard[ni.num] = ni.last_heard
         elif which == "channel":
             ch = fr.channel
             if ch.role:  # not DISABLED
@@ -440,7 +459,18 @@ def from_mtcap(path: str | os.PathLike[str], *, label: str | None = None) -> Cap
             t = fr.packet.rx_time or (start + ms // 1000 if start else ms // 1000)
             packets.append((t, fr.packet.SerializeToString(), fr.packet.channel))
 
-    cap.nodes = list(nodes.values())
+    rows = list(nodes.values())
+    if limit_nodes > 0:
+        rows = sorted(rows, key=lambda r: last_heard.get(r.num, 0), reverse=True)[:limit_nodes]
+    cap.nodes = rows
+    # The engine knows a channel by its name, so two slots with one name (two unnamed
+    # channels both read "LongFast") would be merged onto one slot. A later slot whose
+    # name is taken gets its index added.
+    seen: set[str] = set()
+    for i in sorted(names):
+        if names[i] in seen:
+            names[i] = f"{names[i]}-{i}"
+        seen.add(names[i])
     cap.channels = [names[i] for i in sorted(names)] or ["LongFast"]
     primary = names.get(0, cap.channels[0])
     cap.packets = sorted(
@@ -530,7 +560,7 @@ def node_to_nodeinfo(n: NodeRow, *, last_heard: int) -> mesh_pb2.NodeInfo:
     if n.public_key:  # 2.8 signed node data: PKC key + manual-verification flag
         ni.user.public_key = n.public_key
         ni.is_key_manually_verified = n.key_verified
-    if n.lat_i and n.lon_i:
+    if n.lat_i is not None and n.lon_i is not None:  # 0 is a real latitude (the equator)
         ni.position.latitude_i = n.lat_i
         ni.position.longitude_i = n.lon_i
     ni.is_favorite = n.is_favorite
