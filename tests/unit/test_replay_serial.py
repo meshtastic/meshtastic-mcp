@@ -19,7 +19,6 @@ import select
 import struct
 import sys
 import time
-import tty
 from collections import Counter
 
 import pytest
@@ -28,7 +27,10 @@ from meshtastic.protobuf import mesh_pb2
 from meshtastic_mcp.replay import ReplayParams, ReplaySession, SerialOpenError, sim
 from meshtastic_mcp.replay.engine import _status_dict
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="ptys are POSIX-only")
+# `tty` pulls in `termios`, which does not exist on Windows. Import it through
+# importorskip so collection skips this POSIX-only module instead of erroring
+# before any skip marker can apply (`pytest tests/unit` must run on Windows).
+tty = pytest.importorskip("tty")
 
 
 class _Tty:

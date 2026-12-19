@@ -130,10 +130,16 @@ class Capture:
         for the connected node so the app's map/distances look right."""
         import statistics
 
-        lats = [n.lat_i for n in self.nodes if n.lat_i]
-        lons = [n.lon_i for n in self.nodes if n.lon_i]
-        if not lats or not lons:
+        # Lat and lon must come from the same nodes, or the two medians describe
+        # different sets. 0 is a real coordinate (equator / prime meridian), so
+        # filter on presence, not truthiness — an absent coordinate is None.
+        coords = [
+            (n.lat_i, n.lon_i) for n in self.nodes if n.lat_i is not None and n.lon_i is not None
+        ]
+        if not coords:
             return None
+        lats = [lat for lat, _ in coords]
+        lons = [lon for _, lon in coords]
         return (int(statistics.median(lats)), int(statistics.median(lons)))
 
 
@@ -441,8 +447,14 @@ def from_mtcap(
                 _enum_name(mesh_pb2.HardwareModel, u.hw_model) if u.hw_model else None,
                 _enum_name(config_pb2.Config.DeviceConfig.Role, u.role),
             )
-            if ni.HasField("position") and (ni.position.latitude_i or ni.position.longitude_i):
-                row.lat_i, row.lon_i = ni.position.latitude_i, ni.position.longitude_i
+            if ni.HasField("position"):
+                # Keep each coordinate's presence: the fields are `optional`, so a
+                # latitude-only fix stays latitude-only (lon None) rather than
+                # inventing longitude 0. 0 itself is a real, supplied coordinate.
+                if ni.position.HasField("latitude_i"):
+                    row.lat_i = ni.position.latitude_i
+                if ni.position.HasField("longitude_i"):
+                    row.lon_i = ni.position.longitude_i
             if len(u.public_key) == 32:
                 row.public_key = bytes(u.public_key)
                 row.key_verified = ni.is_key_manually_verified

@@ -1851,14 +1851,29 @@ def _alerts(rng, P, meta, sensors, start_epoch, end_epoch, hod):
     pool = list(sensors) + [
         m for m in meta if m not in sensors and not m["role"].startswith("ROUTER")
     ]
-    names = rng.sample(_DETECTION_NAMES, min(len(_DETECTION_NAMES), count))
+    chosen = pool[:count]
+    # One name per selected node. Past the fixed pool, reuse names with a numeric
+    # suffix so a `detection_sensors` above seven still names every sensor instead
+    # of silently dropping the extras when the two lists are zipped.
+    order = list(_DETECTION_NAMES)
+    rng.shuffle(order)
+    names = [
+        order[i % len(order)] + ("" if i < len(order) else f" {i // len(order) + 1}")
+        for i in range(len(chosen))
+    ]
     per_hour = float(P.get("detection_events_per_hour", 0.0))
     state_iv = int(P.get("detection_state_interval", 0))
-    for m, name in zip(pool[:count], names, strict=False):
+    for m, name in zip(chosen, names, strict=True):
+        # A node only transmits while it is on the mesh — clamp to its presence
+        # window, as the periodic traffic loop does.
+        win_start = max(start_epoch, m["join_t"])
+        win_end = min(end_epoch, m["leave_t"])
+        if win_start >= win_end:
+            continue
         bell = rng.random() < float(P.get("detection_bell_fraction", 0.0))
         if per_hour > 0:
-            t = start_epoch + int(rng.expovariate(per_hour / 3600))
-            while t < end_epoch:
+            t = win_start + int(rng.expovariate(per_hour / 3600))
+            while t < win_end:
                 # people trip sensors when they are about
                 if rng.random() < max(0.15, _activity(hod(t))):
                     out.append(
@@ -1866,15 +1881,17 @@ def _alerts(rng, P, meta, sensors, start_epoch, end_epoch, hod):
                     )
                 t += max(60, int(rng.expovariate(per_hour / 3600)))
         if state_iv > 0:
-            t = start_epoch + rng.randint(0, state_iv)
-            while t < end_epoch:
+            t = win_start + rng.randint(0, state_iv)
+            while t < win_end:
                 out.append((t, m["num"], 10, f"{name} state: {rng.randint(0, 1)}".encode()))
                 t += state_iv
     bells = float(P.get("alert_bells_per_day", 0.0))
     if bells > 0:
         t = start_epoch + int(rng.expovariate(bells / 86400))
         while t < end_epoch:
-            out.append((t, rng.choice(meta)["num"], 1, ALERT_BELL_TEXT.encode("utf-8")))
+            online = [m for m in meta if m["join_t"] <= t < m["leave_t"]]
+            if online:
+                out.append((t, rng.choice(online)["num"], 1, ALERT_BELL_TEXT.encode("utf-8")))
             t += max(60, int(rng.expovariate(bells / 86400)))
     return out
 
