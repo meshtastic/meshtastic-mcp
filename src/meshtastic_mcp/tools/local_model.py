@@ -1,39 +1,45 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Local-model tools: offload to a local model, and bring its backend up."""
+"""Local-model tools: offload recorder/vision triage to a local GPU backend."""
 
 from __future__ import annotations
 
-from typing import Any
+import json
+import os
+from typing import Any, Literal
 
 from fastmcp.exceptions import ToolError
 
 from .. import log_query
 from ._app import local_serve_tool, local_tool
-from .core import triage_bundle
+
+
+@local_serve_tool()
+def get_local_model_status() -> dict[str, Any]:
+    """Check local model backend (`ollama` or `openai`), reachability, and loaded model lanes."""
+    from .. import llama_server, local_model
+
+    return {
+        "backend": local_model.backend(),
+        "url": (
+            local_model.base_url() if local_model.backend() == "openai" else local_model.host()
+        ),
+        "reachable": local_model.available(),
+        "models": local_model.list_models(),
+        "lanes": {lane: local_model.model(lane) for lane in ("default", "fast", "vision")},
+        "llama_server": llama_server.status(),
+    }
 
 
 @local_tool()
-def summarize_window(
+def summarize_recorder_window(
     start: str = "-5m",
     end: str = "now",
     focus: str = "anomalies and errors",
-    lane: str = "default",
+    lane: Literal["default", "fast"] = "default",
 ) -> dict[str, Any]:
-    """Summarize a recorder window (logs, packets, events) using a local model offload.
-
-    Untrusted draft: verify against raw windows before correctness-critical decisions.
-    Returns `{summary, model, counts}`.
-
-    Args:
-        start: Window start, e.g. `-5m`, `now`, or epoch/ISO.
-        end: Window end, in the same forms.
-        focus: What to focus the summary on, e.g. "errors", "reboots", "who talked to whom".
-        lane: Model lane, `fast` or `default`.
-    """
-    import json
-
+    """Summarize a recorder window locally to save context tokens. Treat output as a draft."""
     from .. import local_model
 
     logs = log_query.logs_window(start, end, max_lines=200)
@@ -48,10 +54,8 @@ def summarize_window(
         default=str,
     )[:24000]
     system = (
-        "You are a Meshtastic device-log triage assistant. Given recorder JSON "
-        "(firmware logs, mesh packets, connection/node events), produce a terse "
-        "bullet summary. Be specific (node ids, portnums, error strings, counts). "
-        "No preamble."
+        "You are a Meshtastic device-log triage assistant. Produce a terse bullet summary "
+        "with node ids, portnums, errors, and counts. No preamble."
     )
     prompt = f"Focus on: {focus}\n\nRecorder window {start}..{end}:\n{blob}"
     try:
@@ -70,50 +74,27 @@ def summarize_window(
 
 
 @local_tool()
-def vision_oracle(image_path: str, question: str) -> dict[str, Any]:
-    """Ask a yes/no question about a local screenshot via an offline multimodal model.
-
-    Fallback when the a11y tree is empty (WebView, Canvas, map); prefer a11y dumps when
-    available. Returns `{match, answer, evidence, model}`.
-
-    Args:
-        image_path: Path to the screenshot image on this host.
-        question: A yes/no question about the screenshot.
-    """
-    from .. import local_model
-
-    try:
-        return local_model.vision_assert(image_path, question)
-    except (local_model.LocalModelError, OSError) as exc:
-        raise ToolError(str(exc)) from exc
-
-
-@local_tool()
-def triage_window(
-    start: str = "-2m", end: str = "now", token: str = "", screenshot: str = ""
+def triage_recorder_window(
+    start: str = "-2m",
+    end: str = "now",
+    marker: str = "",
+    screenshot: str = "",
 ) -> dict[str, Any]:
-    """First-pass e2e failure triage via a local model (buckets device-plane logs/packets/events).
-
-    Draft hypothesis only — confirm PASS/FAIL against raw artifacts.
-    Returns `{bucket, reasoning, vision, counts}`.
-
-    Args:
-        start: Window start, e.g. `-2m`, `now`, or epoch/ISO.
-        end: Window end, in the same forms.
-        token: Marker token that scopes the triage, such as the message the test sent.
-        screenshot: Path to an app screenshot; folds in a local vision read of the app.
-    """
-    import json
-
+    """Classify an e2e failure window locally (`never_sent`, `sent_not_received`, etc.). Draft."""
     from .. import local_model
 
-    bundle = triage_bundle(start, end)
+    bundle = {
+        "window": {"start": start, "end": end},
+        "packets": log_query.packets_window(start, end),
+        "logs": log_query.logs_window(start, end),
+        "events": log_query.events_window(start, end),
+    }
     vision = None
     if screenshot:
         q = (
-            f"Does the app screen show the message/marker '{token}'?"
-            if token
-            else ("Describe what app screen and key content is visible.")
+            f"Does the app screen show the message/marker '{marker}'?"
+            if marker
+            else "Describe what app screen and key content is visible."
         )
         try:
             vision = local_model.vision_assert(screenshot, q)
@@ -121,14 +102,12 @@ def triage_window(
             vision = {"error": str(exc)}
     blob = json.dumps(bundle, default=str)[:20000]
     system = (
-        "You triage Meshtastic device<->app e2e failures. Given the device-plane "
-        "recorder window (and optionally an app-side vision read), classify the "
-        "failure into exactly one bucket and justify in one line. Buckets: "
+        "You triage Meshtastic device<->app e2e failures. Classify into one bucket: "
         "never_sent, sent_not_received, received_not_rendered, rendered_not_asserted, "
         "no_failure. Reply:\nBUCKET: <one>\nWHY: <one line>."
     )
     prompt = (
-        f"marker token: {token or '(none)'}\n"
+        f"marker: {marker or '(none)'}\n"
         f"app vision read: {json.dumps(vision) if vision else '(none)'}\n\n"
         f"device window {start}..{end}:\n{blob}"
     )
@@ -155,45 +134,29 @@ def triage_window(
     }
 
 
-@local_serve_tool()
-def local_model_status() -> dict[str, Any]:
-    """Report active local-model backend (`ollama`/`openai`), URL, reachability, lanes, and managed
-    server.
+@local_tool()
+def inspect_image_locally(image_path: str, question: str) -> dict[str, Any]:
+    """Answer a yes/no question about a local screenshot using an offline multimodal model."""
+    from .. import local_model
 
-    Returns `{backend, url, reachable, models, lanes, llama_server}`.
-    """
-    from .. import llama_server, local_model
-
-    return {
-        "backend": local_model.backend(),
-        "url": (
-            local_model.base_url() if local_model.backend() == "openai" else local_model.host()
-        ),
-        "reachable": local_model.available(),
-        "models": local_model.list_models(),
-        "lanes": {lane: local_model.model(lane) for lane in ("default", "fast", "vision")},
-        "llama_server": llama_server.status(),
-    }
+    try:
+        return local_model.vision_assert(image_path, question)
+    except (local_model.LocalModelError, OSError) as exc:
+        raise ToolError(str(exc)) from exc
 
 
 @local_serve_tool()
-def local_model_serve(
-    model_ref: str = "ggml-org/gemma-4-E2B-it-GGUF", port: int = 8080, install: bool = False
+def manage_local_model(
+    action: Literal["start", "stop"],
+    model_ref: str = "ggml-org/gemma-4-E2B-it-GGUF",
+    port: int = 8080,
+    install: bool = False,
 ) -> dict[str, Any]:
-    """Start a detached llama.cpp OpenAI-compatible server for local-model offload.
-
-    Points this process at its `/v1` endpoint. Returns `{ok, url, log, pid, port, model}`
-    or `{ok: false, error, stage?}`.
-
-    Args:
-        model_ref: Hugging Face GGUF repo to serve.
-        port: Local port for the server.
-        install: Set `install=True` to fetch the llama.cpp binary first (networked).
-    """
-    import os
-
+    """Start or stop a local `llama-server` backend (`start` uses `model_ref`/`port`/`install`)."""
     from .. import llama_server
 
+    if action == "stop":
+        return llama_server.stop()
     if install and not llama_server.available():
         ins = llama_server.install()
         if not ins.get("ok"):
@@ -206,14 +169,3 @@ def local_model_serve(
         os.environ["MESHTASTIC_MCP_LOCAL_BACKEND"] = "openai"
         os.environ["MESHTASTIC_MCP_LOCAL_BASE_URL"] = result["url"]
     return result
-
-
-@local_serve_tool()
-def local_model_serve_stop() -> dict[str, Any]:
-    """Stop the llama.cpp server started by `local_model_serve` (if any).
-
-    Returns `{ok, stopped, pid}`, or `{ok, stopped: false, reason}` when none is tracked.
-    """
-    from .. import llama_server
-
-    return llama_server.stop()

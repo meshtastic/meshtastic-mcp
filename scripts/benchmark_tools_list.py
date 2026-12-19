@@ -30,7 +30,7 @@ from typing import Any
 
 from fastmcp.tools import Tool
 
-from meshtastic_mcp import schema_compaction, server
+from meshtastic_mcp import schema_compaction, server, toolsets
 
 
 def _is_tool_decorator(node: ast.expr) -> bool:
@@ -122,10 +122,12 @@ def run_benchmark() -> dict[str, Any]:
     ]
     compactor = schema_compaction.SchemaCompactionTransform()
     compacted_all = asyncio.run(compactor.list_tools(raw_tools))
+    core_only = [t for t in compacted_all if toolsets.toolset_of(t.name) == toolsets.CORE]
     live_tools = asyncio.run(server.app.list_tools())
 
     raw_metrics = measure_tools(raw_tools)
     compacted_metrics = measure_tools(compacted_all)
+    core_metrics = measure_tools(core_only)
     live_metrics = measure_tools(live_tools)
 
     saved_bytes = raw_metrics["json_bytes"] - compacted_metrics["json_bytes"]
@@ -139,6 +141,7 @@ def run_benchmark() -> dict[str, Any]:
         "max_description_chars_limit": schema_compaction.MAX_DESCRIPTION_CHARS,
         "all_defined_uncompacted": raw_metrics,
         "all_defined_compacted": compacted_metrics,
+        "core_toolset_opt_in": core_metrics,
         "compaction_savings_bytes": saved_bytes,
         "compaction_savings_pct": saved_pct,
         "host_live": live_metrics,
@@ -180,6 +183,7 @@ def _format_table(report: dict[str, Any]) -> str:
     rows = [
         ("all defined (uncompacted)", report["all_defined_uncompacted"]),
         ("all defined (compacted)", report["all_defined_compacted"]),
+        ("core toolset (`MESHTASTIC_MCP_TOOLSETS=core`)", report["core_toolset_opt_in"]),
         ("host live (`tools/list`)", report["host_live"]),
     ]
     lines = [
