@@ -41,7 +41,7 @@ def test_configured_max_response_bytes_parses_and_validates() -> None:
         )
         == 8192
     )
-    for bad in ("-1", "abc", "12.5"):
+    for bad in ("-1", "1", "100", "255", "abc", "12.5"):
         with pytest.raises(ValueError, match=response_guard.MAX_RESPONSE_BYTES_ENV):
             response_guard.configured_max_response_bytes(
                 {response_guard.MAX_RESPONSE_BYTES_ENV: bad}
@@ -131,6 +131,37 @@ def test_cap_payload_preserves_operational_metadata_keys_under_truncation() -> N
     assert capped_fb["status"] == "failed"
     assert capped_fb["exit_code"] == 1
     assert len(json.dumps(capped_fb, separators=(",", ":")).encode("utf-8")) <= 1_024
+
+    # Even at a tight 180-byte ceiling, protected diagnostics are reserved BEFORE hint/preview
+    tight_sweep = {
+        "config_restored": True,
+        "restore_errors": ["lora.override_duty_cycle: device disconnected"],
+        "table": [{"p": i, "m": i * 1.1} for i in range(40)],
+    }
+    capped_tight = response_guard.cap_payload(tight_sweep, max_bytes=180)
+    assert isinstance(capped_tight, dict)
+    assert capped_tight["truncated"] is True
+    assert capped_tight["config_restored"] is True
+    assert capped_tight["restore_errors"] == ["lora.override_duty_cycle: device disconnected"]
+    assert len(json.dumps(capped_tight, separators=(",", ":")).encode("utf-8")) <= 180
+
+    # Tail fields (`log_tail`, `stderr_tail`) keep their trailing lines/bytes (the actual tail)
+    poll_payload = {
+        "job_id": "flash-9",
+        "status": "failed",
+        "exit_code": 2,
+        "log_tail": [f"line-{i:04d} " + ("x" * 120) for i in range(100)]
+        + ["FINAL ERROR: flash verify failed"],
+        "stderr_tail": ("early noise\n" * 500) + "TAIL_MARKER_END",
+    }
+    capped_poll = response_guard.cap_payload(poll_payload, max_bytes=3_000)
+    assert isinstance(capped_poll, dict)
+    assert capped_poll["job_id"] == "flash-9"
+    assert capped_poll["status"] == "failed"
+    assert capped_poll["exit_code"] == 2
+    assert capped_poll["log_tail"][-1] == "FINAL ERROR: flash verify failed"
+    assert capped_poll["stderr_tail"].endswith("TAIL_MARKER_END")
+    assert len(json.dumps(capped_poll, separators=(",", ":")).encode("utf-8")) <= 3_000
 
 
 def test_guard_tool_result_leaves_errors_and_exempt_tools_untouched() -> None:
