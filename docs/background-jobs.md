@@ -8,24 +8,24 @@ A job runs in the server process and keeps a log under the data dir. Its id is g
 
 | Start | Follow | Stop |
 | --- | --- | --- |
-| `build_start` | `build_poll(build_id=...)` | cancel the `build` task (below) |
-| `flash_start` | `flash_poll(job_id=...)` | cannot be stopped mid-write |
-| `vanity_grind_start` | `vanity_grind_poll` | `vanity_grind_stop` |
-| `ble_sniff_start` | `ble_sniff_poll` | `ble_sniff_stop` |
-| `drive_display_start` | `drive_display_poll` | |
-| `screenshot_set_start` | `screenshot_set_poll` | |
+| `build_firmware(background=True)` | `poll_firmware_job(kind="build", job_id=...)` | cancel the `build_firmware` task (below) |
+| `flash_firmware(background=True)` | `poll_firmware_job(kind="flash", job_id=...)` | cannot be stopped mid-write |
+| `start_vanity_grind` | `preview_vanity_identity(job_id=...)` | `stop_vanity_grind` |
+| `start_ble_sniff` | `get_ble_sniffer_status(job_id=...)` | `stop_ble_sniff` |
+| `start_display_drive` | `poll_display_drive` | |
+| `start_screenshot_set` | `poll_screenshot_set` | |
 
 Poll every few seconds until `status` is `done` or `failed`. A poll returns the exit code, the artifacts and the tail of the log.
 
 ## Tools that wait for their own job
 
-`build`, `pio_flash`, `erase_and_flash`, `update_flash` and `nrf52_flash_uf2` start a job and wait for it in the same call. Their result carries the `job_id`, and a failure is a tool error with the tail of the output.
+`build_firmware`, `flash_firmware` (`mode="pio"|"erase"|"update"`), and `flash_hardware_image(backend="nrf52_uf2", ...)` start a job and wait for it in the same call. Their result carries the `job_id`, and a failure is a tool error with the tail of the output.
 
-Before it waits, each flash tool logs a line to the client naming its job, for example `flashes job 3f2a... started for heltec-v3; ... flash_poll(job_id='3f2a...') follows it`. A flash cannot be canceled, so if the call times out or is canceled, that id is how you follow the write to the end. `build`'s job is the same one `build_start` would make, so `build_poll(build_id=<job_id>)` reads it.
+Before it waits, each flash tool logs a line to the client naming its job, for example `flashes job 3f2a... started for heltec-v3; ... poll_firmware_job(kind='flash', job_id='3f2a...') follows it`. A flash cannot be canceled, so if the call times out or is canceled, that id is how you follow the write to the end. `build_firmware`'s job is the same one `background=True` would make, so `poll_firmware_job(kind="build", job_id=<job_id>)` reads it.
 
 ## Progress
 
-While they wait, these five tools send MCP progress notifications to a client that asked for them with a progress token. The esptool, nrfutil and picotool tools (`esptool_raw`, `nrfutil_dfu`, `picotool_load` and the rest) send them while they run.
+While they wait, these tools send MCP progress notifications to a client that asked for them with a progress token. The hardware flashing tools (`run_vendor_tool`, `flash_hardware_image`, `erase_hardware_flash`) send them while they run.
 
 - esptool's write counts bytes over the images esptool has named a flash range for, so the total grows when the next image starts.
 - picotool's bar counts percent.
@@ -43,14 +43,14 @@ Install the `[tasks]` extra to let those five tools run as MCP background tasks:
 uv tool install 'meshtastic-mcp[tasks]'
 ```
 
-A client that supports tasks gets a task handle back at once and collects the result later. Other clients, and servers without the extra, run the tools inline: the call blocks until the job ends, so for those prefer `build_start` and `flash_start` with their poll tools.
+A client that supports tasks gets a task handle back at once and collects the result later. Other clients, and servers without the extra, run the tools inline: the call blocks until the job ends, so for those prefer `build_firmware(..., background=True)` and `flash_firmware(..., background=True)` with `poll_firmware_job`.
 
-Canceling a `build` task stops the build and its whole process group. Canceling a flash task leaves the write running; follow it with `flash_poll`. An inline `build` that a client abandons on a timeout keeps building, and only an explicit task cancel stops it. A build that runs past its 15 minute limit is killed with every process it started.
+Canceling a `build_firmware` task stops the build and its whole process group. Canceling a flash task leaves the write running; follow it with `poll_firmware_job(kind="flash", job_id=...)`. An inline `build_firmware` that a client abandons on a timeout keeps building, and only an explicit task cancel stops it. A build that runs past its 15 minute limit is killed with every process it started.
 
 A gated tool inside a task still asks for confirmation; see [confirmations.md](confirmations.md).
 
 ## Choosing
 
-- The client runs tasks: call `build` or `pio_flash` and wait for the task.
-- It does not: call `build_start` or `flash_start`, then poll.
-- A call failed or was canceled after it started a job: find the job id in the log line or the result, and poll it.
+- The client runs tasks: call `build_firmware` or `flash_firmware` and wait for the task.
+- It does not: call `build_firmware(..., background=True)` or `flash_firmware(..., background=True)`, then poll with `poll_firmware_job`.
+- A call failed or was canceled after it started a job: find the job id in the log line or the result, and poll it with `poll_firmware_job`.

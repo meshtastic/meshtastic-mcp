@@ -26,21 +26,25 @@ in both apps, and picking a colour is just a pattern over the id.
 
 | Tool | Needs | What it does |
 |---|---|---|
-| `vanity_preview` | — | What node id + colour a private key produces. No device, no GPU. |
-| `vanity_grind_start` | `mvgrind` | Launch a grind in the background, get a `job_id`. |
-| `vanity_grind_poll` | `mvgrind` | Status, progress, and any verified hits so far. |
-| `vanity_grind_stop` | `mvgrind` | Stop a grind; keep what it already found. |
-| `vanity_apply` | — | Write a key to a device, moving it to the matching NodeNum. |
+| `preview_vanity_identity` | — | Preview derived node id + colour from a local `key_file`, or poll a grind `job_id` (private keys stay on disk). |
+| `start_vanity_grind` | `mvgrind` | Launch a grind in the background, get a `job_id`. |
+| `stop_vanity_grind` | `mvgrind` | Stop a grind; keep what it already found. |
+| `apply_vanity_identity` | — | Write a key from a `job_id` + `hit_index` or local `key_file` to a device, moving it to the matching NodeNum. |
 
-Grinding is capability-gated on the binary; preview and apply are **core** — a
-key ground on a friend's GPU is still inspectable and applicable here.
+Grinding is capability-gated on the binary; preview and apply register under the `rf` toolset so a
+key ground on a friend's GPU is still inspectable and applicable via `key_file` without passing
+raw private keys in MCP tool arguments.
 
 ## A worked run
 
 ```python
-vanity_grind_start(color="crimson", tol=6)  # -> {"job_id": "ea27…"}
-vanity_grind_poll("ea27…")  # -> hits[0].node_id "!19d70f3f", verified true
-vanity_apply(private_key=hits[0]["private_key_hex"], port="/dev/ttyUSB0", confirm=True)
+start_vanity_grind(color="crimson", tol=6)  # -> {"job_id": "ea27…"}
+preview_vanity_identity(
+    job_id="ea27…"
+)  # -> hits[0].node_id "!19d70f3f", verified true (no secret echoed)
+apply_vanity_identity(job_id="ea27…", hit_index=0, port="/dev/ttyUSB0", confirm=True)
+# or from a local 0600 key file:
+# apply_vanity_identity(key_file="/path/to/key.txt", port="/dev/ttyUSB0", confirm=True)
 # -> {"changed": true, "node_id": "!19d70f3f", "verified": true}
 ```
 
@@ -76,12 +80,12 @@ nothing with the grinder's OpenCL kernels. A hit whose key does not actually
 produce the id it claims comes back `verified: false`, and must not be applied.
 That is a grinder bug, not a near miss.
 
-The same arithmetic backs `vanity_preview`, so a key from anywhere can be
+The same arithmetic backs `preview_vanity_identity`, so a key file from anywhere can be
 checked before it touches a radio.
 
 ## Applying a key: what actually happens
 
-`vanity_apply` sends a `security` config set carrying the new `private_key`
+`apply_vanity_identity` sends a `security` config set carrying the new `private_key`
 with **`public_key` cleared**. That clearing is the whole trick. In
 `AdminModule.cpp`:
 
@@ -99,7 +103,7 @@ that no longer matches. The write appears to succeed and changes nothing.
 
 With the public key empty the firmware re-derives it, `createNewIdentity()`
 recomputes `my_node_num`, drops the old identity from the node DB, and
-`saveChanges(…, requiresReboot=true)` reboots the board ~7 s later. `vanity_apply`
+`saveChanges(…, requiresReboot=true)` reboots the board ~7 s later. `apply_vanity_identity`
 reconnects afterwards and reads `my_node_num` back — which doubles as the
 empirical PKI check: a build compiled with `MESHTASTIC_EXCLUDE_PKI_KEYGEN` never
 moves, and shows up as a mismatch rather than as firmware-version archaeology.
@@ -173,9 +177,10 @@ Everything a grind produces is **private-key material**:
 
 - Hits land in `<MCP data dir>/grinds/<job_id>.keys`, mode `0600`.
 - The job log holds the same keys — mvgrind prints hits to stdout — also `0600`.
-- `vanity_grind_poll` returns keys inline, because that is what `vanity_apply`
-  consumes. They pass through the model's context; treat the transcript
-  accordingly.
+- `preview_vanity_identity` and `stop_vanity_grind` strip raw private keys and grinder log
+  tails from MCP tool responses; pass `job_id` or a local `key_file` path to
+  `apply_vanity_identity` so private keys never pass through the model's context. Treat the
+  hit file and job log on disk as secrets.
 - Never run `mvgrind` by hand in a repo checkout without `-o`: it appends to
   `found.txt` in the current directory, which is the sort of file that gets
   committed by accident.

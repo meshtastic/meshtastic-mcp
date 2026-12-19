@@ -1,32 +1,15 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""The MCP server: the `FastMCP` app with every tool in `tools/` registered on it.
-
-Importing it registers the tools, adds the toolset and annotation transforms, starts the
-recorder and registers the resources and prompts. Tool hints come from the `_READ_ONLY` /
-`_DESTRUCTIVE` / `_OPEN_WORLD` maps here, through `_AnnotationTransform`. Each tool and
-helper is re-exported, so `server.<name>` still reaches it.
-"""
+"""The MCP server: wires tools, scoping transforms, annotations, schema compaction, and guards."""
 
 from __future__ import annotations
 
 import logging
-import math as math
 import os
-import re as re
-import secrets as secrets
-import tempfile as tempfile
-import threading as threading
 import time as time
-from collections.abc import Callable as Callable
 from collections.abc import Sequence
-from datetime import UTC as UTC
-from pathlib import Path as Path
-from typing import Any as Any
-from typing import cast as cast
 
-import anyio as anyio
 from fastmcp import Context as Context
 from fastmcp import FastMCP as FastMCP
 from fastmcp.exceptions import ToolError as ToolError
@@ -38,7 +21,7 @@ from mcp.types import ToolAnnotations
 from . import admin as admin
 from . import ble_sniffer as ble_sniffer
 from . import boards as boards
-from . import capabilities, info, toolsets
+from . import capabilities, info, schema_compaction, toolsets
 from . import config as config
 from . import connection as connection
 from . import devices as devices
@@ -55,13 +38,6 @@ from . import serial_session as serial_session
 from . import vanity as vanity
 from .recorder import get_recorder
 from .replay import ReplayParams as ReplayParams
-from .schemas import DeviceEntry as DeviceEntry
-from .schemas import DeviceInfo as DeviceInfo
-from .schemas import DoctorReport as DoctorReport
-from .schemas import EventsWindow as EventsWindow
-from .schemas import LogsWindow as LogsWindow
-from .schemas import NodeEntry as NodeEntry
-from .schemas import PacketsWindow as PacketsWindow
 from .tools._app import CAPS, app
 from .tools._app import _pkg_version as _pkg_version
 from .tools._app import android_tool as android_tool
@@ -84,112 +60,81 @@ from .tools._shared import _raise_if_failed as _raise_if_failed
 from .tools._shared import _run_job as _run_job
 from .tools._shared import _to_markdown_table as _to_markdown_table
 from .tools._shared import confirm_mod as confirm_mod
+
+# Re-export core & optional tools for direct module access / tests.
 from .tools.android import _ANDROID_SCREENSHOT_DIR as _ANDROID_SCREENSHOT_DIR
 from .tools.android import _ATAK_DRIVES as _ATAK_DRIVES
 from .tools.android import _ATAK_FLEET as _ATAK_FLEET
 from .tools.android import _ATAK_LOCK as _ATAK_LOCK
 from .tools.android import _ATAK_UP as _ATAK_UP
 from .tools.android import _atak_teardown as _atak_teardown
-from .tools.android import android_clear_logcat as android_clear_logcat
-from .tools.android import android_docs_fetch as android_docs_fetch
-from .tools.android import android_docs_search as android_docs_search
-from .tools.android import android_find_text as android_find_text
-from .tools.android import android_poll_for_text as android_poll_for_text
-from .tools.android import android_read_logcat as android_read_logcat
-from .tools.android import android_render_compose_preview as android_render_compose_preview
-from .tools.android import android_resolve as android_resolve
-from .tools.android import android_screenshot as android_screenshot
-from .tools.android import android_swipe as android_swipe
-from .tools.android import android_tap as android_tap
-from .tools.android import android_type_text as android_type_text
-from .tools.android import android_ui_dump as android_ui_dump
-from .tools.android import android_version_lookup as android_version_lookup
-from .tools.android import atak_drive_route as atak_drive_route
-from .tools.android import atak_drive_stop as atak_drive_stop
-from .tools.android import atak_fleet_down as atak_fleet_down
-from .tools.android import atak_fleet_status as atak_fleet_status
-from .tools.android import atak_fleet_up as atak_fleet_up
-from .tools.android import atak_share_item as atak_share_item
+from .tools.android import capture_android_screenshot as capture_android_screenshot
+from .tools.android import clear_android_logcat as clear_android_logcat
+from .tools.android import drive_atak_route as drive_atak_route
+from .tools.android import dump_android_ui as dump_android_ui
+from .tools.android import fetch_android_doc as fetch_android_doc
+from .tools.android import find_android_text as find_android_text
+from .tools.android import get_atak_fleet_status as get_atak_fleet_status
+from .tools.android import interact_android_ui as interact_android_ui
+from .tools.android import lookup_android_version as lookup_android_version
+from .tools.android import read_android_logcat as read_android_logcat
+from .tools.android import render_compose_preview as render_compose_preview
+from .tools.android import search_android_docs as search_android_docs
+from .tools.android import share_atak_item as share_atak_item
+from .tools.android import start_atak_fleet as start_atak_fleet
+from .tools.android import stop_atak_fleet as stop_atak_fleet
 from .tools.apple import _IOS_SCREENSHOT_DIR as _IOS_SCREENSHOT_DIR
-from .tools.apple import ios_boot as ios_boot
-from .tools.apple import ios_list_simulators as ios_list_simulators
-from .tools.apple import ios_open_url as ios_open_url
-from .tools.apple import ios_screenshot as ios_screenshot
-from .tools.apple import ios_tap as ios_tap
-from .tools.apple import ios_type_text as ios_type_text
-from .tools.apple import ios_ui_dump as ios_ui_dump
-from .tools.apple import screenshot_set_poll as screenshot_set_poll
-from .tools.apple import screenshot_set_start as screenshot_set_start
-from .tools.core import _DISPLAY_CAPTURE_DIR as _DISPLAY_CAPTURE_DIR
-from .tools.core import _capture_target as _capture_target
+from .tools.apple import boot_ios_simulator as boot_ios_simulator
+from .tools.apple import capture_ios_screenshot as capture_ios_screenshot
+from .tools.apple import dump_ios_ui as dump_ios_ui
+from .tools.apple import interact_ios_ui as interact_ios_ui
+from .tools.apple import list_ios_simulators as list_ios_simulators
+from .tools.apple import open_ios_url as open_ios_url
+from .tools.apple import poll_screenshot_set as poll_screenshot_set
+from .tools.apple import start_screenshot_set as start_screenshot_set
 from .tools.core import _confirm_tx as _confirm_tx
-from .tools.core import capture_display as capture_display
-from .tools.core import config_diff as config_diff
-from .tools.core import config_snapshot as config_snapshot
-from .tools.core import config_snapshot_mod as config_snapshot_mod
-from .tools.core import config_snapshots_list as config_snapshots_list
-from .tools.core import device_info as device_info
-from .tools.core import doctor as doctor
-from .tools.core import drive_display_poll as drive_display_poll
-from .tools.core import drive_display_start as drive_display_start
-from .tools.core import events_window as events_window
-from .tools.core import factory_reset as factory_reset
-from .tools.core import get_channel_url as get_channel_url
+from .tools.core import check_environment as check_environment
+from .tools.core import control_device_power as control_device_power
+from .tools.core import diff_config as diff_config
+from .tools.core import export_recorder as export_recorder
 from .tools.core import get_config as get_config
-from .tools.core import inject_frame as inject_frame
-from .tools.core import inject_mod as inject_mod
+from .tools.core import get_device_info as get_device_info
+from .tools.core import get_recorder_status as get_recorder_status
 from .tools.core import list_devices as list_devices
 from .tools.core import list_nodes as list_nodes
-from .tools.core import logs_window as logs_window
-from .tools.core import mark_event as mark_event
-from .tools.core import packets_window as packets_window
-from .tools.core import reboot as reboot
-from .tools.core import recorder_export as recorder_export
-from .tools.core import recorder_pause as recorder_pause
-from .tools.core import recorder_resume as recorder_resume
-from .tools.core import recorder_status as recorder_status
-from .tools.core import send_input_event as send_input_event
+from .tools.core import manage_recorder as manage_recorder
+from .tools.core import mark_recorder_event as mark_recorder_event
+from .tools.core import query_events as query_events
+from .tools.core import query_logs as query_logs
+from .tools.core import query_packets as query_packets
+from .tools.core import query_telemetry as query_telemetry
+from .tools.core import save_config_snapshot as save_config_snapshot
 from .tools.core import send_text as send_text
-from .tools.core import set_channel_url as set_channel_url
 from .tools.core import set_config as set_config
-from .tools.core import set_debug_log_api as set_debug_log_api
-from .tools.core import set_owner as set_owner
-from .tools.core import shutdown as shutdown
-from .tools.core import telemetry_timeline as telemetry_timeline
-from .tools.core import triage_bundle as triage_bundle
 from .tools.discord import _DISCORD_CLIENT as _DISCORD_CLIENT
-from .tools.discord import _TRUST_NOTE as _TRUST_NOTE
 from .tools.discord import _discord as _discord
-from .tools.discord import _trust_doc as _trust_doc
-from .tools.discord import discord_channels as discord_channels
-from .tools.discord import discord_context as discord_context
-from .tools.discord import discord_forum_posts as discord_forum_posts
-from .tools.discord import discord_member as discord_member
-from .tools.discord import discord_mentions as discord_mentions
-from .tools.discord import discord_mod as discord_mod
-from .tools.discord import discord_pins as discord_pins
-from .tools.discord import discord_read as discord_read
-from .tools.discord import discord_search as discord_search
-from .tools.discord import discord_status as discord_status
-from .tools.discord import discord_thread as discord_thread
-from .tools.firmware import build as build
-from .tools.firmware import build_poll as build_poll
-from .tools.firmware import build_start as build_start
-from .tools.firmware import clean as clean
-from .tools.firmware import erase_and_flash as erase_and_flash
-from .tools.firmware import flash_poll as flash_poll
-from .tools.firmware import flash_start as flash_start
+from .tools.discord import find_discord_members as find_discord_members
+from .tools.discord import list_discord_channels as list_discord_channels
+from .tools.discord import list_discord_forum_posts as list_discord_forum_posts
+from .tools.discord import read_discord_messages as read_discord_messages
+from .tools.discord import search_discord_messages as search_discord_messages
+from .tools.display import _DISPLAY_CAPTURE_DIR as _DISPLAY_CAPTURE_DIR
+from .tools.display import _capture_target as _capture_target
+from .tools.display import capture_device_display as capture_device_display
+from .tools.display import poll_display_drive as poll_display_drive
+from .tools.display import send_input_event as send_input_event
+from .tools.display import start_display_drive as start_display_drive
+from .tools.firmware import apply_testing_userprefs as apply_testing_userprefs
+from .tools.firmware import build_firmware as build_firmware
+from .tools.firmware import clean_firmware as clean_firmware
+from .tools.firmware import flash_firmware as flash_firmware
 from .tools.firmware import get_board as get_board
+from .tools.firmware import get_userprefs as get_userprefs
 from .tools.firmware import list_boards as list_boards
-from .tools.firmware import pio_flash as pio_flash
+from .tools.firmware import poll_firmware_job as poll_firmware_job
 from .tools.firmware import push_fake_nodedb as push_fake_nodedb
-from .tools.firmware import update_flash as update_flash
-from .tools.firmware import userprefs_get as userprefs_get
-from .tools.firmware import userprefs_manifest as userprefs_manifest
-from .tools.firmware import userprefs_mod as userprefs_mod
-from .tools.firmware import userprefs_reset as userprefs_reset
-from .tools.firmware import userprefs_set as userprefs_set
-from .tools.firmware import userprefs_testing_profile as userprefs_testing_profile
+from .tools.firmware import reset_userprefs as reset_userprefs
+from .tools.firmware import set_userprefs as set_userprefs
 from .tools.hardware import _BY_ID_SERIAL as _BY_ID_SERIAL
 from .tools.hardware import _SD_APP_START as _SD_APP_START
 from .tools.hardware import _check_softdevice as _check_softdevice
@@ -197,93 +142,58 @@ from .tools.hardware import _resolve_uhubctl_target as _resolve_uhubctl_target
 from .tools.hardware import _uf2_drive as _uf2_drive
 from .tools.hardware import _uf2_result as _uf2_result
 from .tools.hardware import _wait_for_uf2_drive as _wait_for_uf2_drive
-from .tools.hardware import capture_screen as capture_screen
-from .tools.hardware import esptool_chip_info as esptool_chip_info
-from .tools.hardware import esptool_erase_flash as esptool_erase_flash
-from .tools.hardware import esptool_raw as esptool_raw
-from .tools.hardware import nrf52_backup_firmware as nrf52_backup_firmware
-from .tools.hardware import nrf52_bootloader_info as nrf52_bootloader_info
-from .tools.hardware import nrf52_enter_uf2 as nrf52_enter_uf2
-from .tools.hardware import nrf52_factory_erase as nrf52_factory_erase
-from .tools.hardware import nrf52_flash_uf2 as nrf52_flash_uf2
-from .tools.hardware import nrfutil_dfu as nrfutil_dfu
-from .tools.hardware import nrfutil_raw as nrfutil_raw
-from .tools.hardware import picotool_info as picotool_info
-from .tools.hardware import picotool_load as picotool_load
-from .tools.hardware import picotool_raw as picotool_raw
-from .tools.hardware import serial_close as serial_close
-from .tools.hardware import serial_list as serial_list
-from .tools.hardware import serial_open as serial_open
-from .tools.hardware import serial_read as serial_read
-from .tools.hardware import touch_1200bps as touch_1200bps
-from .tools.hardware import uhubctl_cycle as uhubctl_cycle
-from .tools.hardware import uhubctl_list as uhubctl_list
-from .tools.hardware import uhubctl_power as uhubctl_power
-from .tools.local_model import local_model_serve as local_model_serve
-from .tools.local_model import local_model_serve_stop as local_model_serve_stop
-from .tools.local_model import local_model_status as local_model_status
-from .tools.local_model import summarize_window as summarize_window
-from .tools.local_model import triage_window as triage_window
-from .tools.local_model import vision_oracle as vision_oracle
+from .tools.hardware import backup_nrf52_firmware as backup_nrf52_firmware
+from .tools.hardware import capture_screen_camera as capture_screen_camera
+from .tools.hardware import close_serial_session as close_serial_session
+from .tools.hardware import control_usb_power as control_usb_power
+from .tools.hardware import erase_hardware_flash as erase_hardware_flash
+from .tools.hardware import flash_hardware_image as flash_hardware_image
+from .tools.hardware import inspect_chip as inspect_chip
+from .tools.hardware import list_usb_hubs as list_usb_hubs
+from .tools.hardware import open_serial_session as open_serial_session
+from .tools.hardware import read_serial_session as read_serial_session
+from .tools.hardware import run_vendor_tool as run_vendor_tool
+from .tools.hardware import trigger_bootloader as trigger_bootloader
+from .tools.local_model import get_local_model_status as get_local_model_status
+from .tools.local_model import inspect_image_locally as inspect_image_locally
+from .tools.local_model import manage_local_model as manage_local_model
+from .tools.local_model import summarize_recorder_window as summarize_recorder_window
+from .tools.local_model import triage_recorder_window as triage_recorder_window
 from .tools.replay import _COT_LOCK as _COT_LOCK
 from .tools.replay import _COT_RELAY as _COT_RELAY
 from .tools.replay import _cot_data_dir as _cot_data_dir
 from .tools.replay import _load_replay_capture as _load_replay_capture
 from .tools.replay import _parse_iso_epoch as _parse_iso_epoch
 from .tools.replay import _safe_session_name as _safe_session_name
-from .tools.replay import cot_relay_start as cot_relay_start
-from .tools.replay import cot_relay_status as cot_relay_status
-from .tools.replay import cot_relay_stop as cot_relay_stop
-from .tools.replay import get_replay_manager as get_replay_manager
-from .tools.replay import replay_build as replay_build
-from .tools.replay import replay_capture as replay_capture
-from .tools.replay import replay_engine as replay_engine
-from .tools.replay import replay_fuzz as replay_fuzz
-from .tools.replay import replay_fuzz_presets as replay_fuzz_presets
-from .tools.replay import replay_inject as replay_inject
-from .tools.replay import replay_inject_beacon as replay_inject_beacon
-from .tools.replay import replay_inject_client_notification as replay_inject_client_notification
-from .tools.replay import replay_inject_fileinfo as replay_inject_fileinfo
-from .tools.replay import replay_inject_traceroute as replay_inject_traceroute
-from .tools.replay import replay_inject_waypoint as replay_inject_waypoint
-from .tools.replay import replay_sim as replay_sim
-from .tools.replay import replay_start as replay_start
-from .tools.replay import replay_status as replay_status
-from .tools.replay import replay_stop as replay_stop
-from .tools.rf import ble_sniff_poll as ble_sniff_poll
-from .tools.rf import ble_sniff_start as ble_sniff_start
-from .tools.rf import ble_sniff_status as ble_sniff_status
-from .tools.rf import ble_sniff_stop as ble_sniff_stop
-from .tools.rf import pa_measure as pa_measure
-from .tools.rf import pa_meter_status as pa_meter_status
-from .tools.rf import pa_sweep as pa_sweep
-from .tools.rf import pa_sweep_mod as pa_sweep_mod
-from .tools.rf import rf_confirm_tx as rf_confirm_tx
-from .tools.rf import rf_scan as rf_scan
-from .tools.rf import vanity_apply as vanity_apply
-from .tools.rf import vanity_grind_poll as vanity_grind_poll
-from .tools.rf import vanity_grind_start as vanity_grind_start
-from .tools.rf import vanity_grind_stop as vanity_grind_stop
-from .tools.rf import vanity_preview as vanity_preview
-from .tools.sdk import sdk_cli_mod as sdk_cli_mod
-from .tools.sdk import sdk_device_info as sdk_device_info
-from .tools.sdk import sdk_list_nodes as sdk_list_nodes
-from .tools.sdk import sdk_send_text as sdk_send_text
-from .tools.sdk import sdk_status as sdk_status
+from .tools.replay import get_cot_relay_status as get_cot_relay_status
+from .tools.replay import get_replay_status as get_replay_status
+from .tools.replay import inject_radio_frame as inject_radio_frame
+from .tools.replay import inject_replay_packet as inject_replay_packet
+from .tools.replay import start_cot_relay as start_cot_relay
+from .tools.replay import start_replay as start_replay
+from .tools.replay import stop_cot_relay as stop_cot_relay
+from .tools.replay import stop_replay as stop_replay
+from .tools.rf import apply_vanity_identity as apply_vanity_identity
+from .tools.rf import confirm_rf_tx as confirm_rf_tx
+from .tools.rf import get_ble_sniffer_status as get_ble_sniffer_status
+from .tools.rf import get_power_meter_status as get_power_meter_status
+from .tools.rf import measure_tx_power as measure_tx_power
+from .tools.rf import preview_vanity_identity as preview_vanity_identity
+from .tools.rf import run_pa_sweep as run_pa_sweep
+from .tools.rf import scan_rf_spectrum as scan_rf_spectrum
+from .tools.rf import start_ble_sniff as start_ble_sniff
+from .tools.rf import start_vanity_grind as start_vanity_grind
+from .tools.rf import stop_ble_sniff as stop_ble_sniff
+from .tools.rf import stop_vanity_grind as stop_vanity_grind
+from .tools.sdk import get_sdk_device_info as get_sdk_device_info
+from .tools.sdk import get_sdk_status as get_sdk_status
+from .tools.sdk import list_sdk_nodes as list_sdk_nodes
+from .tools.sdk import send_sdk_text as send_sdk_text
 
 log = logging.getLogger(__name__)
 
 
-app.add_transform(toolsets.ToolsetTransform(os.environ, lambda: _READ_ONLY))
-
-
 def _start_recorder() -> None:
-    # Persistent device-log capture. Starts on first import — pubsub fan-out
-    # is process-global, so subscribing here captures every active interface
-    # (whether opened by an MCP tool, a pytest fixture, or a serial_session).
-    # Files land in mcp-server/.mtlog/ (gitignored). See recorder/recorder.py
-    # for the full design. Recorder startup is best-effort: an unwritable
-    # log dir or pubsub mismatch should not take the MCP server down.
     try:
         get_recorder().start()
     except Exception as exc:
@@ -292,473 +202,288 @@ def _start_recorder() -> None:
 
 _start_recorder()
 
-
-# Android-coupled tools, gated by `android_tool` on the android capability.
-_ANDROID_TOOLS = (
-    "android_docs_search",
-    "android_docs_fetch",
-    "android_version_lookup",
-    "android_render_compose_preview",
-    "android_ui_dump",
-    "android_screenshot",
-    "android_resolve",
-    "android_tap",
-    "android_swipe",
-    "android_type_text",
-    "android_find_text",
-    "android_poll_for_text",
-    "android_clear_logcat",
-    "android_read_logcat",
-    "atak_fleet_up",
-    "atak_fleet_status",
-    "atak_fleet_down",
-    "atak_drive_route",
-    "atak_drive_stop",
-    "atak_share_item",
-)
-
-# Apple-coupled tools, gated by `apple_tool` on the apple capability (xcrun).
+# Capability-gated tool rosters (used for startup logging & tests).
+_ANDROID_TOOLS = tuple(sorted(toolsets._GROUPS["android"]))
 _APPLE_TOOLS = (
-    "ios_list_simulators",
-    "ios_boot",
-    "ios_screenshot",
-    "ios_open_url",
-    "ios_ui_dump",
-    "ios_tap",
-    "ios_type_text",
+    "boot_ios_simulator",
+    "capture_ios_screenshot",
+    "dump_ios_ui",
+    "interact_ios_ui",
+    "list_ios_simulators",
+    "open_ios_url",
 )
-
-# SDR-coupled tools, gated by `sdr_tool` on the sdr capability.
-_SDR_TOOLS = (
-    "rf_scan",
-    "rf_confirm_tx",
-)
-
-# BLE-sniffer-coupled tools, gated by `ble_sniffer_tool`. `ble_sniff_status` is
-# deliberately absent — it is core.
-_BLE_SNIFFER_TOOLS = (
-    "ble_sniff_start",
-    "ble_sniff_poll",
-    "ble_sniff_stop",
-)
-
-# mvgrind-coupled tools, gated by `vanity_tool` on the mvgrind capability.
-_VANITY_TOOLS = (
-    "vanity_grind_start",
-    "vanity_grind_poll",
-    "vanity_grind_stop",
-)
-
-# Firmware-coupled tools, gated by `firmware_tool` on the firmware capability.
-_FIRMWARE_TOOLS = (
-    "list_boards",
-    "get_board",
-    "build_start",
-    "build_poll",
-    "build",
-    "clean",
-    "pio_flash",
-    "flash_start",
-    "flash_poll",
-    "erase_and_flash",
-    "update_flash",
-    "userprefs_manifest",
-    "userprefs_get",
-    "userprefs_set",
-    "userprefs_reset",
-    "userprefs_testing_profile",
-    "push_fake_nodedb",
-)
+_SDR_TOOLS = ("scan_rf_spectrum", "confirm_rf_tx")
+_BLE_SNIFFER_TOOLS = ("start_ble_sniff", "stop_ble_sniff")
+_VANITY_TOOLS = ("start_vanity_grind", "stop_vanity_grind")
+_FIRMWARE_TOOLS = tuple(sorted(toolsets._GROUPS["firmware"]))
 
 
 def _log_capabilities() -> None:
     try:
         log.info("meshtastic-mcp capabilities active: %s", CAPS.summary())
-        if not CAPS.android:
-            log.info(
-                "android capability inactive: %d android tools not registered: %s",
-                len(_ANDROID_TOOLS),
-                ", ".join(_ANDROID_TOOLS),
-            )
-        if not CAPS.apple:
-            log.info(
-                "apple capability inactive: %d iOS Simulator tools not registered: %s",
-                len(_APPLE_TOOLS),
-                ", ".join(_APPLE_TOOLS),
-            )
-        if not CAPS.firmware:
-            log.info(
-                "firmware capability inactive: %d build/flash tools not registered "
-                "(set MESHTASTIC_FIRMWARE_ROOT to enable): %s",
-                len(_FIRMWARE_TOOLS),
-                ", ".join(_FIRMWARE_TOOLS),
-            )
-        if not CAPS.mvgrind:
-            log.info(
-                "mvgrind capability inactive: %d vanity-grind tools not registered "
-                "(build https://github.com/miketweaver/mvgrind, or set "
-                "$MESHTASTIC_MCP_MVGRIND): %s — vanity_preview/vanity_apply still work",
-                len(_VANITY_TOOLS),
-                ", ".join(_VANITY_TOOLS),
-            )
-        if not CAPS.sdr:
-            log.info(
-                "sdr capability inactive: %d RF-compliance tools not registered "
-                "(install the 'sdr' extra + librtlsdr + an RTL-SDR to enable): %s",
-                len(_SDR_TOOLS),
-                ", ".join(_SDR_TOOLS),
-            )
-        if not CAPS.ble_sniffer:
-            log.info(
-                "ble_sniffer capability inactive: %d BLE-capture tools not registered "
-                "(attach an nRF52840 Dongle running the nRF Sniffer for Bluetooth LE "
-                "firmware to enable): %s — ble_sniff_status still works",
-                len(_BLE_SNIFFER_TOOLS),
-                ", ".join(_BLE_SNIFFER_TOOLS),
-            )
-    except Exception as exc:  # never fail startup over a capability probe
+    except Exception as exc:
         log.warning("capability detection failed: %s", exc)
 
 
 _log_capabilities()
 
+# ---------- MCP tool annotations (strict read/write/destructive split) -----
+# Every tool MUST belong to exactly one of:
+#   - _READ_ONLY: pure observation; safe for clients to auto-approve
+#   - _NON_DESTRUCTIVE_WRITES: reversible / additive / routine writes
+#   - _DESTRUCTIVE: deletes, wipes, overwrites, flashes, resets, power cuts, irreversible identity
 
-# ---------- MCP tool annotations (modern hint metadata) -------------------
-# Annotations let clients reason about each tool without calling it: surface
-# read-only vs destructive in the UI, auto-approve safe reads, warn before
-# device-mutating actions, etc. These COMPLEMENT (not replace) the `confirm=`
-# gate on destructive tools. Applied post-registration so we don't decorate 53
-# call sites by hand. See https://modelcontextprotocol.io (Tool annotations).
-
-# Read-only: observe without changing device/host state.
 _READ_ONLY: set[str] = {
-    "doctor",
-    "nrf52_bootloader_info",  # reads INFO_UF2.TXT off a mounted bootloader drive
-    "nrf52_backup_firmware",  # copies CURRENT.UF2 off the drive; writes only the data dir
-    "android_docs_search",
-    "android_docs_fetch",
-    "android_version_lookup",
-    "android_render_compose_preview",
-    "android_ui_dump",
-    "android_resolve",
-    "android_find_text",
-    "android_poll_for_text",
-    "android_read_logcat",  # see _OPEN_WORLD note: may echo remote-node content
-    "ios_list_simulators",
-    "ios_ui_dump",
-    "screenshot_set_poll",  # reads job state; never mutates
-    "triage_bundle",
+    # core
+    "check_environment",
     "list_devices",
+    "get_device_info",
+    "list_nodes",
+    "get_config",
+    "diff_config",
+    "query_logs",
+    "query_packets",
+    "query_events",
+    "query_telemetry",
+    "get_recorder_status",
+    # display
+    "poll_display_drive",
+    # hardware
+    "list_usb_hubs",
+    "inspect_chip",
+    "read_serial_session",
+    "capture_screen_camera",
+    # replay
+    "get_replay_status",
+    "get_cot_relay_status",
+    # firmware
     "list_boards",
     "get_board",
-    "build_poll",  # reads background-build state; never mutates
-    "flash_poll",  # reads background-flash state; never mutates
-    "vanity_preview",  # pure key -> id/colour derivation; no device, no host state
-    "vanity_grind_poll",  # reads grind-job state; never mutates
-    "drive_display_poll",  # reads drive-job state; never touches the device
-    "serial_list",
-    "serial_read",  # reads buffered bytes; no write side-effect
-    "device_info",
-    "list_nodes",
-    "get_config",
-    "get_channel_url",
-    "config_snapshots_list",  # lists saved snapshots; no device/host mutation
-    "config_diff",  # reads snapshots/live config; no mutation
-    "uhubctl_list",
-    "esptool_chip_info",
-    "picotool_info",
-    "userprefs_manifest",
-    "userprefs_get",
-    "logs_window",
-    "telemetry_timeline",
-    "packets_window",
-    "events_window",
-    "recorder_status",
-    "replay_status",  # reads replay-session run-state; never mutates
-    "cot_relay_status",  # reads relay run-state (peers/counts); never mutates
-    "atak_fleet_status",  # reads fleet bring-up / drive progress; never mutates
-    "replay_fuzz_presets",  # static catalog of fuzz presets; no state
-    "capture_screen",
-    "summarize_window",  # reads a recorder window, distills via local model; no mutation
-    "vision_oracle",  # reads a screenshot, asks the local model; no mutation
-    "triage_window",  # reads device window (+optional screenshot); no mutation
-    "local_model_status",  # reports backend/reachability; no mutation
-    "rf_scan",  # passive SDR capture; no device/host mutation
-    "pa_meter_status",  # reads the power meter (version/stored freq/live dBm); no state change
-    "ble_sniff_status",  # enumerates USB + resolves a binary; no capture, no state change
-    "ble_sniff_poll",  # reads capture-job state + parses the pcap on disk
-    "sdk_status",  # reports SDK-CLI bridge availability; no mutation
-    "sdk_device_info",  # reads device snapshot via the Kotlin SDK CLI; no mutation
-    "sdk_list_nodes",  # reads the device node DB via the Kotlin SDK CLI; no mutation
-    "discord_status",  # read-only bridge report; no mutation
-    "discord_channels",
-    "discord_search",
-    "discord_mentions",
-    "discord_read",
-    "discord_context",
-    "discord_thread",
-    "discord_forum_posts",
-    "discord_pins",
-    "discord_member",
+    "poll_firmware_job",
+    "get_userprefs",
+    # rf
+    "scan_rf_spectrum",
+    "get_power_meter_status",
+    "get_ble_sniffer_status",
+    "preview_vanity_identity",
+    # apple
+    "list_ios_simulators",
+    "dump_ios_ui",
+    "poll_screenshot_set",
+    # android
+    "search_android_docs",
+    "fetch_android_doc",
+    "lookup_android_version",
+    "render_compose_preview",
+    "dump_android_ui",
+    "find_android_text",
+    "read_android_logcat",
+    "get_atak_fleet_status",
+    # discord
+    "list_discord_channels",
+    "search_discord_messages",
+    "read_discord_messages",
+    "list_discord_forum_posts",
+    "find_discord_members",
+    # local-model
+    "get_local_model_status",
+    "summarize_recorder_window",
+    "triage_recorder_window",
+    "inspect_image_locally",
+    # sdk
+    "get_sdk_status",
+    "get_sdk_device_info",
+    "list_sdk_nodes",
 }
-# Destructive: irreversible or device-state-mutating (most are confirm-gated too).
-_DESTRUCTIVE = {
-    "nrf52_enter_uf2",  # reboots the node into its bootloader
-    "nrf52_flash_uf2",  # replaces the installed firmware
-    "nrf52_factory_erase",  # wipes config, node DB and keys
-    "build_start",  # launches a pio subprocess; cannot be undone mid-flight
-    "flash_start",  # launches a pio upload subprocess
-    "vanity_grind_start",  # spawns a GPU grinder; writes private-key material to disk
-    "vanity_grind_stop",  # terminates that subprocess
-    "ble_sniff_start",  # spawns a sniffer subprocess, holds its serial port, writes a pcap
-    "ble_sniff_stop",  # terminates that subprocess
-    "vanity_apply",  # replaces the node identity (NodeNum + keypair); not reversible
-    "build",
-    "clean",
-    "pio_flash",
-    "erase_and_flash",
-    "update_flash",
-    "touch_1200bps",
-    "set_owner",
+
+_NON_DESTRUCTIVE_WRITES: set[str] = {
+    # core
     "set_config",
-    "set_channel_url",
-    "set_debug_log_api",
-    "send_text",  # injects a mesh packet; cannot be recalled
-    "inject_frame",  # injects a forged frame into the RX pipeline; cannot be recalled
-    "rf_confirm_tx",  # calls send_text internally; injects a mesh packet
-    # Selects the meter's active calibration curve (set_freq_mhz) — a transient,
-    # non-persisted instrument state change, so not read-only. Idempotent (same
-    # band -> same curve) and harmless to any DUT; the set_config-style pattern.
-    "pa_measure",
-    "pa_sweep",  # writes lora.tx_power, keys TX, may reboot the node
-    # Presses real keys; Enter in a focused MUI text field sends a mesh message.
-    "drive_display_start",
-    # Drives the device (one-shot mirror verb) and overwrites the PNG at its
-    # fixed path — the same shape as android_screenshot below.
-    "capture_display",
-    "send_input_event",  # drives device button/GPIO; side-effect on hardware
-    "android_screenshot",  # writes a PNG to the host filesystem
-    "android_tap",  # drives device input; side-effect on the running app
-    "android_swipe",
-    "android_type_text",
-    "android_clear_logcat",  # mutates device log buffer state
-    "ios_boot",  # boots a simulator; host state change
-    "ios_screenshot",  # writes a PNG; may switch appearance / override the status bar
-    "ios_open_url",  # opens a URL in the running app (a connect link starts a connection)
-    "ios_tap",  # drives simulator input
-    "ios_type_text",
-    # Starts replay nodes, switches both apps onto them, drives navigation, writes PNGs.
-    "screenshot_set_start",
-    "reboot",
-    "shutdown",
-    "factory_reset",
-    "mark_event",  # writes to events.jsonl
-    "recorder_pause",  # mutates recorder run-state
-    "recorder_resume",  # mutates recorder run-state
-    "serial_open",  # acquires the exclusive port lock
-    "serial_close",  # releases the port lock / tears down session
-    "userprefs_set",
-    "userprefs_reset",
-    "userprefs_testing_profile",
-    "uhubctl_power",
-    "uhubctl_cycle",
-    "esptool_erase_flash",
-    "esptool_raw",
-    "nrfutil_dfu",
-    "nrfutil_raw",
-    "picotool_load",
-    "picotool_raw",
-    "push_fake_nodedb",
-    # Writes/overwrites <stream>.jsonl under a client-supplied dest_dir on the
-    # host filesystem — surface it so clients don't treat it as a benign read.
-    "recorder_export",
-    # Writes a snapshot JSON to the host filesystem (and reads the device).
-    "config_snapshot",
-    # Bind a TCP listener and serve a simulated mesh to a connecting app.
-    "replay_start",
-    "replay_stop",
-    # Bind a TCP listener (CoT relay) / write captures to the host filesystem.
-    "cot_relay_start",
-    "cot_relay_stop",
-    # Clone + boot emulators, install/provision ATAK, drive device GPS.
-    "atak_fleet_up",
-    "atak_fleet_down",
-    "atak_drive_route",
-    "atak_drive_stop",
-    "atak_share_item",  # drives ATAK UI; broadcasts CoT to every connected peer
-    "replay_inject",  # emits packets onto the live connection
-    "replay_inject_beacon",  # emits a MESH_BEACON_APP packet
-    "replay_inject_client_notification",  # emits a ClientNotification FromRadio to the client
-    "replay_inject_fileinfo",  # emits a FileInfo FromRadio onto the live connection
-    "replay_inject_traceroute",  # emits a TRACEROUTE_APP RouteDiscovery packet
-    "replay_inject_waypoint",  # emits a WAYPOINT_APP packet (with optional geofence)
-    "local_model_serve",  # spawns a detached llama-server process (and may install it)
-    "local_model_serve_stop",  # terminates the managed llama-server process
-    "sdk_send_text",  # injects a mesh packet via the Kotlin SDK CLI; cannot be recalled
-}
-# Idempotent writes: calling with identical args leaves the device in identical
-# state. Clients can safely retry these on timeout without side-effects.
-_IDEMPOTENT_WRITES = {
-    "set_config",
-    "set_owner",
-    "set_channel_url",
-    "userprefs_set",
-    "pa_measure",  # re-selecting the same band leaves the meter in the same state
-}
-# Open-world: interacts with an external device, radio mesh, or host hardware.
-# Also includes tools whose OUTPUT may contain untrusted content sourced from
-# remote mesh nodes (e.g. packet payloads, log lines) — relevant to the
-# lethal-trifecta prompt-injection risk. See SECURITY.md.
-_OPEN_WORLD = {
-    # Discord: every message is user-authored content from a public server (untrusted).
-    "discord_status",
-    "discord_channels",
-    "discord_search",
-    "discord_mentions",
-    "discord_read",
-    "discord_context",
-    "discord_thread",
-    "discord_forum_posts",
-    "discord_pins",
-    "discord_member",
-    "android_docs_search",  # queries the live Android Knowledge Base
-    "android_docs_fetch",
-    "android_version_lookup",  # queries live maven/Android version metadata
-    "list_devices",
-    "device_info",
-    "list_nodes",
-    "get_config",
-    "set_config",
-    "get_channel_url",
-    "set_channel_url",
-    "config_snapshot",  # reads live device config
-    "config_diff",  # may read live device config (name_b=None)
-    "vanity_apply",  # writes the security config to a live device and reboots it
-    "set_owner",
-    "set_debug_log_api",
     "send_text",
-    "inject_frame",
-    "reboot",
-    "shutdown",
-    "factory_reset",
+    "manage_recorder",
+    "mark_recorder_event",
+    # display
     "send_input_event",
-    "capture_screen",
-    # The device's own screen renders mesh-sourced text — a remote node's
-    # long_name, a received message — so a capture can carry an injection
-    # payload exactly like android_screenshot. Untrusted content, one hop
-    # closer to the source.
-    "capture_display",
-    "drive_display_start",
-    "drive_display_poll",  # returns the PNG paths of those same screens
-    "touch_1200bps",
-    "pio_flash",
-    "flash_start",
-    "erase_and_flash",
-    "update_flash",
-    "serial_open",
-    "serial_read",
-    "uhubctl_list",
-    "uhubctl_power",
-    "uhubctl_cycle",
-    "esptool_chip_info",
-    "esptool_erase_flash",
-    "esptool_raw",
-    "nrfutil_dfu",
-    "nrfutil_raw",
-    "picotool_info",
-    "picotool_load",
-    "picotool_raw",
-    # Reach the board's bootloader through its USB drive (or, for enter_uf2, its phone API).
-    "nrf52_enter_uf2",
-    "nrf52_bootloader_info",
-    "nrf52_backup_firmware",
-    "nrf52_flash_uf2",
-    "nrf52_factory_erase",
-    "push_fake_nodedb",
-    # Talk to the external ImmersionRC power meter over USB; pa_sweep also drives
-    # the node's TX onto the mesh.
-    "pa_meter_status",
-    "pa_measure",
-    "pa_sweep",
-    # Drive an external USB radio (the nRF Sniffer dongle). `ble_sniff_poll` and
-    # `ble_sniff_stop` additionally return BLE device names, which are arbitrary
-    # text chosen by whoever owns any radio in range — untrusted input on the
-    # same footing as logs_window (lethal-trifecta leg 2).
-    "ble_sniff_status",
-    "ble_sniff_start",
-    "ble_sniff_poll",
-    "ble_sniff_stop",
-    # Return user-authored content from remote mesh nodes — untrusted input
-    # that can carry prompt-injection payloads (lethal-trifecta leg 2).
-    "logs_window",
-    "packets_window",
-    # UI/log content sourced from the running app, which can echo remote
-    # mesh-node data (node names, text messages) — same lethal-trifecta
-    # concern as logs_window/packets_window.
-    "android_ui_dump",
-    "android_screenshot",
-    "android_read_logcat",
-    # Drive/query a real Android device over adb — external hardware, same
-    # reason as send_input_event/capture_screen above (not an untrusted-
-    # content concern like the three above; see AGENTS.md/SECURITY.md).
-    "android_tap",
-    "android_swipe",
-    "android_type_text",
-    "android_clear_logcat",
-    "android_find_text",
-    "android_poll_for_text",
-    "android_resolve",
-    # Boot/drive emulators over adb (external processes/hardware). The relay's
-    # captured CoT is remote-authored TAK content (untrusted, prompt-injection
-    # leg 2 — a marker callsign or GeoChat body reaches cot_relay_status output).
-    "cot_relay_start",
-    "cot_relay_status",
-    "atak_fleet_up",
-    "atak_fleet_status",
-    "atak_fleet_down",
-    "atak_drive_route",
-    "atak_drive_stop",
-    "atak_share_item",
+    "capture_device_display",
+    "start_display_drive",
+    # hardware
+    "open_serial_session",
+    "close_serial_session",
+    "backup_nrf52_firmware",
+    # replay
+    "start_replay",
+    "stop_replay",
+    "inject_replay_packet",
+    "start_cot_relay",
+    "stop_cot_relay",
+    # firmware
+    "build_firmware",
+    "set_userprefs",
+    "apply_testing_userprefs",
+    # rf
+    "confirm_rf_tx",
+    "measure_tx_power",
+    "start_ble_sniff",
+    "stop_ble_sniff",
+    "start_vanity_grind",
+    "stop_vanity_grind",
+    # apple
+    "boot_ios_simulator",
+    "capture_ios_screenshot",
+    "open_ios_url",
+    "interact_ios_ui",
+    "start_screenshot_set",
+    # android
+    "capture_android_screenshot",
+    "interact_android_ui",
+    "start_atak_fleet",
+    "drive_atak_route",
+    "share_atak_item",
+    # local-model
+    "manage_local_model",
+    # sdk
+    "send_sdk_text",
 }
 
+_DESTRUCTIVE: set[str] = {
+    # core
+    "control_device_power",
+    "export_recorder",
+    "save_config_snapshot",
+    # hardware
+    "control_usb_power",
+    "trigger_bootloader",
+    "flash_hardware_image",
+    "erase_hardware_flash",
+    "run_vendor_tool",
+    # replay
+    "inject_radio_frame",
+    # firmware
+    "clean_firmware",
+    "flash_firmware",
+    "reset_userprefs",
+    "push_fake_nodedb",
+    # rf
+    "run_pa_sweep",
+    "apply_vanity_identity",
+    # android
+    "clear_android_logcat",
+    "stop_atak_fleet",
+}
 
-# Display-name overrides for tools where name.replace("_", " ").title() is poor.
+_IDEMPOTENT_WRITES: set[str] = {
+    "set_config",
+    "manage_recorder",
+    "set_userprefs",
+    "measure_tx_power",
+}
+
+_OPEN_WORLD: set[str] = {
+    # core
+    "list_devices",
+    "get_device_info",
+    "list_nodes",
+    "get_config",
+    "diff_config",
+    "query_logs",
+    "query_packets",
+    "set_config",
+    "save_config_snapshot",
+    "send_text",
+    "control_device_power",
+    # display
+    "send_input_event",
+    "capture_device_display",
+    "start_display_drive",
+    "poll_display_drive",
+    # hardware
+    "list_usb_hubs",
+    "inspect_chip",
+    "read_serial_session",
+    "capture_screen_camera",
+    "open_serial_session",
+    "backup_nrf52_firmware",
+    "control_usb_power",
+    "trigger_bootloader",
+    "flash_hardware_image",
+    "erase_hardware_flash",
+    "run_vendor_tool",
+    # replay
+    "get_cot_relay_status",
+    "start_cot_relay",
+    "inject_radio_frame",
+    # firmware
+    "flash_firmware",
+    "push_fake_nodedb",
+    # rf
+    "scan_rf_spectrum",
+    "confirm_rf_tx",
+    "get_power_meter_status",
+    "measure_tx_power",
+    "run_pa_sweep",
+    "get_ble_sniffer_status",
+    "start_ble_sniff",
+    "stop_ble_sniff",
+    "apply_vanity_identity",
+    # android
+    "search_android_docs",
+    "fetch_android_doc",
+    "lookup_android_version",
+    "dump_android_ui",
+    "find_android_text",
+    "read_android_logcat",
+    "get_atak_fleet_status",
+    "capture_android_screenshot",
+    "interact_android_ui",
+    "clear_android_logcat",
+    "start_atak_fleet",
+    "stop_atak_fleet",
+    "drive_atak_route",
+    "share_atak_item",
+    # discord
+    "list_discord_channels",
+    "search_discord_messages",
+    "read_discord_messages",
+    "list_discord_forum_posts",
+    "find_discord_members",
+    # sdk
+    "get_sdk_device_info",
+    "list_sdk_nodes",
+    "send_sdk_text",
+}
+
 _TITLE_OVERRIDES: dict[str, str] = {
-    "build_start": "Build Firmware (Async Start)",
-    "build_poll": "Build Firmware (Poll Status)",
-    "flash_start": "Flash Firmware (Async Start)",
-    "flash_poll": "Flash Firmware (Poll Status)",
-    "pio_flash": "PlatformIO Flash",
-    "erase_and_flash": "Erase and Factory Flash (ESP32)",
-    "update_flash": "OTA App-Partition Flash (ESP32)",
-    "esptool_chip_info": "ESPTool Chip Info",
-    "esptool_erase_flash": "ESPTool Erase Flash",
-    "esptool_raw": "ESPTool Raw Pass-Through",
-    "nrfutil_dfu": "nRF DFU Flash",
-    "nrfutil_raw": "nRFUtil Raw Pass-Through",
-    "picotool_info": "Picotool Info",
-    "picotool_load": "Picotool Load UF2",
-    "picotool_raw": "Picotool Raw Pass-Through",
-    "nrf52_enter_uf2": "nRF52 Enter UF2 Mode",
-    "nrf52_bootloader_info": "nRF52 Bootloader Info",
-    "nrf52_backup_firmware": "nRF52 Back Up Firmware",
-    "nrf52_flash_uf2": "nRF52 Flash UF2",
-    "nrf52_factory_erase": "nRF52 Factory Erase",
-    "uhubctl_list": "USB Hub List",
-    "uhubctl_power": "USB Hub Port Power",
-    "uhubctl_cycle": "USB Hub Port Cycle",
-    "pa_meter_status": "PA Meter Status",
-    "pa_measure": "PA Meter Measure",
-    "pa_sweep": "PA Power Sweep (Closed-Loop)",
-    "ble_sniff_status": "BLE Sniffer Status",
-    "ble_sniff_start": "BLE Capture (Async Start)",
-    "ble_sniff_poll": "BLE Capture (Poll Status)",
-    "ble_sniff_stop": "BLE Capture (Stop)",
-    "vanity_preview": "Vanity Identity Preview",
-    "vanity_grind_start": "Vanity Grind (Async Start)",
-    "vanity_grind_poll": "Vanity Grind (Poll Status)",
-    "vanity_grind_stop": "Vanity Grind (Stop)",
-    "vanity_apply": "Adopt Vanity Identity",
+    "get_device_info": "Get Device Info",
+    "list_usb_hubs": "List USB Hubs",
+    "control_usb_power": "Control USB Power",
+    "backup_nrf52_firmware": "Backup nRF52 Firmware",
+    "get_cot_relay_status": "Get CoT Relay Status",
+    "start_cot_relay": "Start CoT Relay",
+    "stop_cot_relay": "Stop CoT Relay",
+    "scan_rf_spectrum": "Scan RF Spectrum",
+    "confirm_rf_tx": "Confirm RF TX",
+    "measure_tx_power": "Measure TX Power",
+    "run_pa_sweep": "Run PA Sweep",
+    "get_ble_sniffer_status": "Get BLE Sniffer Status",
+    "start_ble_sniff": "Start BLE Sniff",
+    "stop_ble_sniff": "Stop BLE Sniff",
+    "list_ios_simulators": "List iOS Simulators",
+    "boot_ios_simulator": "Boot iOS Simulator",
+    "capture_ios_screenshot": "Capture iOS Screenshot",
+    "open_ios_url": "Open iOS URL",
+    "dump_ios_ui": "Dump iOS UI",
+    "interact_ios_ui": "Interact iOS UI",
+    "dump_android_ui": "Dump Android UI",
+    "interact_android_ui": "Interact Android UI",
+    "get_atak_fleet_status": "Get ATAK Fleet Status",
+    "start_atak_fleet": "Start ATAK Fleet",
+    "stop_atak_fleet": "Stop ATAK Fleet",
+    "drive_atak_route": "Drive ATAK Route",
+    "share_atak_item": "Share ATAK Item",
+    "get_sdk_status": "Get SDK Status",
+    "get_sdk_device_info": "Get SDK Device Info",
+    "list_sdk_nodes": "List SDK Nodes",
+    "send_sdk_text": "Send SDK Text",
 }
 
 
@@ -774,7 +499,7 @@ def _annotations_for(name: str) -> ToolAnnotations:
 
 
 class _AnnotationTransform(Transform):
-    """Stamp the classification maps' hints onto every tool the server lists or resolves."""
+    """Stamp accurate MCP hints onto every tool listed or resolved."""
 
     async def list_tools(self, tools: Sequence[Tool]) -> Sequence[Tool]:
         return [t.model_copy(update={"annotations": _annotations_for(t.name)}) for t in tools]
@@ -788,17 +513,28 @@ class _AnnotationTransform(Transform):
         return tool.model_copy(update={"annotations": _annotations_for(tool.name)})
 
 
+# Install transforms & middleware:
+# 1. Toolset scoping (default: all; opt-in `core` / subsets via env or HTTP query narrowing)
+# 2. Annotations (accurate readOnly/destructive/idempotent/openWorld hints)
+# 3. Schema compaction (from PR 1: strip wire outputSchema, unwrap nullable anyOf, drop titles)
+# 4. Dynamic per-caller instructions tailored strictly to visible tools
+_TOOLSET_TRANSFORM = toolsets.ToolsetTransform(os.environ, lambda: _READ_ONLY)
+app.add_transform(_TOOLSET_TRANSFORM)
 app.add_transform(_AnnotationTransform())
+app.add_transform(schema_compaction.SchemaCompactionTransform())
+app.add_middleware(toolsets.DynamicInstructionsMiddleware())
 
 
 # ---------- MCP resources (readable context, no tool round-trip) -----------
+
+
 @app.resource(
     "meshtastic://doctor",
     name="Environment doctor report",
     mime_type="application/json",
 )
 def _resource_doctor() -> str:
-    """Live capability + dependency report (same data as the `doctor` tool)."""
+    """Live capability and dependency report."""
     import json
 
     return json.dumps(doctor_mod.run().to_dict(), indent=2)
@@ -810,7 +546,7 @@ def _resource_doctor() -> str:
     mime_type="text/plain",
 )
 def _resource_capabilities() -> str:
-    """One-line summary of which capability groups are active on this host."""
+    """One-line summary of active capability groups on this host."""
     return capabilities.detect().summary()
 
 
@@ -820,11 +556,7 @@ def _resource_capabilities() -> str:
     mime_type="application/json",
 )
 def _resource_device_info() -> str:
-    """Live device summary (firmware/region/node id) for the auto-selected port.
-
-    Reads the single connected device. For multi-device hosts use the
-    `device_info` tool with an explicit port instead.
-    """
+    """Live device summary for the auto-selected port."""
     import json
 
     try:
@@ -839,7 +571,7 @@ def _resource_device_info() -> str:
     mime_type="application/json",
 )
 def _resource_device_nodes() -> str:
-    """Live node DB (local node + peers) for the auto-selected port."""
+    """Live node DB for the auto-selected port."""
     import json
 
     try:
@@ -854,7 +586,7 @@ def _resource_device_nodes() -> str:
     mime_type="text/markdown",
 )
 def _resource_e2e_loop(loop: str) -> str:
-    """A bundled meshtastic-e2e reference doc (e.g. loop-inbound, harness, topology)."""
+    """Bundled meshtastic-e2e reference doc."""
     import pathlib
 
     base = pathlib.Path(__file__).parent / "skills" / "meshtastic-e2e" / "references"
@@ -867,21 +599,20 @@ def _resource_e2e_loop(loop: str) -> str:
 
 
 # ---------- MCP prompts (pre-baked agent workflows) ------------------------
+
+
 @app.prompt(title="Triage an e2e failure")
-def triage_e2e_failure(token: str = "", deadline_iso: str = "") -> str:
+def triage_e2e_failure(marker: str = "", deadline_iso: str = "") -> str:
     """Guide a dual-plane root-cause analysis of a failed e2e loop."""
     return (
         "An e2e loop FAILED. Find the root cause by correlating the two planes:\n"
-        f"- token: {token or '<the unique marker token>'}\n"
-        f"- deadline: {deadline_iso or '<wall-clock of the assertion>'}\n\n"
-        "1. Device plane (source of truth): call `packets_window` and `logs_window` for the\n"
-        "   window around the deadline. Did a TEXT_MESSAGE_APP carrying the token actually\n"
-        "   reach the wire? Check for NAK/err=5 (MAX_RETRANSMIT) on broadcasts.\n"
-        "2. App plane: inspect the app `layout`/`screen capture` at the deadline. Was the app\n"
-        "   connected (Subscribed)? On the right screen? Was the token rendered but missed?\n"
-        "3. Align by shared epoch timestamps. Classify: never-sent / sent-not-received /\n"
-        "   received-not-rendered / rendered-not-asserted.\n"
-        "4. Emit a one-line root-cause hypothesis + the minimal repro. See meshtastic://e2e/harness."
+        f"- marker: {marker or '<unique marker>'}\n"
+        f"- deadline: {deadline_iso or '<assertion wall-clock>'}\n\n"
+        "1. Device plane: call `query_packets` and `query_logs` around the deadline.\n"
+        "2. App plane: inspect UI dump / screenshot at the deadline.\n"
+        "3. Align timestamps and classify: never-sent / sent-not-received / "
+        "received-not-rendered / rendered-not-asserted.\n"
+        "4. Emit a one-line root-cause hypothesis + minimal repro."
     )
 
 
@@ -890,11 +621,11 @@ def bringup_device(port: str = "", region: str = "US") -> str:
     """Connect to a Meshtastic device and verify a healthy baseline."""
     return (
         f"Bring up the Meshtastic device{' at ' + port if port else ''}:\n"
-        "1. `list_devices` to find it (or use the given port / a tcp://host:port).\n"
-        "2. `device_info` for firmware version + node identity; `list_nodes` for the DB.\n"
-        f"3. Confirm region is set ({region}); if unset, `get_config('lora')` then `set_config`.\n"
-        "4. `send_text` a marker to ^all and confirm it leaves on the wire.\n"
-        "Report firmware version, region, node count, and any config that looks off."
+        "1. `list_devices` to locate it (or use the given port / tcp://host:port).\n"
+        "2. `get_device_info` for firmware/region/ID and `list_nodes` for peers.\n"
+        f"3. Confirm region is {region}; if unset, inspect `get_config('lora')` then "
+        "`set_config`.\n"
+        "4. `send_text` a marker to ^all and verify TX."
     )
 
 
@@ -902,27 +633,19 @@ def bringup_device(port: str = "", region: str = "US") -> str:
 def inbound_loop() -> str:
     """Drive the device->app inbound loop and report a verdict."""
     return (
-        "Run the inbound (device->app) e2e loop. Read meshtastic://e2e/loop-inbound and\n"
-        "meshtastic://e2e/harness first. Bring up the virtual mesh, connect the app over TCP,\n"
-        "broadcast a unique marker token from the tester, and assert it renders in the app.\n"
-        "Prefer a journey (meshtastic://e2e/journeys) over hardcoded taps. Respect the hard\n"
-        "rules: unique token, bounded polling, the recorder is the device-side oracle. Emit\n"
-        "`LOOP inbound PASS|FAIL token=... latency=...`."
+        "Run the inbound (device->app) e2e loop. Read meshtastic://e2e/loop-inbound and "
+        "meshtastic://e2e/harness first. Emit `LOOP inbound PASS|FAIL token=... latency=...`."
     )
 
 
 @app.prompt(title="Compare two firmware versions")
 def compare_firmware(ref_a: str = "", ref_b: str = "") -> str:
-    """Assess the app-facing behavioral delta between two firmware refs (impact agent)."""
+    """Assess app-facing behavioral delta between two firmware refs."""
     return (
-        f"Compare firmware {ref_a or '<ref A / baseline>'} vs {ref_b or '<ref B / candidate>'} "
-        "for app-facing impact:\n"
-        "1. Build each: `scripts/build_meshtasticd.sh --env native-macos --ref <ref>` (records\n"
-        "   the resolved sha). Or use the CI `firmware_ref` input.\n"
-        "2. For each build, run the inbound + outbound + node-sync loops against the SAME app\n"
-        "   build (pin it), capturing the device-plane recorder windows + the app verdicts.\n"
-        "3. Diff: protobuf/config changes, new/renamed packet fields, timing/latency, any loop\n"
-        "   that flips PASS<->FAIL. Use `android_docs_search` for migration notes where relevant.\n"
-        "4. Report: a per-loop verdict table (A vs B) + a short app-facing-impact summary and the\n"
-        "   two resolved shas. Flag anything that would break the current app."
+        f"Compare firmware {ref_a or '<ref A>'} vs {ref_b or '<ref B>'} for app-facing impact:\n"
+        "1. Build each: `scripts/build_meshtasticd.sh --env native-macos --ref <ref>` (records "
+        "the resolved sha), or use the CI `firmware_ref` input.\n"
+        "2. Run inbound/outbound/node-sync loops against the same pinned app build.\n"
+        "3. Diff protobuf/config/packet fields, latency, and any PASS<->FAIL flip.\n"
+        "4. Report a per-loop verdict table, both resolved shas, and any breaking changes."
     )

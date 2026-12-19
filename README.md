@@ -118,19 +118,20 @@ with no firmware checkout. Optional capabilities activate when their prerequisit
 | **android** | `android` CLI + `adb` | Android-emulator + native-node orchestration for hardware-free e2e |
 | **apple** | `xcrun` (+ `idb` for UI) | iOS Simulator / macOS-app orchestration for hardware-free e2e (`ios_*`); `screenshot_set_*` registers with this or android and captures matching Android and iOS screens, see [docs/screenshot-set.md](docs/screenshot-set.md) |
 | **local-model** | a reachable Ollama or OpenAI-compatible `llama-server` (or a `llama` binary to start one) | offload tools that push token-heavy work onto a local GPU: summarize/triage recorder windows, e2e-failure first pass, and an offline **vision oracle**; see [docs/local-models.md](docs/local-models.md) |
-| **sdr** | `[sdr]` extra (bundles `pyrtlsdrlib`, a prebuilt librtlsdr) + an RTL-SDR dongle | RF-compliance oracle: `rf_scan` occupancy checks and `rf_confirm_tx` on-air verification, no second radio needed; see [docs/rf-oracle.md](docs/rf-oracle.md). *macOS/Homebrew note:* a system `librtlsdr` from Homebrew is the osmocom fork and lacks `rtlsdr_set_dithering`, so `import rtlsdr` fails; the bundled `pyrtlsdrlib` avoids this and is preferred by pyrtlsdr's loader. |
+| **sdr** | `[sdr]` extra (bundles `pyrtlsdrlib`, a prebuilt librtlsdr) + an RTL-SDR dongle | RF-compliance oracle (`rf` toolset): `scan_rf_spectrum` occupancy checks and `confirm_rf_tx` on-air verification, no second radio needed; see [docs/rf-oracle.md](docs/rf-oracle.md). *macOS/Homebrew note:* a system `librtlsdr` from Homebrew is the osmocom fork and lacks `rtlsdr_set_dithering`, so `import rtlsdr` fails; the bundled `pyrtlsdrlib` avoids this and is preferred by pyrtlsdr's loader. |
 | **tak** | the meshtastic-tak SDK, which is not on PyPI: install it with the command `doctor` prints, or `uv sync --group tak` in a checkout | real TAKPacketV2 zstd wire compression for the replay sim's TAK squad (`profile tak.wire="v2"`) and its CoT stream to ATAK |
 | **sdk-cli** *(experimental)* | Kotlin SDK headless CLI | alternate device-IO backend over the JVM CLI; see [docs/sdk-cli-bridge.md](docs/sdk-cli-bridge.md) |
-| **discord** | a read-only bot token (`$DISCORD_BOT_TOKEN` or `<user-config-dir>/meshtastic-mcp/discord.token`; `doctor` prints the path) | read the Meshtastic Discord server: server-side search, history, threads/forum posts, pins, mentions of you, with a per-message role-derived `trust` tier (`discord_*`); stdlib only, never posts; see [docs/discord.md](docs/discord.md) |
-| **ble-sniffer** | an [nRF Sniffer for Bluetooth LE](https://www.nordicsemi.com/Products/Development-tools/nRF-Sniffer-for-Bluetooth-LE) dongle (Nordic VID `0x1915`/PID `0x522A`) + Nordic's `nrfutil-ble-sniffer` plugin | capture the **phone-to-node BLE link** from outside both ends (`ble_sniff_start`/`_poll`/`_stop`), the independent oracle for when the app says "no devices found" and the node says "advertising". `ble_sniff_status` is core. Receive-only; output is untrusted (a BLE name is arbitrary text from any radio in range); see [docs/ble-sniffer.md](docs/ble-sniffer.md) |
-| **mvgrind** | the [`mvgrind`](https://github.com/miketweaver/mvgrind) binary + an OpenCL driver | grind a **vanity NodeNum or app color** on the GPU (`vanity_grind_start`/`_poll`/`_stop`): a node's number is `crc32(x25519_public_key)` and the apps paint it with the low 24 bits, so a chosen id or color means searching the keyspace. `vanity_preview` and `vanity_apply` are core, so a key ground elsewhere still applies here; see [docs/vanity.md](docs/vanity.md) |
+| **discord** | a read-only bot token (`$DISCORD_BOT_TOKEN` or `<user-config-dir>/meshtastic-mcp/discord.token`; `doctor` prints the path) | read the Meshtastic Discord server (`discord` toolset): server-side search, history, threads/forum posts, pins, mentions of you, with a per-message role-derived `trust` tier (`*_discord_*`); stdlib only, never posts; see [docs/discord.md](docs/discord.md) |
+| **ble-sniffer** | an [nRF Sniffer for Bluetooth LE](https://www.nordicsemi.com/Products/Development-tools/nRF-Sniffer-for-Bluetooth-LE) dongle (Nordic VID `0x1915`/PID `0x522A`) + Nordic's `nrfutil-ble-sniffer` plugin | capture the **phone-to-node BLE link** from outside both ends (`rf` toolset: `start_ble_sniff`/`get_ble_sniffer_status`/`stop_ble_sniff`), the independent oracle for when the app says "no devices found" and the node says "advertising". Receive-only; output is untrusted (a BLE name is arbitrary text from any radio in range); see [docs/ble-sniffer.md](docs/ble-sniffer.md) |
+| **mvgrind** | the [`mvgrind`](https://github.com/miketweaver/mvgrind) binary + an OpenCL driver | grind a **vanity NodeNum or app color** on the GPU (`rf` toolset: `start_vanity_grind`/`preview_vanity_identity`/`stop_vanity_grind`/`apply_vanity_identity`): a node's number is `crc32(x25519_public_key)` and the apps paint it with the low 24 bits, so a chosen id or color means searching the keyspace. Private keys stay on disk/server; see [docs/vanity.md](docs/vanity.md) |
 
 The active set is logged at startup (`meshtastic-mcp capabilities active: …`).
 
 Beyond tools, the server exposes MCP **resources** (`meshtastic://doctor`,
 `meshtastic://capabilities`, and the templated `meshtastic://e2e/{loop}` for bundled e2e recipes)
-and **prompts** (`triage_e2e_failure`, `bringup_device`, `inbound_loop`). The `android_docs_search`/
-`android_docs_fetch` tools answer Android/Compose questions grounded in the official Knowledge Base.
+and **prompts** (`triage_e2e_failure`, `bringup_device`, `inbound_loop`, `compare_firmware`).
+`search_android_docs(query=...)` and `fetch_android_doc(url=...)` (`android` toolset) search and
+fetch official Android/Compose Knowledge Base documentation (`kb://` URLs).
 
 Tools with a result type in `schemas.py` advertise it as an output schema. A device, flash or
 hardware tool that fails returns a tool error (`isError`) carrying the cause and the tail of any
@@ -190,50 +191,54 @@ and print a machine-readable `<component>-sha=<sha>` line for CI provenance.
 Tools that reboot, erase, reflash or rewrite a board take `confirm`. Without it, a client that
 supports elicitation asks the human (`Allow: <action>?`), and a client that cannot ask gets a
 refusal naming `confirm=True`. `MESHTASTIC_MCP_CONFIRM=human` makes the irreversible ones
-(`factory_reset`, `erase_and_flash`, `nrf52_factory_erase`, `vanity_apply`, the destructive vendor
-calls) ask even when the agent passes `confirm=True`. See
-[docs/confirmations.md](docs/confirmations.md).
+(`control_device_power`, `flash_firmware(mode="erase")`, `erase_hardware_flash`,
+`apply_vanity_identity`, the destructive `run_vendor_tool` calls) ask even when the agent passes
+`confirm=True`. See [docs/confirmations.md](docs/confirmations.md).
 
 ## Builds and flashes
 
-`build_start`/`build_poll` and `flash_start`/`flash_poll` return a `job_id` at once and poll it,
-which suits any client. `build`, `pio_flash`, `erase_and_flash`, `update_flash` and
-`nrf52_flash_uf2` run the same jobs in one call: with the `[tasks]` extra, a client that supports
+In the `firmware` toolset, `build_firmware(background=True)` / `poll_firmware_job(kind="build", ...)`
+and `flash_firmware(background=True)` / `poll_firmware_job(kind="flash", ...)` return a `job_id`
+at once and poll it, which suits any client. Calling `build_firmware`, `flash_firmware`
+(`mode="pio"|"erase"|"update"`), or `flash_hardware_image(backend="nrf52_uf2", ...)` without
+`background=True` runs the same job in one call: with the `[tasks]` extra, a client that supports
 MCP tasks gets a background task, and other clients wait for the job to end. A failure is a tool
 error carrying the output tail. A flash cannot be canceled; its `job_id`, in the result and in
-the log line the tool sends before it waits, follows it with `flash_poll`. See
-[docs/background-jobs.md](docs/background-jobs.md), and
+the log line the tool sends before it waits, follows it with `poll_firmware_job(kind="flash", ...)`.
+See [docs/background-jobs.md](docs/background-jobs.md), and
 [docs/firmware-builds.md](docs/firmware-builds.md) for each tool's arguments.
 
 ## nRF52: UF2 flashing and recovery
 
-Boards on the Meshtastic nRF52 bootloader show a USB drive in UF2 mode. Copying a `.uf2` onto it
-is several times faster than serial DFU and needs no 1200 baud touch:
+Boards on the Meshtastic nRF52 bootloader show a USB drive in UF2 mode (`hardware` toolset).
+Copying a `.uf2` onto it is several times faster than serial DFU and needs no 1200 baud touch:
 
 ```
-nrf52_enter_uf2(port=P)                         # reboot into the UF2 drive (asks first)
-nrf52_bootloader_info(port=P)                   # bootloader version, board, SoftDevice, Last-Fault
-nrf52_backup_firmware(port=P)                   # copy CURRENT.UF2 into the data dir
-nrf52_flash_uf2(uf2_path="fw.uf2", port=P)      # refuses a non-UF2 or wrong-SoftDevice image
-nrf52_factory_erase(port=P)                     # wipe saved data, keep the firmware
+trigger_bootloader(mode="nrf52_uf2", port=P)                    # reboot into the UF2 drive (asks first)
+inspect_chip(backend="nrf52", port=P)                           # bootloader version, board, SoftDevice, Last-Fault
+backup_nrf52_firmware(port=P)                                   # copy CURRENT.UF2 into the data dir
+flash_hardware_image(backend="nrf52_uf2", image_path="fw.uf2", port=P)  # refuses a non-UF2 or wrong-SoftDevice image
+erase_hardware_flash(backend="nrf52", port=P)                   # wipe saved data, keep the firmware
 ```
 
 Pass the board's app port, preferably its `/dev/serial/by-id/` path. The drive is matched by USB
 serial, and the by-id name still carries that serial after the link disappears in UF2 mode. The
 tools read the drive where the OS mounts it, so on a host that does not automount, mount it
-first. `nrf52_factory_erase` needs a bootloader whose `INFO_UF2.TXT` has a `Factory-Erase:` line.
+first. `erase_hardware_flash(backend="nrf52")` needs a bootloader whose `INFO_UF2.TXT` has a
+`Factory-Erase:` line.
 
-Serial DFU still works. `nrfutil_dfu(port, package_path)` does the 1200 baud touch itself,
-dropping DTR as the nRF52 core needs, and fails unless adafruit-nrfutil printed
-`Device programmed.`. A board left sitting in serial DFU takes the package with no touch:
+Serial DFU still works. `flash_hardware_image(backend="nrfutil_dfu", port=P, image_path=ZIP)`
+does the 1200 baud touch itself, dropping DTR as the nRF52 core needs, and fails unless
+adafruit-nrfutil printed `Device programmed.`. A board left sitting in serial DFU takes the
+package with no touch:
 
 ```
-nrfutil_raw(args=["dfu", "serial", "--package", "fw.zip", "--port", "/dev/ttyACM0",
+run_vendor_tool(tool="nrfutil", args=["dfu", "serial", "--package", "fw.zip", "--port", "/dev/ttyACM0",
                   "-b", "115200", "--singlebank"], confirm=True)
 ```
 
 A board whose USB serial has wedged fails the call within its timeout with a hint to power-cycle
-it; `uhubctl_cycle` on its hub port brings it back.
+it; `control_usb_power(action="cycle", ...)` on its hub port brings it back.
 
 ## Serve a shared bench
 
@@ -243,12 +248,12 @@ shares one owner of the serial ports, the recorder and the jobs. See [docs/serve
 
 ## Trim the tool list
 
-`MESHTASTIC_MCP_TOOLSETS=core,firmware` exposes only the named groups, and
-`MESHTASTIC_MCP_READ_ONLY=1` hides every tool that can change state. The groups are `core` (the
-portable device set), `firmware`, `hardware`, `android`, `apple`, `discord`, `replay`, `rf`,
-`local-model` and `sdk`. A capability decides whether a tool registers and a toolset decides
-whether a session lists it, so the vendor flash tools and the `nrf52_*` tools register with the
-core capability but list under `hardware`. See [docs/toolsets.md](docs/toolsets.md).
+`MESHTASTIC_MCP_TOOLSETS=core` exposes only the compact 18-tool device set (default when unset is
+`all` for backwards compatibility), `MESHTASTIC_MCP_TOOLSETS=core,firmware` selects named groups,
+and `MESHTASTIC_MCP_READ_ONLY=1` hides every tool that can change state. The groups are `core`,
+`display`, `firmware`, `hardware`, `android`, `apple`, `discord`, `replay`, `rf`, `local-model`,
+and `sdk`. A capability decides whether a tool registers and a toolset decides whether a session
+lists it. See [docs/toolsets.md](docs/toolsets.md) (including the legacy tool-name migration table).
 
 ## Hardware-free e2e (emulator + TCP)
 
@@ -268,27 +273,36 @@ behaving like a radio sitting in the mesh. Useful for app/UI development and tes
 hardware and a fully controllable, reproducible mesh.
 
 ```python
-replay_start(source="meshcon")  # generated synthetic mesh (no file)
-replay_start(source="capture.db", speed=30)  # SQLite capture (full-fidelity payloads)
-replay_start(source="capture.db", duration=150)  # whole capture in 2.5 min (stress test)
+# Enable the `replay` toolset (e.g. MESHTASTIC_MCP_TOOLSETS=core,replay)
+start_replay(source="meshcon")  # generated synthetic mesh (no file)
+start_replay(source="capture.db", speed=30)  # SQLite capture (full-fidelity payloads)
+start_replay(source="capture.db", duration=150)  # whole capture in 2.5 min (stress test)
 # or from the shell (foreground, mDNS-advertised so apps auto-discover it):
 #   meshtastic-mcp replay conference-stress --nodes 1600 --rate 140 --loop
-replay_start(
+start_replay(
     source="event.db",
-    channels=[  # split by OTA hash + decrypt
-        {"name": "Primary", "psk": "AQ==", "primary": True},
-        {"name": "Secret", "psk": "<base64-key>"},
-        {"name": "Unknown", "catch_all": True},
-    ],
+    options={
+        "channels": [  # split by OTA hash + decrypt
+            {"name": "Primary", "psk": "AQ==", "primary": True},
+            {"name": "Secret", "psk": "<base64-key>"},
+            {"name": "Unknown", "catch_all": True},
+        ],
+    },
 )
-replay_start(source="defcon", sim_profile={"bots": {"count": 17}})  # BBS bots + tapback storms
-replay_start(source="meshcon", fuzz="adversary")  # lace it with bad actors
-replay_start(source="capture.db", announce_interval=30)  # in-app "Replay Clock" progress
-replay_inject(
-    sid, "waypoint", {"lat": 37, "lon": -122, "geofence_radius": 500, "notify_on_enter": True}
+start_replay(
+    source="defcon", options={"sim_profile": {"bots": {"count": 17}}}
+)  # BBS bots + tapback storms
+start_replay(source="meshcon", fuzz="adversary")  # lace it with bad actors
+start_replay(
+    source="capture.db", options={"announce_interval": 30}
+)  # in-app "Replay Clock" progress
+inject_replay_packet(
+    sid,
+    "waypoint",
+    payload={"lat": 37, "lon": -122, "geofence_radius": 500, "notify_on_enter": True},
 )
-replay_status()
-replay_stop()
+get_replay_status()
+stop_replay()
 ```
 
 - **Sources** (`replay/capture.py`): SQLite captures (`*.db`/`.gz`, the Burning Man / DEF CON /

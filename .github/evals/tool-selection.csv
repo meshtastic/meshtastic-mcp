@@ -1,29 +1,29 @@
 intent,expected_tool
-"What's missing to run the emulator e2e on this machine?",doctor
+"What's missing to run the emulator e2e on this machine?",check_environment
 "List the radios plugged in",list_devices
-"Show this node's firmware version and identity",device_info
+"Show this node's firmware version and identity",get_device_info
 "Who's in the mesh / show the node database",list_nodes
 "Read the LoRa config",get_config
 "Set the region to EU868",set_config
 "Send 'hello mesh' to everyone on the primary channel",send_text
-"Reboot the radio",reboot
-"Wipe everything including BLE bonds and the identity key",factory_reset
-"Get the shareable channel URL",get_channel_url
-"What TEXT_MESSAGE_APP packets crossed the wire in the last 2 minutes?",packets_window
-"Show the firmware log lines around now",logs_window
-"Plot battery/temperature over the last hour",telemetry_timeline
-"Collect everything needed to triage the e2e failure that just happened",triage_bundle
+"Reboot the radio",control_device_power
+"Wipe everything including BLE bonds and the identity key",control_device_power
+"Get the shareable channel URL",get_config
+"What TEXT_MESSAGE_APP packets crossed the wire in the last 2 minutes?",query_packets
+"Show the firmware log lines around now",query_logs
+"Plot battery/temperature over the last hour",query_telemetry
+"Collect everything needed to triage the e2e failure that just happened",get_recorder_status
 "Which PlatformIO boards/envs match esp32s3?",list_boards
-"Flash the heltec-v3 env to this port",pio_flash
-"Power-cycle the USB hub port the radio is on",uhubctl_cycle
-"How do I observe a LazyColumn scroll position in Compose?",android_docs_search
-"What's the latest material3 version?",android_version_lookup
-"Render the MessageBubble Compose preview to an image",android_render_compose_preview
-"Capture the device's OLED screen",capture_screen
-"Put the RAK4631 into its UF2 bootloader drive",nrf52_enter_uf2
-"Which bootloader version and SoftDevice does this nRF52 board have?",nrf52_bootloader_info
-"Save the firmware that's on the nRF52 before I reflash it",nrf52_backup_firmware
-"Copy this .uf2 onto the nRF52's bootloader drive",nrf52_flash_uf2
-"Wipe the nRF52's config and keys through its bootloader but keep the firmware",nrf52_factory_erase
-"DFU-flash this release zip to the nRF52 over serial",nrfutil_dfu
-"Is the flash job I started earlier finished?",flash_poll
+"Flash the heltec-v3 env to this port",flash_firmware
+"Power-cycle the USB hub port the radio is on",control_usb_power
+"How do I observe a LazyColumn scroll position in Compose?",search_android_docs
+"What's the latest material3 version?",lookup_android_version
+"Render the MessageBubble Compose preview to an image",render_compose_preview
+"Capture the device's OLED screen",capture_screen_camera
+"Put the RAK4631 into its UF2 bootloader drive",trigger_bootloader
+"Which bootloader version and SoftDevice does this nRF52 board have?",inspect_chip
+"Save the firmware that's on the nRF52 before I reflash it",backup_nrf52_firmware
+"Copy this .uf2 onto the nRF52's bootloader drive",flash_hardware_image
+"Wipe the nRF52's config and keys through its bootloader but keep the firmware",erase_hardware_flash
+"DFU-flash this release zip to the nRF52 over serial",flash_hardware_image
+"Is the flash job I started earlier finished?",poll_firmware_job

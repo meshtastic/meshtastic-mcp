@@ -41,7 +41,9 @@ def _call(server, args, handler=None, mode=None):
 
     async def run():
         async with Client(server.app, elicitation_handler=handler, **kwargs) as client:
-            return await client.call_tool("reboot", args, raise_on_error=False)
+            return await client.call_tool(
+                "control_device_power", {"action": "reboot", **args}, raise_on_error=False
+            )
 
     return asyncio.run(run())
 
@@ -130,7 +132,12 @@ def _reset(server, args, handler=None, mode=None):
 
     async def run():
         async with Client(server.app, elicitation_handler=handler, **kwargs) as client:
-            return await client.call_tool("factory_reset", args, raise_on_error=False)
+            full = bool(args.get("full", False))
+            rest = {k: v for k, v in args.items() if k != "full"}
+            action = "factory_reset_full" if full else "factory_reset"
+            return await client.call_tool(
+                "control_device_power", {"action": action, **rest}, raise_on_error=False
+            )
 
     return asyncio.run(run())
 

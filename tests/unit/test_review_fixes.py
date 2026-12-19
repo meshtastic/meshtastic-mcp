@@ -54,7 +54,7 @@ def test_a_slow_gated_tool_does_not_stall_other_calls(server, monkeypatch) -> No
         ),
     )
     app = FastMCP("t")
-    app.tool()(getattr(server.reboot, "fn", server.reboot))
+    app.tool()(getattr(server.control_device_power, "fn", server.control_device_power))
 
     @app.tool()
     def ping() -> str:
@@ -70,12 +70,14 @@ def test_a_slow_gated_tool_does_not_stall_other_calls(server, monkeypatch) -> No
         # Client and server share this loop in memory, so a tool that blocks it also delays
         # the ping's start; the order the two finish in is what tells them apart.
         async with Client(app) as client:
-            slow = asyncio.ensure_future(call(client, "reboot", {"confirm": True}))
+            slow = asyncio.ensure_future(
+                call(client, "control_device_power", {"action": "reboot", "confirm": True})
+            )
             fast = asyncio.ensure_future(call(client, "ping", {}))
             await asyncio.gather(slow, fast)
 
     asyncio.run(run())
-    assert done == ["ping", "reboot"], "the reboot held the event loop"
+    assert done == ["ping", "control_device_power"], "the reboot held the event loop"
 
 
 # ---- the gate asks inside a background task -------------------------------------
@@ -97,12 +99,14 @@ def test_a_task_asks_the_human_and_then_flashes(server, monkeypatch, args, polic
     )
     app = FastMCP("t")
     app.add_extension(tasks_mod.TasksExtension())
-    app.tool(task=True)(getattr(server.erase_and_flash, "fn", server.erase_and_flash))
+    app.tool(task=True)(getattr(server.flash_firmware, "fn", server.flash_firmware))
     handler, seen = _answer()
 
     async def run():
         async with Client(app, elicitation_handler=handler) as client:
-            task = await tasks_mod.call_tool_task(client, "erase_and_flash", args)
+            task = await tasks_mod.call_tool_task(
+                client, "flash_firmware", {"mode": "erase", **args}
+            )
             return await task.result()
 
     result = asyncio.run(run())
@@ -273,7 +277,7 @@ def test_run_sync_hands_over_the_job_id_before_the_job_finishes() -> None:
 def test_a_flash_tool_logs_its_job_id_to_the_client(server, monkeypatch) -> None:
     monkeypatch.setattr(flash, "flash", lambda *a, **k: {"exit_code": 0})
     app = FastMCP("t")
-    app.tool()(getattr(server.pio_flash, "fn", server.pio_flash))
+    app.tool()(getattr(server.flash_firmware, "fn", server.flash_firmware))
     messages: list[str] = []
 
     async def log_handler(message) -> None:
@@ -282,9 +286,9 @@ def test_a_flash_tool_logs_its_job_id_to_the_client(server, monkeypatch) -> None
     async def run():
         async with Client(app, log_handler=log_handler) as client:
             return await client.call_tool(
-                "pio_flash", {"env": "e", "port": "/dev/x", "confirm": True}
+                "flash_firmware", {"env": "e", "port": "/dev/x", "confirm": True}
             )
 
     result = asyncio.run(run())
     job_id = result.structured_content["job_id"]
-    assert any(job_id in m and "flash_poll" in m for m in messages), messages
+    assert any(job_id in m and "poll_firmware_job" in m for m in messages), messages

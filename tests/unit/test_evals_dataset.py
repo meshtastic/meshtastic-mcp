@@ -9,7 +9,6 @@ agents against a tool that no longer exists).
 
 from __future__ import annotations
 
-import asyncio
 import csv
 import pathlib
 
@@ -22,10 +21,9 @@ _DATASET = pathlib.Path(__file__).resolve().parents[2] / ".github" / "evals" / "
 def known_tools():
     from meshtastic_mcp import server  # deferred (recorder/pubsub topic ownership)
 
-    # Union of registered tools + all capability-gated tools so the guard is
-    # valid regardless of this host's active capabilities.
-    registered = {tool.name for tool in asyncio.run(server.app.list_tools())}
-    return registered | set(server._FIRMWARE_TOOLS) | set(server._ANDROID_TOOLS)
+    # Union of all classified tools across every toolset (core + optional/gated)
+    # so the guard stays valid regardless of host capabilities or active toolsets.
+    return server._READ_ONLY | server._NON_DESTRUCTIVE_WRITES | server._DESTRUCTIVE
 
 
 def test_dataset_exists_and_has_rows() -> None:

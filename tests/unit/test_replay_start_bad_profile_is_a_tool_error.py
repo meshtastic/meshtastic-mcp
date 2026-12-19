@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""A bad `sim_profile` fails `replay_start` with a `ToolError` that names the cause."""
+"""A bad `sim_profile` fails `start_replay` with a `ToolError` that names the cause."""
 
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ _BAD_PROFILES: list[Any] = [
 
 @pytest.fixture(scope="module")
 def server():
-    # Deferred: importing `server` starts the recorder (see test_tool_annotations).
     from meshtastic_mcp import server as server_mod
 
     return server_mod
@@ -33,27 +32,35 @@ def _args(profile: Any) -> dict[str, Any]:
         "port": 0,
         "sim_nodes": 3,
         "sim_days": 1,
-        "sim_profile": profile,
-        "mdns": False,
+        "options": {"sim_profile": profile, "mdns": False},
     }
 
 
 @pytest.mark.parametrize("profile", _BAD_PROFILES)
 def test_bad_sim_profile_raises_tool_error(server, profile: Any) -> None:
     with pytest.raises(ToolError):
-        server.replay_start(**_args(profile))
+        server.start_replay(**_args(profile))
 
 
 def test_bad_sim_profile_reaches_the_client_as_its_own_message(server) -> None:
     from fastmcp import Client
 
-    async def run() -> Any:
-        async with Client(server.app) as client:
-            return await client.call_tool(
-                "replay_start", _args({"beacon_presets": "SHORT"}), raise_on_error=False
-            )
+    t = server._TOOLSET_TRANSFORM
+    saved = (t._env_explicit, t._env_toolsets, t._env_read_only)
+    t._env_explicit = True
+    t._env_toolsets = None
+    t._env_read_only = False
+    try:
 
-    result = asyncio.run(run())
+        async def run() -> Any:
+            async with Client(server.app) as client:
+                return await client.call_tool(
+                    "start_replay", _args({"beacon_presets": "SHORT"}), raise_on_error=False
+                )
+
+        result = asyncio.run(run())
+    finally:
+        t._env_explicit, t._env_toolsets, t._env_read_only = saved
     text = result.content[0].text
     assert result.is_error is True
     assert "beacon_presets" in text

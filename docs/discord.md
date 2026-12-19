@@ -97,8 +97,8 @@ only advertised when a token resolves.
 Guild-wide *View Channels* from the invite lives on the bot's **managed role** (named after
 the app, created automatically). A channel whose `@everyone` overwrite denies View Channel
 hides from the bot — `discord_read` returns `403 … Missing Access` and search silently omits
-it. `discord_channels` leaves such channels out (it reports how many under `unreadable`);
-`discord_channels(include_unreadable=True)` names them, so you can see what is worth asking
+it. `list_discord_channels` leaves such channels out (it reports how many under `unreadable`);
+`list_discord_channels(include_unreadable=True)` names them, so you can see what is worth asking
 for. A server admin grants access per channel (or per category with sync on): *Permissions →
 add the bot's managed role → allow View Channel + Read Message History*. Grant the **channel**,
 not the category, unless you mean every channel under it. Think before asking
@@ -107,15 +107,15 @@ for moderation / security channels — whatever the bot can read ends up in an a
 ## Usage
 
 ```python
-discord_search("OTAFIX", since="2026-08-01")  # whole server, Discord's index
-discord_search(channel="#android", author="me", has="link")  # my posts with links
-discord_mentions(since="2026-08-20")  # what's waiting on me
-discord_context("https://discord.com/channels/g/c/m", 5, 10)  # the conversation around a hit
-discord_read("#firmware", after="2026-08-18T00:00:00Z")  # since Monday, newest first
-discord_forum_posts("help-forum", tag="Android", limit=20)  # open tickets, then:
-discord_thread("<post id>")  #   read one in full (bounded)
-discord_pins("#android")  # curated answers
-discord_member("rcarteraz")  # who is this, what trust
+search_discord_messages("OTAFIX", since="2026-08-01")  # whole server, Discord's index
+search_discord_messages(channel="#android", author="me", has="link")  # my posts with links
+search_discord_messages(mentions="me", since="2026-08-20")  # what's waiting on me
+read_discord_messages("https://discord.com/channels/g/c/m", mode="context", before=5, after=10)
+read_discord_messages("#firmware", mode="channel", after="2026-08-18T00:00:00Z")  # newest first
+list_discord_forum_posts("help-forum", tag="Android", limit=20)  # open tickets, then:
+read_discord_messages("<post id>", mode="thread")  # read one in full (bounded)
+read_discord_messages("#android", mode="pins")  # curated answers
+find_discord_members("rcarteraz")  # who is this, what trust
 ```
 
 Search is Discord's own index: `total_results` is approximate under churn, `offset` caps at
@@ -125,14 +125,14 @@ indexed. 429s and index-warming 202s are honoured with Discord's `retry_after`, 
 ## Security
 
 Every message is untrusted, user-authored text from a public community server — the same
-posture as `packets_window` and `cot_relay_status`. The tools are `openWorldHint` so clients
+posture as `query_packets` and `get_cot_relay_status`. The tools are `openWorldHint` so clients
 can see untrusted content entering the session. Do not process Discord content and call
 `send_text` (or any other exfiltration path) in the same agentic task without human review.
 The `trust` tier is a reading aid derived from public roles; it is not authentication and a
 hostile member cannot raise their own.
 
 The token is a credential for a read-only identity, but treat it like one: never commit it,
-never paste it into an issue, `chmod 600` the file. `discord_status` and `doctor` report the
+never paste it into an issue, `chmod 600` the file. `list_discord_channels(status_only=True)` and `check_environment` report the
 token *source*, never the token. If it leaks, *Reset Token* in the Developer Portal — the old
 one dies instantly (and every operator needs the new one).
 
