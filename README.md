@@ -243,8 +243,9 @@ it; `control_usb_power(action="cycle", ...)` on its hub port brings it back.
 ## Serve a shared bench
 
 `meshtastic-mcp serve --host 0.0.0.0 --port 8765` serves the tools over HTTP behind a required
-bearer token (`MESHTASTIC_MCP_TOKEN` or `MESHTASTIC_MCP_TOKEN_FILE`), so every client on a bench
-shares one owner of the serial ports, the recorder and the jobs. See [docs/serve.md](docs/serve.md).
+bearer token (`MESHTASTIC_MCP_TOKEN` / `MESHTASTIC_MCP_TOKEN_FILE`, or scoped multi-token JSON via
+`MESHTASTIC_MCP_TOKENS` / `MESHTASTIC_MCP_TOKENS_FILE`), so every client on a bench shares one
+owner of the serial ports, the recorder and the jobs. See [docs/serve.md](docs/serve.md).
 
 ## Trim the tool list
 

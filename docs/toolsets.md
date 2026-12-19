@@ -1,12 +1,13 @@
 # Trimming the tool list
 
-Every tool a client loads costs context. Two environment variables and optional HTTP query parameters shrink what the server advertises; a hidden tool is not listed and cannot be called. Server `instructions` are generated dynamically so they only mention visible tools.
+Every tool a client loads costs context. Environment variables, scoped HTTP bearer tokens, and optional HTTP query parameters shrink what the server advertises; a hidden tool is not listed and cannot be called. Server `instructions` are generated dynamically so they only mention visible tools.
 
 | Control | Effect |
 | --- | --- |
 | `MESHTASTIC_MCP_TOOLSETS` | Comma-separated groups to expose. Unset or `all` (default) exposes every capability-active group for backwards compatibility. Set `core` for the compact 18-tool set. |
 | `MESHTASTIC_MCP_READ_ONLY` | `1` hides every tool that is not read-only. |
-| `?toolsets=...` / `?read_only=true` | Per-session HTTP query narrowing (can narrow within an explicit `MESHTASTIC_MCP_TOOLSETS` subset, never widen past it or disable `MESHTASTIC_MCP_READ_ONLY=1`). |
+| `MESHTASTIC_MCP_TOKENS` / `MESHTASTIC_MCP_TOKENS_FILE` | Per-token HTTP scopes (`read_only`, `toolset:<name>`, `toolset:all`) enforced on `tools/list`, `tools/call`, and `instructions`; see [serve.md](serve.md). |
+| `?toolsets=...` / `?read_only=true` | Per-session HTTP query narrowing (can narrow within an explicit `MESHTASTIC_MCP_TOOLSETS` subset and token scope ceiling, never widen past them or disable `read_only`). |
 
 | Group | Tools |
 | --- | --- |
