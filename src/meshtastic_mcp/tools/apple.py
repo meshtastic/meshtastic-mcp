@@ -34,11 +34,9 @@ def ios_list_simulators(available_only: bool = True) -> list[dict[str, Any]]:
 
 @apple_tool()
 def ios_boot(name_contains: str = "iPhone", udid: str | None = None) -> dict[str, Any]:
-    """Boot an iOS Simulator and return its `udid`.
+    """Boot an iOS Simulator and return `{udid, idb}` (`idb` shows whether idb-only tools can run).
 
-    Installing and launching the Meshtastic app is separate: build it from Meshtastic-Apple
-    first (see the meshtastic-e2e skill's `simulator-apple.md`). Returns `{udid, idb}`;
-    `idb` says whether the idb-only tools can run.
+    Installing/launching Meshtastic-Apple is separate (see `simulator-apple.md`).
 
     Args:
         name_contains: Without `udid`, reuse the booted simulator, or boot the first
@@ -57,11 +55,10 @@ def ios_screenshot(
     appearance: str | None = None,
     clean_status_bar: bool = False,
 ) -> dict[str, Any]:
-    """Capture the iOS Simulator screen to a PNG and return its `path`; needs only Xcode.
+    """Capture the iOS Simulator screen to PNG and return `path` (Xcode only).
 
-    `appearance` and `clean_status_bar` stay set after the shot. A replay node serves one
-    client at a time, so to show one mesh in both apps use `screenshot_set_start`
-    (docs/screenshot-set.md).
+    `appearance` and `clean_status_bar` persist after the shot. For matching Android/iOS
+    shots on one mesh, use `screenshot_set_start`.
 
     Args:
         udid: Simulator to capture; omit for the booted one.
@@ -85,12 +82,10 @@ def ios_screenshot(
 def ios_open_url(
     url: str | None = None, port: int | None = None, udid: str | None = None
 ) -> dict[str, Any]:
-    """Open a URL in the iOS Simulator, as if the user tapped it.
+    """Open a deep link `url` or host replay `port` connect link in the iOS Simulator.
 
-    With idb it confirms iOS's "Open in Meshtastic?" sheet (`confirmed_open_sheet`). Pass
-    exactly one of `url` or `port`. After a `port` link, confirm the app's "Connect to this
-    device?" (`ios_tap`) and it streams the mesh the Android emulator gets at
-    `10.0.2.2:<port>`. Returns `{url, confirmed_open_sheet}`. See docs/screenshot-set.md.
+    Pass exactly one of `url` or `port`. With idb, auto-confirms "Open in Meshtastic?".
+    Returns `{url, confirmed_open_sheet}`.
 
     Args:
         url: The URL to open, such as a deep link.
@@ -123,15 +118,10 @@ def screenshot_set_start(
     reset_apps: bool = False,
     beacon_listen: bool = False,
 ) -> dict[str, Any]:
-    """Capture matching Android and iOS screenshots of the apps on one simulated mesh.
+    """Capture matching Android and iOS app screenshots across one simulated mesh (background job).
 
-    Serves each app a replay node from one seed and connects both, then opens each of
-    `screens` by deep link and screenshots it in each appearance. Returns `{job_id, status,
-    log_path, out_dir}` at once; poll `screenshot_set_poll`. PNGs land in
-    `<out_dir>/<screen>/<platform>-<appearance>.png`. Needs a running emulator with
-    Meshtastic-Android, a booted Simulator with Meshtastic-Apple 2.7.28+ past onboarding,
-    and idb; a platform that cannot be driven is skipped. Connecting switches each app to
-    the replay node, and `reset_apps` wipes its settings first. See docs/screenshot-set.md.
+    Returns `{job_id, status, log_path, out_dir}` at once; poll `screenshot_set_poll`.
+    Requires running emulator/simulator and idb.
 
     Args:
         screens: Screens to capture: `nodes`, `map`, `messages`, `connections`,
@@ -185,11 +175,9 @@ def screenshot_set_start(
 
 @app_plane_tool()
 def screenshot_set_poll(job_id: str) -> dict[str, Any]:
-    """Status, log tail and the PNGs captured so far for a `screenshot_set_start` job.
+    """Poll status, log tail, and captured PNG paths (`artifacts`) for a `screenshot_set_start` job.
 
-    Returns `{job_id, kind, label, status, elapsed_s, exit_code, duration_s, artifacts,
-    worker_error, log_path, log_tail}`, `artifacts` being the PNG paths, or `{error}` for an
-    unknown id.
+    Returns `{job_id, status, elapsed_s, exit_code, artifacts, log_tail, ...}` or `{error}`.
 
     Args:
         job_id: Id from `screenshot_set_start`.

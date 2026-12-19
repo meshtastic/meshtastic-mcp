@@ -38,7 +38,7 @@ from mcp.types import ToolAnnotations
 from . import admin as admin
 from . import ble_sniffer as ble_sniffer
 from . import boards as boards
-from . import capabilities, info, toolsets
+from . import capabilities, info, schema_compaction, toolsets
 from . import config as config
 from . import connection as connection
 from . import devices as devices
@@ -789,6 +789,7 @@ class _AnnotationTransform(Transform):
 
 
 app.add_transform(_AnnotationTransform())
+app.add_transform(schema_compaction.SchemaCompactionTransform())
 
 
 # ---------- MCP resources (readable context, no tool round-trip) -----------

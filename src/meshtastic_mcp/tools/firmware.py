@@ -83,12 +83,9 @@ def build_start(
     userprefs: dict[str, Any] | None = None,
     build_flags: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Start a firmware build in the background and return immediately.
+    """Start a background PlatformIO firmware build and return `build_id` (`job_id`) immediately.
 
-    Returns a `build_id` (also as `job_id`) within ~1 second. Poll with
-    `build_poll(build_id=...)` to check progress and retrieve output. Use this instead of
-    `build` when your client does not run MCP tasks: an inline `build` blocks for the whole
-    compile, past most client timeouts.
+    Poll with `build_poll`. Prefer this over `build` if your client does not support MCP tasks.
 
     Args:
         env: The PlatformIO env to build, as for `build`.
@@ -106,12 +103,11 @@ def build_start(
 
 @firmware_tool()
 def build_poll(build_id: str, tail_lines: int = 50) -> dict[str, Any]:
-    """Poll the status of a background build.
+    """Poll status (`running`/`done`/`failed`/`cancelled`), artifacts, and trailing logs for a build
+    job.
 
-    Returns status (running/done/failed/cancelled), elapsed_s, artifacts, and the last
-    `tail_lines` lines of build output. Call every few seconds until the status is no
-    longer 'running'. Ids do not survive a server restart. A `done` build is perishable:
-    another session's build in the shared tree can delete it, so flash it at once.
+    IDs do not survive server restart; flash `done` artifacts promptly before another build
+    overwrites the tree.
 
     Args:
         build_id: The id `build_start` returned, or the `job_id` from `build`.
@@ -128,17 +124,10 @@ async def build(
     userprefs: dict[str, Any] | None = None,
     build_flags: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build firmware for one env with `pio run -e <env>`.
+    """Compile firmware for `env` via `pio run -e <env>` (runs as an MCP task where supported).
 
-    Runs as an MCP background task when the client supports them (`[tasks]` extra);
-    otherwise the call blocks for the whole compile, so use `build_start` + `build_poll`
-    there. Canceling the task stops the build; an abandoned call keeps building, and
-    `build_poll(build_id=<job_id>)` reads it. A failed build is a tool error. A finished
-    build is perishable: another session's build in the shared tree can delete it, so flash
-    it at once. See docs/firmware-builds.md.
-
-    Returns `{job_id, status, exit_code, artifacts, duration_s, log_tail, worker_error,
-    build_flags}`, with artifacts under `.pio/build/<env>/` and the last 200 log lines.
+    Blocks without MCP tasks — use `build_start` + `build_poll` there. Failed builds raise
+    a tool error. Artifacts are perishable; flash promptly.
 
     Args:
         env: The PlatformIO env to build, as `list_boards` reports it.
@@ -200,16 +189,10 @@ async def pio_flash(
     userprefs: dict[str, Any] | None = None,
     build_flags: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Flash firmware with `pio run -e <env> -t upload --upload-port <port>`, any arch.
+    """Upload firmware via `pio run -e <env> -t upload` (any arch; requires `confirm=True`).
 
-    Requires confirm=True, or the user's answer when the client can ask. Runs as a
-    background task where supported (`[tasks]` extra), else blocks: use `flash_start` +
-    `flash_poll` there. A flash cannot be canceled mid-write, so after a cancel or timeout
-    follow its `job_id` (in the result, and logged first) with `flash_poll`. A failed upload
-    is a tool error. For a blank ESP32 prefer `erase_and_flash`, for an ESP32 OTA update
-    `update_flash`. See docs/firmware-builds.md.
-
-    Returns `{job_id, exit_code, stdout_tail, stderr_tail, duration_s, ...}`.
+    Use `flash_start` + `flash_poll` without MCP tasks, `erase_and_flash` for blank ESP32,
+    or `update_flash` for ESP32 OTA. Follow logged `job_id` on timeout.
 
     Args:
         env: The PlatformIO env to flash.
@@ -246,13 +229,10 @@ async def flash_start(
     userprefs: dict[str, Any] | None = None,
     build_flags: dict[str, Any] | None = None,
 ) -> FlashStartResult:
-    """Start a firmware flash in the background and return immediately.
+    """Start a background PlatformIO flash and return `{job_id, status, log_path}` immediately.
 
-    Returns `{job_id, status, log_path}` within ~1 second, with status "running". Poll
-    with `flash_poll(job_id=...)` until status is 'done' or 'failed'. Use this instead of
-    `pio_flash` when your client does not run MCP tasks, since the upload routinely exceeds
-    a 60 s call timeout. Requires confirm=True, or the user's answer when the client can
-    ask. A busy port fails here, not on the first poll.
+    Requires `confirm=True`; poll `flash_poll` until terminal. Prefer over `pio_flash` when
+    your client lacks MCP tasks.
 
     Args:
         env: The PlatformIO env to flash.
@@ -278,12 +258,9 @@ async def flash_start(
 
 @firmware_tool()
 def flash_poll(job_id: str, tail_lines: int = 50) -> dict[str, Any]:
-    """Poll the status of a flash job.
+    """Poll status (`running`/`done`/`failed`), exit code, error, and trailing logs for a flash job.
 
-    A flash keeps running after its call is canceled, so poll it to the end before
-    touching the board. Returns status (running/done/failed), elapsed_s, exit_code, `error`
-    when the cause is known, and the last `tail_lines` lines of output. Call every few
-    seconds until terminal. Ids do not survive a server restart.
+    Flashes continue after call cancellation; poll to completion before touching the board.
 
     Args:
         job_id: Id from `flash_start`, or from the result or the logged
@@ -303,15 +280,10 @@ async def erase_and_flash(
     skip_build: bool = False,
     userprefs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """ESP32 only: erase the whole flash and write the factory image (bin/device-install.sh).
+    """ESP32 only: full-chip erase and factory image flash (`bin/device-install.sh`; irreversible).
 
-    Writes bootloader, app, OTA and LittleFS from the factory.bin, building it first if it
-    is missing. Requires confirm=True, or the user's answer when the client can ask
-    (always, with `MESHTASTIC_MCP_CONFIRM=human`). Runs as a background task where
-    supported; the flash cannot be canceled mid-write, so after a cancel or timeout follow
-    its `job_id` with `flash_poll`. See docs/firmware-builds.md.
-
-    Returns `{job_id, exit_code, stdout_tail, stderr_tail, duration_s, ...}`.
+    Builds first if missing; requires `confirm=True`. Follow logged `job_id` with
+    `flash_poll` if canceled or timed out.
 
     Args:
         env: The PlatformIO env to flash.
@@ -346,16 +318,11 @@ async def update_flash(
     skip_build: bool = False,
     userprefs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """ESP32 only: OTA-update the app partition (bin/device-update.sh), keeping config and
-    the node DB.
+    """ESP32 only: OTA-update the app partition (`bin/device-update.sh`), preserving config and
+    NodeDB.
 
-    Faster than `erase_and_flash`, but cannot recover a broken bootloader. Requires
-    confirm=True, or the user's answer when the client can ask. Runs as a background task
-    where supported; the flash cannot be canceled mid-write, so after a cancel or timeout
-    follow its `job_id` with `flash_poll`. Builds first if needed. See
-    docs/firmware-builds.md.
-
-    Returns `{job_id, exit_code, stdout_tail, stderr_tail, duration_s, ...}`.
+    Faster than `erase_and_flash`; requires `confirm=True`. Follow logged `job_id` with
+    `flash_poll` if canceled or timed out.
 
     Args:
         env: The PlatformIO env to flash.
@@ -384,14 +351,10 @@ async def update_flash(
 
 @firmware_tool()
 def userprefs_manifest() -> dict[str, Any]:
-    """Full manifest of the `USERPREFS_*` keys the firmware knows.
+    """List all `USERPREFS_*` keys known to the firmware (`userPrefs.jsonc` plus `src/**`
+    consumers).
 
-    Covers `userPrefs.jsonc` (active and commented examples) plus every key `src/**`
-    consumes.
-
-    Each entry has key, active, value, example, declared_in_jsonc, consumed_by and
-    inferred_type (brace|number|bool|enum|string|unknown), which mirrors how
-    `platformio-custom.py` wraps the value at build time. See docs/firmware-builds.md.
+    Includes active/example values, consumers, and inferred build-time types.
     """
     return userprefs_mod.build_manifest()
 
@@ -415,12 +378,10 @@ def userprefs_get() -> dict[str, Any]:
 
 @firmware_tool()
 def userprefs_set(prefs: dict[str, Any]) -> dict[str, Any]:
-    """Merge `prefs` into userPrefs.jsonc persistently (uncommenting keys).
+    """Merge `prefs` into `userPrefs.jsonc` persistently (uncommenting keys, keeping other active
+    values).
 
-    Existing active values not in `prefs` are kept. To remove a key from the active set,
-    call `userprefs_reset` (restores the MCP backup if present) or edit the jsonc manually.
-
-    Returns `{before_active, after_active, path}`.
+    Returns `{before_active, after_active, path}`. Use `userprefs_reset` to restore backup.
 
     Args:
         prefs: `USERPREFS_*` keys to values, stringified the way platformio-custom.py
@@ -431,12 +392,9 @@ def userprefs_set(prefs: dict[str, Any]) -> dict[str, Any]:
 
 @firmware_tool()
 def userprefs_reset() -> dict[str, Any]:
-    """Restore userPrefs.jsonc from the most recent MCP backup (if any).
+    """Restore `userPrefs.jsonc` from the latest MCP backup if one exists.
 
-    The backup is only created by the legacy `userprefs_set` workflow (not currently
-    written automatically). Returns `{restored, path, backup_path}`; `restored` is a `bool`,
-    false when no backup is present, in which case the caller should edit the jsonc
-    directly.
+    Returns `{restored, path, backup_path}` (`restored: false` when no backup exists).
     """
     return userprefs_mod.reset()
 
@@ -453,20 +411,11 @@ def userprefs_testing_profile(
     disable_mqtt: bool = True,
     disable_position: bool = False,
 ) -> dict[str, Any]:
-    """Generate a USERPREFS dict for provisioning an isolated test-mesh device.
+    """Build a `USERPREFS_*` dict for an isolated test mesh (custom LoRa slot, private PSK, MQTT
+    off).
 
-    Baking this into firmware produces devices that run on a deterministic non-default
-    LoRa slot (default 88 on US LONG_FAST, well off the `hash("LongFast")` slot a stock
-    production device uses), join a private channel with a name and PSK that differ from
-    public defaults (so no accidental mesh with production devices), have MQTT disabled
-    (no uplink/downlink bridge, so test traffic never leaks to a public broker), and can
-    disable GPS for bench-test conditions.
-
-    For a multi-device test cluster, pass the same `psk_seed` to every call so every device
-    shares the same PSK and lands on the same isolated mesh. The returned dict is ready to
-    pass straight to `build`, `pio_flash`, `erase_and_flash`, or `update_flash` via their
-    `userprefs` parameter, e.g. `userprefs_testing_profile(psk_seed="ci-run-2026-04-16")`
-    then `erase_and_flash(env="tbeam", port=..., confirm=True, userprefs=profile)`.
+    Pass the same `psk_seed` across devices in a cluster, then pass the dict to `build` or
+    flash tools via `userprefs`.
 
     Args:
         psk_seed: Seed for a deterministic 32-byte PSK via SHA-256. None = random (fine
@@ -511,13 +460,10 @@ async def push_fake_nodedb(
     reboot_after: bool = True,
     custom_seed_jsonl: str | None = None,
 ) -> dict[str, Any]:
-    """Push a fake-NodeDB v25 fixture onto a device.
+    """Push a synthetic NodeDB v25 fixture to `portduino` (`~/.portduino/...`) or `hardware` (XModem
+    + reboot).
 
-    `target="portduino"` copies it to `~/.portduino/<portduino_config>/prefs/nodes.proto`
-    with no device connection. `target="hardware"` uploads it over XModem to
-    `/prefs/nodes.proto` and reboots the device; that needs `port` and confirm=True, or the
-    user's answer when the client can ask. Each call stamps fresh timestamps onto the
-    committed seed, or onto `custom_seed_jsonl`. See docs/firmware-builds.md.
+    `target="hardware"` requires `port` and `confirm=True`. Stamps fresh timestamps on each run.
 
     Args:
         size: Node count: 250, 500, 1000 or 2000.
