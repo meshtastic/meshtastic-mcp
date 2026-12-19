@@ -144,11 +144,10 @@ def serial_close(session_id: str) -> SerialCloseResult:
 
 @app.tool()
 def capture_screen(role: str | None = None, ocr: bool = True) -> dict[str, Any]:
-    """Capture a frame from a USB webcam pointed at a device screen, with optional OCR (`[ui]`
-    extra).
+    """Capture a USB webcam frame of a device screen with optional OCR (`[ui]` extra; prefer
+    `capture_display`).
 
-    Prefer `capture_display` when screen-mirror is supported. Screen text may be untrusted
-    mesh content.
+    Untrusted screen text. Returns `{backend, bytes, image_base64, ocr_backend?, ocr_text?}`.
 
     Args:
         role: Which camera, picking `MESHTASTIC_UI_CAMERA_DEVICE_<ROLE>`; omit for the
@@ -316,10 +315,10 @@ async def esptool_erase_flash(ctx: Context, port: str, confirm: bool = False) ->
 async def esptool_raw(
     ctx: Context, args: list[str], port: str | None = None, confirm: bool = False
 ) -> dict[str, Any]:
-    """Pass trusted raw arguments to `esptool` (prefer
-    `pio_flash`/`erase_and_flash`/`update_flash`).
+    """Pass trusted raw arguments to `esptool` (destructive subcommands require `confirm=True`;
+    never pass untrusted content).
 
-    Destructive subcommands require `confirm=True`. Never pass untrusted mesh content in `args`.
+    Returns `{exit_code, stdout, stderr, stdout_tail, stderr_tail, duration_s}`.
 
     Args:
         args: The esptool arguments, from a trusted source only.
@@ -336,10 +335,10 @@ async def esptool_raw(
 async def nrfutil_dfu(
     ctx: Context, port: str, package_path: str, confirm: bool = False
 ) -> dict[str, Any]:
-    """Serial DFU-flash a `.zip` package to an nRF52840 via `nrfutil` (requires `confirm=True`).
+    """Serial DFU-flash a `.zip` package to an nRF52840 via `nrfutil` (`confirm=True`).
 
-    Triggers 1200-baud touch automatically; prefer `nrf52_flash_uf2` (faster) or `nrfutil_raw`
-    if already in DFU mode.
+    Auto-touches 1200 baud only with `adafruit-nrfutil` (Nordic `nrfutil` expects DFU mode).
+    Prefer `nrf52_flash_uf2`, or `nrfutil_raw` if already in DFU.
 
     Args:
         port: The app's serial port; a `/dev/serial/by-id` link works.
@@ -354,9 +353,10 @@ async def nrfutil_dfu(
 
 @app.tool()
 async def nrfutil_raw(ctx: Context, args: list[str], confirm: bool = False) -> dict[str, Any]:
-    """Pass trusted raw arguments to `nrfutil` (useful for boards already in serial DFU mode).
+    """Pass trusted raw arguments to `nrfutil` (`dfu`/`settings` require `confirm=True`; never pass
+    untrusted content).
 
-    `dfu`/`settings` subcommands require `confirm=True`. Never pass untrusted content in `args`.
+    Returns `{exit_code, stdout, stderr, stdout_tail, stderr_tail, duration_s}`.
 
     Args:
         args: The nrfutil arguments, from a trusted source only.
@@ -398,9 +398,10 @@ async def picotool_load(ctx: Context, uf2_path: str, confirm: bool = False) -> d
 
 @app.tool()
 async def picotool_raw(ctx: Context, args: list[str], confirm: bool = False) -> dict[str, Any]:
-    """Pass trusted raw arguments to `picotool`.
+    """Pass trusted raw arguments to `picotool` (`load`/`reboot`/`save`/`erase` require
+    `confirm=True`; never pass untrusted content).
 
-    `load`/`reboot`/`save`/`erase` require `confirm=True`. Never pass untrusted content in `args`.
+    Returns `{exit_code, stdout, stderr, stdout_tail, stderr_tail, duration_s}`.
 
     Args:
         args: The picotool arguments, from a trusted source only.
@@ -466,10 +467,11 @@ def _wait_for_uf2_drive(port: str, timeout_s: float = 15.0) -> dict[str, Any]:
 
 @app.tool()
 def nrf52_bootloader_info(port: str | None = None) -> dict[str, Any]:
-    """Read mounted nRF52 UF2 drive info: bootloader version, board, SoftDevice, factory-erase,
-    Last-Fault.
+    """Read mounted nRF52 UF2 drive info (bootloader version, board, SoftDevice, factory-erase,
+    Last-Fault).
 
-    Board must already be in UF2 mode (`nrf52_enter_uf2` or double-reset).
+    Requires UF2 mode. Returns `{drive}` with `port`, else `{ok, count, drives, searched_roots,
+    ...}`.
 
     Args:
         port: Returns the drive for that board, matched by USB serial: pass the app port you
@@ -485,9 +487,10 @@ def nrf52_bootloader_info(port: str | None = None) -> dict[str, Any]:
 async def nrf52_enter_uf2(
     ctx: Context, port: str | None = None, confirm: bool = False
 ) -> dict[str, Any]:
-    """Reboot an nRF52 board into UF2 bootloader mode over USB and return its mounted drive info.
+    """Reboot an nRF52 board into UF2 bootloader mode over USB (`confirm=True`; requires running app
+    firmware, else double-reset).
 
-    Requires `confirm=True` and running app firmware (double-reset if hung).
+    Returns `{ok, requested, drive}`.
 
     Args:
         port: The serial port of a board attached to this host by USB (the UF2 drive mounts
@@ -546,9 +549,10 @@ def _check_softdevice(drive: dict[str, Any], uf2_path: str) -> dict[str, Any]:
 async def nrf52_flash_uf2(
     ctx: Context, uf2_path: str, port: str | None = None, confirm: bool = False
 ) -> dict[str, Any]:
-    """Flash a `.uf2` image onto a mounted nRF52 UF2 bootloader drive (faster than serial DFU).
+    """Flash a `.uf2` image onto a mounted nRF52 UF2 drive (`confirm=True`; rejects mismatched
+    SoftDevice; faster than serial DFU).
 
-    Requires UF2 mode (`nrf52_enter_uf2`) and `confirm=True`; rejects mismatched SoftDevice images.
+    Returns `{job_id, ok, outcome, exit_code, image, ...}`.
 
     Args:
         uf2_path: The .uf2 file to copy.

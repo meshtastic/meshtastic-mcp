@@ -27,9 +27,11 @@ def rf_scan(
     gain: float | str = "auto",
     device_index: int = 0,
 ) -> dict[str, Any]:
-    """Capture passive RTL-SDR RF occupancy at `center_freq_hz` (no Meshtastic device involved).
+    """Capture passive RTL-SDR RF occupancy at `center_freq_hz` (no Meshtastic node; use
+    `rf_confirm_tx` for live TX).
 
-    Use for pre-test band checks; use `rf_confirm_tx` to verify a live node's transmission.
+    Returns `{center_hz, sample_rate_hz, duration_s, active_windows, occupied_bandwidth_hz,
+    peak_freq_offset_hz, ...}`.
 
     Args:
         center_freq_hz: The frequency to capture, in Hz.
@@ -57,10 +59,10 @@ def rf_confirm_tx(
     device_index: int = 0,
     tx_confirm_lookback_s: float = 60.0,
 ) -> dict[str, Any]:
-    """Send a text while RTL-SDR captures the predicted frequency as independent on-air TX proof.
+    """Send text while RTL-SDR checks the predicted frequency (~24-1766 MHz, not LORA_24).
 
-    Detects silent or off-frequency TX (~24-1766 MHz, not LORA_24). Judge by `ok` /
-    `measured.rf_observed`; space calls if airtime delays occur.
+    Judge by `ok` / `measured.rf_observed`; space calls. Returns `{ok, silent_tx_suspected,
+    predicted, capture, caveat, ...}`.
 
     Args:
         text: The message to send.
@@ -89,10 +91,10 @@ def rf_confirm_tx(
 
 @app.tool()
 def pa_meter_status(meter_port: str | None = None) -> PaMeterStatus:
-    """Check ImmersionRC RF Power Meter presence, calibration band, and live dBm reading
-    (read-only).
+    """Check ImmersionRC RF Power Meter presence and live dBm (read-only; call before `pa_sweep`).
 
-    Call before `pa_sweep` since the meter auto-powers-off on battery timeout.
+    Returns `{present, port, version, stored_freq_mhz, current_avg_dbm, current_peak_dbm}`,
+    `{present: false, detail}`, or `{present: true, port, error}`.
 
     Args:
         meter_port: The meter's serial port; omit to find it by USB VID/PID.
@@ -109,9 +111,11 @@ def pa_measure(
     meter_port: str | None = None,
     peak: bool = False,
 ) -> PaMeasureResult:
-    """Measure passive RF power at `band` on the ImmersionRC meter (no Meshtastic device driven).
+    """Measure passive RF power at `band` on the ImmersionRC meter (no node driven; use `pa_sweep`
+    for a sweep).
 
-    Returns min/mean/max dBm corrected for `attenuator_db`. Use `pa_sweep` for a node sweep.
+    Returns `{band, requested_center_mhz, meter_cal_mhz, kind, attenuator_db, samples, min_dbm,
+    mean_dbm, max_dbm}`.
 
     Args:
         band: A region name (`"US"`, `"EU_868"`) or MHz (`"868"`), snapped to the nearest
@@ -153,11 +157,11 @@ async def pa_sweep(
     restore_config: bool = True,
     confirm: bool = False,
 ) -> PaSweepResult:
-    """Closed-loop PA calibration: step `lora.tx_power` through `powers` and measure on the RF
-    meter.
+    """Closed-loop PA sweep: step `lora.tx_power` through `powers`, broadcast, and measure
+    (`confirm=True`).
 
-    Destructive: modifies `lora.tx_power` and transmits real mesh broadcasts; requires
-    `confirm=True`. Returns configured-vs-measured table and curve.
+    Check `restore_errors` to verify radio restore succeeded. Returns `{table, curve,
+    silent_steps_dbm, config_restored, restore_errors, ...}`.
 
     Args:
         powers: The `lora.tx_power` steps to measure, in dBm.
@@ -213,9 +217,9 @@ async def pa_sweep(
 @app.tool()
 def ble_sniff_status() -> BleSniffStatus:
     """Report off-device BLE sniffer readiness: attached dongles, `nrfutil-ble-sniffer`, and active
-    captures.
+    captures (receive-only).
 
-    Always registered; receive-only (`transmit_supported: false`).
+    Returns `{ready, sniffers, sniffer_bin, missing, hint, transmit_supported, ...}`.
     """
     return cast(BleSniffStatus, ble_sniffer.status())
 

@@ -82,10 +82,10 @@ def ios_screenshot(
 def ios_open_url(
     url: str | None = None, port: int | None = None, udid: str | None = None
 ) -> dict[str, Any]:
-    """Open a deep link `url` or host replay `port` connect link in the iOS Simulator.
+    """Open a deep link `url` or host replay `port` link in the iOS Simulator (pass one).
 
-    Pass exactly one of `url` or `port`. With idb, auto-confirms "Open in Meshtastic?".
-    Returns `{url, confirmed_open_sheet}`.
+    With idb, confirms "Open in Meshtastic?"; after a `port` link, also confirm "Connect to
+    this device?" via `ios_tap`. Returns `{url, confirmed_open_sheet}`.
 
     Args:
         url: The URL to open, such as a deep link.
