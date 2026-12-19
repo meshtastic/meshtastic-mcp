@@ -49,13 +49,20 @@ def _call(server, name: str, args: dict | None = None):
     return asyncio.run(run())
 
 
-def test_typed_tools_advertise_named_properties(server) -> None:
-    schemas = {t.name: t.output_schema for t in asyncio.run(server.app.list_tools())}
+def test_typed_tools_keep_python_schemas_and_strip_wire_output_schema(server) -> None:
+    from fastmcp.tools import Tool
+
+    wire_tools = asyncio.run(server.app.list_tools())
+    assert wire_tools
+    for tool in wire_tools:
+        assert tool.output_schema is None, (
+            f"{tool.name} should omit outputSchema from tools/list wire listing"
+        )
+    # Underlying Python return annotations stay intact for call-time structuredContent validation.
     for name in TYPED:
-        schema = schemas[name]
-        assert schema, f"{name} has no output schema"
-        flat = str(schema)
-        assert "'properties'" in flat, f"{name} schema names no fields: {schema}"
+        schema = Tool.from_function(getattr(server, name)).output_schema
+        assert schema, f"{name} lost its Python return-type output schema"
+        assert "'properties'" in str(schema), f"{name} schema names no fields: {schema}"
 
 
 def test_doctor_result_satisfies_its_schema(server) -> None:

@@ -21,12 +21,9 @@ def summarize_window(
     focus: str = "anomalies and errors",
     lane: str = "default",
 ) -> dict[str, Any]:
-    """Distill a recorder window into a short summary via a **local** model (offload).
+    """Summarize a recorder window (logs, packets, events) using a local model offload.
 
-    Sends the window's logs, packets and events to the local model instead of the agent's
-    context and asks for a terse summary. The summary is an untrusted draft: verify it against
-    the raw windows before acting on anything correctness-critical. See docs/local-models.md.
-
+    Untrusted draft: verify against raw windows before correctness-critical decisions.
     Returns `{summary, model, counts}`.
 
     Args:
@@ -74,15 +71,10 @@ def summarize_window(
 
 @local_tool()
 def vision_oracle(image_path: str, question: str) -> dict[str, Any]:
-    """Assert about a screenshot with a **local** vision model (offline oracle).
+    """Ask a yes/no question about a local screenshot via an offline multimodal model.
 
-    The `vision-oracle.md` fallback for when the a11y tree is empty (WebView, Canvas, map,
-    mid-animation): ask a yes/no question, e.g. `vision_oracle("/tmp/shot.png", "Does a
-    message bubble containing 'E2E-1782' appear?")`. The image never leaves the host.
-    A draft oracle: prefer the a11y tree when it works. Needs a multimodal local model
-    (`MESHTASTIC_MCP_LOCAL_VISION`).
-
-    Returns `{match: bool, answer, evidence, model}`.
+    Fallback when the a11y tree is empty (WebView, Canvas, map); prefer a11y dumps when
+    available. Returns `{match, answer, evidence, model}`.
 
     Args:
         image_path: Path to the screenshot image on this host.
@@ -100,13 +92,9 @@ def vision_oracle(image_path: str, question: str) -> dict[str, Any]:
 def triage_window(
     start: str = "-2m", end: str = "now", token: str = "", screenshot: str = ""
 ) -> dict[str, Any]:
-    """First-pass e2e-failure triage via a **local** model (offload the correlation).
+    """First-pass e2e failure triage via a local model (buckets device-plane logs/packets/events).
 
-    Asks the local model to put the device-plane window (logs, packets, events) in one
-    bucket, `never_sent`, `sent_not_received`, `received_not_rendered` or
-    `rendered_not_asserted`, with one line of evidence, as `triage.md` does. **The agent owns
-    the PASS/FAIL verdict**: this is a draft hypothesis to confirm against the raw artifacts.
-
+    Draft hypothesis only — confirm PASS/FAIL against raw artifacts.
     Returns `{bucket, reasoning, vision, counts}`.
 
     Args:
@@ -169,11 +157,8 @@ def triage_window(
 
 @local_serve_tool()
 def local_model_status() -> dict[str, Any]:
-    """Report the local-model backend: which one, reachability, and models.
-
-    Shows the active backend (`ollama` or `openai`), its URL, whether it
-    answers, the model lanes in use, and, if a llama.cpp server is managed here,
-    its pid/url. Registered when a backend is reachable or a `llama` binary exists.
+    """Report active local-model backend (`ollama`/`openai`), URL, reachability, lanes, and managed
+    server.
 
     Returns `{backend, url, reachable, models, lanes, llama_server}`.
     """
@@ -195,15 +180,10 @@ def local_model_status() -> dict[str, Any]:
 def local_model_serve(
     model_ref: str = "ggml-org/gemma-4-E2B-it-GGUF", port: int = 8080, install: bool = False
 ) -> dict[str, Any]:
-    """Start a self-contained llama.cpp server (the Gemma 4 one-liner) as the backend.
+    """Start a detached llama.cpp OpenAI-compatible server for local-model offload.
 
-    Runs `llama serve -hf <model_ref> --port <port>` detached, waits for its
-    OpenAI-compatible `/v1`, and points this process at it (backend=openai). The offload
-    tools register at startup, so to get them against a fresh llama-server, set the env and
-    start it before the MCP server. See docs/local-models.md.
-
-    Returns `{ok, url, log, pid, port, model}`, or `{ok: false, error}` with `stage` set to
-    `install` when the install failed.
+    Points this process at its `/v1` endpoint. Returns `{ok, url, log, pid, port, model}`
+    or `{ok: false, error, stage?}`.
 
     Args:
         model_ref: Hugging Face GGUF repo to serve.
