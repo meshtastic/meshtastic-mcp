@@ -339,7 +339,7 @@ def set_debug_log_api(enabled: bool, port: str | None = None) -> dict[str, Any]:
     `StreamAPI::emitLogRecord` both serialize their `stream->write`
     calls via `streamLock`. Leaving the flag on under traffic is safe.
     """
-    with connect(port=port) as iface:
+    with connect(port=port, linger_s=2.5) as iface:
         sec = iface.localNode.localConfig.security
         sec.debug_log_api_enabled = bool(enabled)
         iface.localNode.writeConfig("security")

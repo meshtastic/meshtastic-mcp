@@ -1,6 +1,6 @@
 # Replay: a simulated Meshtastic device
 
-`replay_start` serves a capture as a radio over TCP (or a serial line, below), the inverse of the recorder. An app, an Android emulator at `10.0.2.2:<port>`, or the meshtastic Python library connects to `host:port`, does the want-config handshake, and receives a paced stream of packets restamped to "now", as from a real radio. Each session runs in a background thread. The call returns the session status (id, listen address, totals); `replay_status` polls it and `replay_stop` tears it down. `meshtastic-mcp replay` serves the same from a shell.
+`start_replay` serves a capture as a radio over TCP (or a serial line, below), the inverse of the recorder. An app, an Android emulator at `10.0.2.2:<port>`, or the meshtastic Python library connects to `host:port`, does the want-config handshake, and receives a paced stream of packets restamped to "now", as from a real radio. Each session runs in a background thread. The call returns the session status (id, listen address, totals); `get_replay_status` polls it and `stop_replay` tears it down. `meshtastic-mcp replay` serves the same from a shell.
 
 ## Sources
 
@@ -19,12 +19,12 @@ An `.mtcap` file is a 16-byte header (`MTCAP`, version byte 1, two zero bytes, t
 
 ## Serial line
 
-`serial` serves the session on a serial line instead of TCP, as a radio with `serial.mode PROTO` does on its UART, for clients that talk to a radio over a UART rather than the network. `host`, `port` and `mdns` are then unused.
+`options["serial"]` serves the session on a serial line instead of TCP, as a radio with `serial.mode PROTO` does on its UART, for clients that talk to a radio over a UART rather than the network. `host`, `port` and `mdns` are then unused.
 
-- `serial="pty"` creates a pseudo-terminal. Its path is `serial.path` in the status (also `connect[0]`), and a client opens it like a USB serial radio: `meshtastic --port <path> --info`.
+- `options={"serial": "pty"}` creates a pseudo-terminal. Its path is `serial.path` in the status (also `connect[0]`), and a client opens it like a USB serial radio: `meshtastic --port <path> --info`.
 - Any other value is the path of an existing tty to attach to as the radio: an emulator's UART pty, or a USB-UART adapter wired to a device.
 
-`serial_baud` (default 38400, the firmware serial module's default) is the line speed set on a device and the pace writes to a pty are spaced at; 0 is unpaced. A serial line has no connect or disconnect: the session counts as `connected` while the line is open, whether or not anything is listening on the far end, and a client that restarts just sends `want_config_id` again on the same line. `synced` in the status (and in each inject reply) is the signal that a client is there: it turns true when a handshake that includes the node DB completes, and false again when a new one starts or the line closes. Wait for it before injecting a stimulus a test depends on; a packet injected before then may be written to a line nobody reads. With `loop`, a device that goes away (an emulator that exits, an unplugged adapter) is reopened when it is back. From a shell: `meshtastic-mcp replay meshcon --serial pty`.
+`options["serial_baud"]` (default 38400, the firmware serial module's default) is the line speed set on a device and the pace writes to a pty are spaced at; 0 is unpaced. A serial line has no connect or disconnect: the session counts as `connected` while the line is open, whether or not anything is listening on the far end, and a client that restarts just sends `want_config_id` again on the same line. `synced` in the status (and in each inject reply) is the signal that a client is there: it turns true when a handshake that includes the node DB completes, and false again when a new one starts or the line closes. Wait for it before injecting a stimulus a test depends on; a packet injected before then may be written to a line nobody reads. With `loop`, a device that goes away (an emulator that exits, an unplugged adapter) is reopened when it is back. From a shell: `meshtastic-mcp replay meshcon --serial pty`.
 
 Serial mode needs a POSIX system (Linux, macOS); elsewhere it refuses to start, and TCP replay is unaffected. An existing tty is held by one session at a time: it is opened exclusively, and a second session asking for the same path is refused until the first is stopped.
 
@@ -36,15 +36,28 @@ Highest priority first:
 2. `rate` sends a steady number of packets per second and ignores the capture's timing.
 3. `speed` multiplies the original cadence, with idle gaps capped at `max_gap` seconds.
 
-Pacing is deadline-anchored, so drift does not accumulate and a requested rate is delivered. `replay_status` reports `target_rate` against the live `achieved_rate`, so a stress run checks itself.
+Pacing is deadline-anchored, so drift does not accumulate and a requested rate is delivered. `get_replay_status` reports `target_rate` against the live `achieved_rate`, so a stress run checks itself.
 
-`start` and `end` (ISO-8601, UTC when no zone is given) window the capture. `loop` restarts at the end. `limit_nodes` caps the node DB of a file source (SQLite and `.mtcap`, keeping the most recently heard).
+`options={"start": ..., "end": ...}` (ISO-8601 strings, UTC when no zone is given) windows the capture. `loop` and `limit_nodes` are top-level parameters (`loop` restarts at the end; `limit_nodes` caps the node DB of a file source — SQLite and `.mtcap`, keeping the most recently heard). For example:
+
+```python
+start_replay(
+    source="meshcon",
+    loop=True,
+    limit_nodes=200,
+    options={
+        "start": "2026-08-01T00:00:00Z",
+        "mdns": False,
+        "sim_profile": {"spikes": [{"start_h": 20, "hours": 2, "text_x": 8}]},
+    },
+)
+```
 
 ## Synthetic mesh
 
 `sim_nodes`, `sim_days` and `sim_seed` size and seed the generator. Without `start`, a synthetic capture ends now, so a fresh app sees recent data.
 
-`sim_profile` tunes a sim or preset source further: a dict, or a JSON-object string, of overrides deep-merged over the preset that `source` names. It is never a file path. An invalid profile (bad JSON, not an object, an unknown `beacon_presets` name) fails the call with the cause. It turns on and shapes features the presets leave off, for example:
+`options["sim_profile"]` tunes a sim or preset source further: a dict, or a JSON-object string, of overrides deep-merged over the preset that `source` names. It is never a file path. An invalid profile (bad JSON, not an object, an unknown `beacon_presets` name) fails the call with the cause. It turns on and shapes features the presets leave off, for example:
 
 | Override | Effect |
 | --- | --- |
@@ -67,9 +80,11 @@ The RF gateway observer set by `sim_profile["observer"]` is not the connected no
 
 ## Channels
 
-`channels` (SQLite sources) is a caller-supplied channel list. It routes packets by their OTA channel hash and advertises the real PSKs, so the app live-decrypts encrypted packets. Each entry is `{"name": str, "psk": "<base64>", "primary": bool, "ota_hashes": [int, ...], "catch_all": bool}`. `psk`, `ota_hashes` and `catch_all` are optional: a channel's hash is derived from its name and PSK when not given, and a `catch_all` channel receives packets that match no hash. Without `channels`, the capture's name column becomes the channels, with placeholder keys.
+`options["channels"]` (SQLite sources) is a caller-supplied channel list. It routes packets by their OTA channel hash and advertises the real PSKs, so the app live-decrypts encrypted packets. Each entry is `{"name": str, "psk": "<base64>", "primary": bool, "ota_hashes": [int, ...], "catch_all": bool}`. `psk`, `ota_hashes` and `catch_all` are optional: a channel's hash is derived from its name and PSK when not given, and a `catch_all` channel receives packets that match no hash. Without `channels`, the capture's name column becomes the channels, with placeholder keys.
 
-## The connected node
+## The connected node (`options`)
+
+Pass these keys inside the `options` dict of `start_replay`:
 
 | Parameter | Effect |
 | --- | --- |
@@ -97,7 +112,7 @@ The session answers a connected client's packets as firmware does. Every packet 
 
 Admin requests a client sends while setting a radio up are answered or kept as a radio would, and nothing is transmitted:
 
-- `get_canned_message_module_messages_request` gets `canned_messages` (`|`-separated; default the firmware's `Hi|Bye|Yes|No|Ok`), and `set_canned_message_module_messages` replaces that list.
+- `get_canned_message_module_messages_request` gets `options["canned_messages"]` (`|`-separated; default the firmware's `Hi|Bye|Yes|No|Ok`), and `set_canned_message_module_messages` replaces that list.
 - `get_ringtone_request` gets the firmware's default RTTTL.
 - `set_channel`, a LoRa `set_config` and an External Notification `set_module_config` are kept and served on the next sync.
 - `set_time_only`, `set_fixed_position` and `add_contact` (a `SharedContact` from a contact link) are taken without an answer, as firmware does, and logged as `time_set`, `fixed_position_set` and `contact_added` events.
@@ -107,7 +122,7 @@ What a client sets stays for the life of the session: a client that reconnects, 
 
 ## Discovery
 
-`mdns` advertises the session over mDNS/Bonjour as `_meshtastic._tcp` with the `shortname` and `id` TXT records real firmware publishes, so apps list it in network discovery (as `RPLY_4331`) with no manual IP entry. The default `None` is on unless the session binds loopback only. It is best effort: it prefers the `zeroconf` package, falls back to `dns-sd` or `avahi-publish-service`, and otherwise reports a hint under `mdns` in `get_replay_status`.
+`options["mdns"]` advertises the session over mDNS/Bonjour as `_meshtastic._tcp` with the `shortname` and `id` TXT records real firmware publishes, so apps list it in network discovery (as `RPLY_4331`) with no manual IP entry. The default `None` is on unless the session binds loopback only. It is best effort: it prefers the `zeroconf` package, falls back to `dns-sd` or `avahi-publish-service`, and otherwise reports a hint under `mdns` in `get_replay_status`.
 
 ## Fuzzing
 
@@ -164,6 +179,6 @@ Kind-specific details:
 
 - `kind="waypoint"` sends `WAYPOINT_APP` (portnum 8) with full geofence support: `geofence_radius` (a circle in meters), `bbox` (the waypoint's `bounding_box`, `[south, west, north, east]` in decimal degrees), either or both, plus `notify_on_enter`, `notify_on_exit` and `notify_favorites_only`, so an app's enter and exit alerts (the Apple app's, for one) can be exercised without hardware. Follow it with `inject_replay_packet(sid, "position", payload={"lat": ..., "lon": ...}, from_node=tracker)` to move a synthetic node across the boundary.
 - `kind="beacon"` sends `MESH_BEACON_APP` (portnum 37), which lets an app (the Apple app among others) exercise Local Mesh Discovery (capturing beacons, adding a beacon's preset or channel to a scan, offering "switch to this channel") without beaconing hardware. `message` is the beacon text (at most 100 bytes on real firmware); `offer_channel_name` and `offer_channel_psk_file` (a local file path holding the PSK — inline secrets are rejected) advertise a channel the app can offer to switch to; `offer_region` and `offer_preset` advertise the beaconed mesh's LoRa region and preset.
-- `kind="traceroute"` sends a `TRACEROUTE_APP` RouteDiscovery reply (passing `request_id` when supplied, defaulting to 0). An app shows a traceroute response only for a request it sent (Android's `TracerouteHandlerImpl.isOurRequest`), so an unsolicited reply (`request_id=0`) is recorded as an observed traceroute. To test the request UI (hop list, SNR coloring, map flyover), send a traceroute from the app; the engine answers it with the matching `request_id`. `route` lists the node numbers along the path, destination last; without it a synthetic origin, relay and destination path is used so the UI has hops to render. `snr_towards` and `snr_back` are per-hop SNR values; omit them and the reply carries none, so pass them to test SNR coloring.
+- `kind="traceroute"` sends a `TRACEROUTE_APP` RouteDiscovery reply (passing `request_id` when supplied, defaulting to 0). An app shows a traceroute response only for a request it sent (Android's `TracerouteHandlerImpl.isOurRequest`), so an unsolicited reply (`request_id=0`) is recorded as an observed traceroute. To test the request UI (hop list, SNR coloring, map flyover), send a traceroute from the app; the engine answers it with the matching `request_id`. `route` lists the node numbers along the path, destination last; when `route` is omitted, the tool sends `[from_node, destination_node]` if sender and destination differ, and adds a synthetic origin and relay (`[0x0A1B2C3D, 0x0A1B2C3E, destination_node]`) only when sender equals destination. `snr_towards` and `snr_back` are per-hop SNR values; omit them and the reply carries none, so pass them to test SNR coloring.
 - `kind="fileinfo"` sends a raw `FileInfo` FromRadio message. It is a handshake-only FromRadio variant (`STATE_SEND_FILEMANIFEST`) with no MeshPacket envelope, which real firmware sends only during the config handshake. Most app handlers do not gate on handshake state, so this exercises that path in a long-running session: many entries with `count` (each gets a distinct `file_name` suffix, to probe whether a client caps its manifest), or malformed ones (a huge `file_name`, a negative `size_bytes`).
 - `kind="client_notification"` sends a `ClientNotification`, a top-level FromRadio with no MeshPacket envelope that firmware pushes for events the client must surface. A healthy device cannot produce them on demand, so this drives the app's notification UI. `variant` is `low_entropy_key` (the default: the pre-2.8 weak-key detection, "Compromised keys were detected and regenerated.", which pairs with the firmware fix that rejects a restored weak key), `duplicated_public_key` (another node advertises a key that duplicates a known one), `key_verification_number_request`, `key_verification_number_inform` or `key_verification_final` (the three steps of contact key verification; `nonce`, `remote_longname`, `security_number`, `verification_characters` and `is_sender` fill their fields), or `text` (only `message` and `level`). `message` overrides the canned text, which follows firmware's wording; `level` is `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. `count` repeats it.

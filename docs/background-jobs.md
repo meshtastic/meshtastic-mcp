@@ -43,14 +43,14 @@ Install the `[tasks]` extra to let those five tools run as MCP background tasks:
 uv tool install 'meshtastic-mcp[tasks]'
 ```
 
-A client that supports tasks gets a task handle back at once and collects the result later. Other clients, and servers without the extra, run the tools inline: the call blocks until the job ends, so for those prefer `build_start` and `flash_start` with their poll tools.
+A client that supports tasks gets a task handle back at once and collects the result later. Other clients, and servers without the extra, run the tools inline: the call blocks until the job ends, so for those prefer `build_firmware(..., background=True)` and `flash_firmware(..., background=True)` with `poll_firmware_job`.
 
-Canceling a `build` task stops the build and its whole process group. Canceling a flash task leaves the write running; follow it with `flash_poll`. An inline `build` that a client abandons on a timeout keeps building, and only an explicit task cancel stops it. A build that runs past its 15 minute limit is killed with every process it started.
+Canceling a `build_firmware` task stops the build and its whole process group. Canceling a flash task leaves the write running; follow it with `poll_firmware_job(kind="flash", job_id=...)`. An inline `build_firmware` that a client abandons on a timeout keeps building, and only an explicit task cancel stops it. A build that runs past its 15 minute limit is killed with every process it started.
 
 A gated tool inside a task still asks for confirmation; see [confirmations.md](confirmations.md).
 
 ## Choosing
 
-- The client runs tasks: call `build` or `pio_flash` and wait for the task.
-- It does not: call `build_start` or `flash_start`, then poll.
-- A call failed or was canceled after it started a job: find the job id in the log line or the result, and poll it.
+- The client runs tasks: call `build_firmware` or `flash_firmware` and wait for the task.
+- It does not: call `build_firmware(..., background=True)` or `flash_firmware(..., background=True)`, then poll with `poll_firmware_job`.
+- A call failed or was canceled after it started a job: find the job id in the log line or the result, and poll it with `poll_firmware_job`.

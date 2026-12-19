@@ -635,16 +635,11 @@ def test_http_retries_a_real_429_and_logs_it(monkeypatch, caplog) -> None:
 # -- server surface ----------------------------------------------------------
 
 TOOLS = {
-    "discord_status",
-    "discord_channels",
-    "discord_search",
-    "discord_mentions",
-    "discord_read",
-    "discord_context",
-    "discord_thread",
-    "discord_forum_posts",
-    "discord_pins",
-    "discord_member",
+    "list_discord_channels",
+    "search_discord_messages",
+    "read_discord_messages",
+    "list_discord_forum_posts",
+    "find_discord_members",
 }
 
 
@@ -663,7 +658,7 @@ def test_server_registers_discord_tools_when_token_present() -> None:
             and ann.open_world_hint
             and not ann.destructive_hint
         )
-    assert "trust" in (tools["discord_search"].description or "")
+    assert "trust" in (tools["search_discord_messages"].description or "")
 
 
 # -- channel readability -----------------------------------------------------

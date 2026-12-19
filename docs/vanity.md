@@ -80,12 +80,12 @@ nothing with the grinder's OpenCL kernels. A hit whose key does not actually
 produce the id it claims comes back `verified: false`, and must not be applied.
 That is a grinder bug, not a near miss.
 
-The same arithmetic backs `vanity_preview`, so a key from anywhere can be
+The same arithmetic backs `preview_vanity_identity`, so a key file from anywhere can be
 checked before it touches a radio.
 
 ## Applying a key: what actually happens
 
-`vanity_apply` sends a `security` config set carrying the new `private_key`
+`apply_vanity_identity` sends a `security` config set carrying the new `private_key`
 with **`public_key` cleared**. That clearing is the whole trick. In
 `AdminModule.cpp`:
 
@@ -103,7 +103,7 @@ that no longer matches. The write appears to succeed and changes nothing.
 
 With the public key empty the firmware re-derives it, `createNewIdentity()`
 recomputes `my_node_num`, drops the old identity from the node DB, and
-`saveChanges(…, requiresReboot=true)` reboots the board ~7 s later. `vanity_apply`
+`saveChanges(…, requiresReboot=true)` reboots the board ~7 s later. `apply_vanity_identity`
 reconnects afterwards and reads `my_node_num` back — which doubles as the
 empirical PKI check: a build compiled with `MESHTASTIC_EXCLUDE_PKI_KEYGEN` never
 moves, and shows up as a mismatch rather than as firmware-version archaeology.
@@ -177,9 +177,10 @@ Everything a grind produces is **private-key material**:
 
 - Hits land in `<MCP data dir>/grinds/<job_id>.keys`, mode `0600`.
 - The job log holds the same keys — mvgrind prints hits to stdout — also `0600`.
-- `vanity_grind_poll` returns keys inline, because that is what `vanity_apply`
-  consumes. They pass through the model's context; treat the transcript
-  accordingly.
+- `preview_vanity_identity` and `stop_vanity_grind` strip raw private keys and grinder log
+  tails from MCP tool responses; pass `job_id` or a local `key_file` path to
+  `apply_vanity_identity` so private keys never pass through the model's context. Treat the
+  hit file and job log on disk as secrets.
 - Never run `mvgrind` by hand in a repo checkout without `-o`: it appends to
   `found.txt` in the current directory, which is the sort of file that gets
   committed by accident.

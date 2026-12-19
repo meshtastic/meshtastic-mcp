@@ -65,6 +65,7 @@ _GROUPS: dict[str, frozenset[str]] = {
             "control_usb_power",
             "erase_hardware_flash",
             "flash_hardware_image",
+            "inject_radio_frame",
             "inspect_chip",
             "list_usb_hubs",
             "open_serial_session",
@@ -77,7 +78,6 @@ _GROUPS: dict[str, frozenset[str]] = {
         {
             "get_cot_relay_status",
             "get_replay_status",
-            "inject_radio_frame",
             "inject_replay_packet",
             "start_cot_relay",
             "start_replay",

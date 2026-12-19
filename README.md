@@ -130,8 +130,8 @@ The active set is logged at startup (`meshtastic-mcp capabilities active: …`).
 Beyond tools, the server exposes MCP **resources** (`meshtastic://doctor`,
 `meshtastic://capabilities`, and the templated `meshtastic://e2e/{loop}` for bundled e2e recipes)
 and **prompts** (`triage_e2e_failure`, `bringup_device`, `inbound_loop`, `compare_firmware`).
-`query_android_docs` (`android` toolset) searches and fetches official Android/Compose Knowledge
-Base documentation.
+`search_android_docs(query=...)` and `fetch_android_doc(url=...)` (`android` toolset) search and
+fetch official Android/Compose Knowledge Base documentation (`kb://` URLs).
 
 Tools with a result type in `schemas.py` advertise it as an output schema. A device, flash or
 hardware tool that fails returns a tool error (`isError`) carrying the cause and the tail of any

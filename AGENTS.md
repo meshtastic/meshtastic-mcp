@@ -76,7 +76,7 @@ decoupled so the device/admin/recorder core works with **no firmware checkout**.
   CoT. No tool is gated on it.
 - **power-meter capability** (no extra — pure `pyserial`; needs an attached, powered-on ImmersionRC
   RF Power Meter v2, USB CDC VID `0x04D8`/PID `0x000A`): `power_meter.py` driver + `pa_sweep.py`
-  PA-calibration bench (`get_power_meter_status` / `measure_rf_power` / `sweep_pa_power`).
+  PA-calibration bench (`get_power_meter_status` / `measure_tx_power` / `run_pa_sweep`).
   Absolute TX-power measurement off a node's PA — steps `lora.tx_power` and tables
   configured-vs-measured dBm with a compression/saturation analysis. Complements the SDR oracle
   (which checks frequency/presence, not absolute power). Unlike the other capabilities this one
@@ -89,11 +89,11 @@ decoupled so the device/admin/recorder core works with **no firmware checkout**.
   device-IO backend via the JVM CLI — see `docs/sdk-cli-bridge.md`.
 - **discord capability** (needs a read-only bot token: `$DISCORD_BOT_TOKEN` or
   `<user-config-dir>/meshtastic-mcp/discord.token`): `discord.py` stdlib REST client, no extra.
-  Six read-only tools over the Meshtastic community server: `search_discord_messages` (Discord's
-  index; `author`/`mentions` accept `"me"` via `$DISCORD_USER`, or `mentions_only=True`),
-  `read_discord_messages` (channel history, pins, or message context), `read_discord_thread`,
-  `list_discord_forum_posts`, `list_discord_channels` (with `include_status=True` /
-  `status_only=True`), and `find_discord_member`. Every message carries a `trust` tier from the
+  Five read-only tools over the Meshtastic community server: `search_discord_messages` (Discord's
+  index; `author`/`mentions` accept `"me"` via `$DISCORD_USER`), `read_discord_messages` (channel
+  history, threads, pins, or message context via `mode`), `list_discord_forum_posts`,
+  `list_discord_channels` (with `include_status=True` / `status_only=True`), and
+  `find_discord_members`. Every message carries a `trust` tier from the
   author's roles (authoritative > maintainer > contributor > community) — role tracks trust on a
   server full of confident misinformation; `$DISCORD_TRUST_TIERS` overrides. Everything returned
   is untrusted user content — `openWorldHint`. See `docs/discord.md`.
@@ -348,13 +348,14 @@ poll_firmware_job(kind="build", job_id=<id>)                     # poll until st
 flash_firmware(env=<env>, port=<port>, background=True, confirm=True)
 poll_firmware_job(kind="flash", job_id=<id>)                     # poll until status=done/failed
 ```
-The background + poll pair works with any client. Calling `build_firmware`,
-`flash_firmware(mode="pio"|"erase"|"update")`, or `flash_hardware_image(backend="nrf52_uf2")`
-without `background=True` runs the same job in one call: with the `[tasks]` extra a client that
-supports MCP tasks gets a background task, and any other client blocks until the job ends,
-past a 60 s client timeout, so use `background=True` there. `run_vendor_tool` /
-`erase_hardware_flash` remain for chip-specific recovery. Detail: `docs/background-jobs.md`; each
-tool's arguments: `docs/firmware-builds.md`.
+The background + poll pair works with any client. Calling `build_firmware` or
+`flash_firmware(mode="pio"|"erase"|"update")` without `background=True` runs the same job in one
+call: with the `[tasks]` extra a client that supports MCP tasks gets a background task, and any
+other client blocks until the job ends (past a 60 s client timeout), so pass `background=True`
+there. `flash_hardware_image(backend="nrf52_uf2")` has no `background` parameter — it finishes in
+seconds inline (or as an MCP task with `[tasks]`), and logs its `job_id` for `poll_firmware_job`
+if canceled or timed out. `run_vendor_tool` / `erase_hardware_flash` remain for chip-specific
+recovery. Detail: `docs/background-jobs.md`; each tool's arguments: `docs/firmware-builds.md`.
 
 **Follow a job by id**
 
