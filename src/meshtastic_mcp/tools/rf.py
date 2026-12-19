@@ -56,7 +56,13 @@ def _require_job_kind(job_id: str, expected_kind: str) -> None:
         raise ToolError(f"Unknown {expected_kind} job_id {job_id!r}")
 
 
-def _load_vanity_key(*, key_file: str | None, job_id: str | None, hit_index: int) -> str:
+def _load_vanity_key(
+    *,
+    key_file: str | None,
+    job_id: str | None,
+    hit_index: int,
+    require_verified: bool = False,
+) -> str:
     """Resolve an X25519 private key from a local file or grind job without taking raw secrets."""
     if (key_file is None) == (job_id is None):
         raise ToolError("Pass exactly one of `key_file` or `job_id`.")
@@ -68,20 +74,34 @@ def _load_vanity_key(*, key_file: str | None, job_id: str | None, hit_index: int
         if hits:
             if hit_index < 0 or hit_index >= len(hits):
                 raise ToolError(f"hit_index {hit_index} out of range (0..{len(hits) - 1})")
-            return _extract_hit_key(hits[hit_index])
+            hit = hits[hit_index]
+            if require_verified and hit.get("verified") is False:
+                raise ToolError(
+                    f"Vanity hit {hit_index} failed verification (`verified: false`); "
+                    "refusing to apply an unverified key."
+                )
+            return _extract_hit_key(hit)
         # Plain single-key file (hex or base64)
+        if hit_index != 0:
+            raise ToolError(f"hit_index {hit_index} out of range for single-key file (must be 0)")
         lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
         if not lines:
             raise ToolError(f"Key file {path} is empty or contains no key material.")
         return lines[0]
-    _require_job_kind(job_id or "", "vanity-grinds")
+    _require_job_kind(job_id or "", vanity.JOB_KIND)
     poll = vanity.grind_poll(job_id or "", tail_lines=0)
     hits = poll.get("hits") or []
     if not hits:
         raise ToolError(f"No hits found yet for grind job {job_id!r}")
     if hit_index < 0 or hit_index >= len(hits):
         raise ToolError(f"hit_index {hit_index} out of range (0..{len(hits) - 1})")
-    return _extract_hit_key(hits[hit_index])
+    hit = hits[hit_index]
+    if require_verified and hit.get("verified") is False:
+        raise ToolError(
+            f"Vanity hit {hit_index} failed verification (`verified: false`); "
+            "refusing to apply an unverified key."
+        )
+    return _extract_hit_key(hit)
 
 
 # ---------- RF reads -------------------------------------------------------
@@ -138,9 +158,25 @@ def preview_vanity_identity(
     Never echoes raw private keys; pass `key_file` or `job_id` to `apply_vanity_identity`.
     """
     if job_id is not None and key_file is None:
-        _require_job_kind(job_id, "vanity-grinds")
+        _require_job_kind(job_id, vanity.JOB_KIND)
         return _sanitize_vanity_job(dict(vanity.grind_poll(job_id, tail_lines=tail_lines)))
-    key = _load_vanity_key(key_file=key_file, job_id=job_id, hit_index=hit_index)
+    if key_file is not None and job_id is None:
+        path = Path(key_file).expanduser().resolve()
+        if not path.is_file():
+            raise ToolError(f"Key file not found: {path}")
+        hits = vanity.parse_hits(path)
+        if hits:
+            if hit_index < 0 or hit_index >= len(hits):
+                raise ToolError(f"hit_index {hit_index} out of range (0..{len(hits) - 1})")
+            hit = hits[hit_index]
+            desc = dict(vanity.describe_key(_extract_hit_key(hit)))
+            for extra in ("verified", "reported_node_id"):
+                if extra in hit:
+                    desc[extra] = hit[extra]
+            return {k: v for k, v in desc.items() if k in _PUBLIC_HIT_FIELDS}
+    key = _load_vanity_key(
+        key_file=key_file, job_id=job_id, hit_index=hit_index, require_verified=False
+    )
     desc = dict(vanity.describe_key(key))
     return {k: v for k, v in desc.items() if k in _PUBLIC_HIT_FIELDS}
 
@@ -290,7 +326,7 @@ def start_vanity_grind(
 @vanity_tool()
 def stop_vanity_grind(job_id: str) -> dict[str, Any]:
     """Stop a running GPU vanity grind job."""
-    _require_job_kind(job_id, "vanity-grinds")
+    _require_job_kind(job_id, vanity.JOB_KIND)
     return _sanitize_vanity_job(dict(vanity.grind_stop(job_id)))
 
 
@@ -309,7 +345,9 @@ async def apply_vanity_identity(
 
     Irreversibly changes NodeNum/keys and reboots the board; requires `confirm=True`.
     """
-    key = _load_vanity_key(key_file=key_file, job_id=job_id, hit_index=hit_index)
+    key = _load_vanity_key(
+        key_file=key_file, job_id=job_id, hit_index=hit_index, require_verified=True
+    )
     desc = vanity.describe_key(key)
     pub_id = f"{desc['node_id']} (pubkey {desc['public_key_b64']})"
     pending = await confirm_mod.gate(

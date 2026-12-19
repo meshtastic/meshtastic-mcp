@@ -31,10 +31,10 @@ Then point the MCP at it, either way:
 
 ## Tools
 
-- **`sdk_status`** — whether the CLI resolves, and from which env var.
-- **`sdk_device_info(transport, timeout_ms)`** — one-shot snapshot (own node + node count).
-- **`sdk_list_nodes(transport, timeout_ms)`** — node-DB snapshot (each node's wire-JSON).
-- **`sdk_send_text(transport, message, to, channel, await_ms, timeout_ms)`** — transmit and await
+- **`get_sdk_status`** — whether the CLI resolves, and from which env var.
+- **`get_sdk_device_info(transport, timeout_ms)`** — one-shot snapshot (own node + node count).
+- **`list_sdk_nodes(transport, timeout_ms)`** — node-DB snapshot (each node's wire-JSON).
+- **`send_sdk_text(transport, message, to, channel, await_ms, timeout_ms)`** — transmit and await
   Acked/Delivered/Failed (device-mutating).
 
 `transport` accepts the SDK syntax `tcp:host[:port]` / `serial:port[:baud]` / `ble:needle`, and

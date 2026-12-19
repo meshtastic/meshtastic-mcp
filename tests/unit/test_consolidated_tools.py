@@ -101,7 +101,7 @@ def test_vanity_key_containment_toctou_binding_and_ble_job_isolation(
             "log_tail": [f"private_key_hex={sk_hex}"],
         },
     )
-    monkeypatch.setattr(jobs, "state_of", lambda jid: {"kind": "vanity-grinds"})
+    monkeypatch.setattr(jobs, "state_of", lambda jid: {"kind": vanity.JOB_KIND})
 
     # Preview and stop must strip private_key_hex, private_key_b64, and log_tail
     prev = server.preview_vanity_identity(job_id="v1")
@@ -274,3 +274,104 @@ def test_discord_status_only_skips_channel_listing(server, monkeypatch) -> None:
     )
     out = server.list_discord_channels(status_only=True)
     assert out == {"ok": True, "guilds": ["g1", "g2"], "read_only": True}
+
+
+def test_vanity_apply_rejects_unverified_hits_and_bad_plain_index(
+    server, monkeypatch, tmp_path
+) -> None:
+    from meshtastic_mcp import jobs, vanity
+
+    sk_hex = "40" + "11" * 30 + "40"
+    bad_hit = {"private_key_hex": sk_hex, "verified": False, "reported_node_id": "!deadbeef"}
+    monkeypatch.setattr(jobs, "state_of", lambda _jid: {"kind": vanity.JOB_KIND})
+    monkeypatch.setattr(
+        vanity,
+        "grind_poll",
+        lambda jid, tail_lines=12: {"job_id": jid, "status": "done", "hits": [bad_hit]},
+    )
+
+    # Preview still shows verified=False, while apply rejects before confirmation
+    prev = server.preview_vanity_identity(job_id="v-bad")
+    assert prev["hits"][0]["verified"] is False
+    with pytest.raises(ToolError, match="verified: false"):
+        asyncio.run(server.apply_vanity_identity(None, job_id="v-bad", confirm=True))  # type: ignore[arg-type]
+
+    # Structured key file with verified=False is also rejected on apply, allowed on preview
+    hits_file = tmp_path / "hits.txt"
+    hits_file.write_text("dummy\n", encoding="utf-8")
+    monkeypatch.setattr(vanity, "parse_hits", lambda _p: [bad_hit])
+    prev_f = server.preview_vanity_identity(key_file=str(hits_file))
+    assert prev_f["verified"] is False
+    with pytest.raises(ToolError, match="verified: false"):
+        asyncio.run(server.apply_vanity_identity(None, key_file=str(hits_file), confirm=True))  # type: ignore[arg-type]
+
+    # Plain single-key file rejects hit_index != 0
+    monkeypatch.setattr(vanity, "parse_hits", lambda _p: [])
+    plain = tmp_path / "plain.key"
+    plain.write_text(f"{sk_hex}\n", encoding="utf-8")
+    with pytest.raises(ToolError, match="single-key file"):
+        asyncio.run(
+            server.apply_vanity_identity(None, key_file=str(plain), hit_index=1, confirm=True)  # type: ignore[arg-type]
+        )
+
+
+def test_poll_screenshot_set_isolates_job_kind(server, monkeypatch) -> None:
+    from meshtastic_mcp import jobs
+
+    monkeypatch.setattr(jobs, "state_of", lambda _jid: {"kind": "flashes"})
+    res = server.poll_screenshot_set("flash-123")
+    assert "error" in res and "screenshot_set" in res["error"]
+
+
+def test_replay_validation_base64_psk_and_beacon_defaults(server, monkeypatch, tmp_path) -> None:
+    from meshtastic_mcp.replay import build as replay_build
+    from meshtastic_mcp.tools import replay as replay_tools
+
+    # Non-string start/end and firmware_version fail before starting a listener
+    with pytest.raises(ToolError, match="start"):
+        server.start_replay(options={"start": 0})
+    with pytest.raises(ToolError, match="end"):
+        server.start_replay(options={"end": 123})
+    with pytest.raises(ToolError, match="firmware_version"):
+        server.start_replay(options={"firmware_version": ["2.8.0"]})
+
+    built: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        replay_build,
+        "from_kind",
+        lambda kind, args, **kwargs: built.append((kind, dict(args))) or object(),
+    )
+
+    class _FakeMgr:
+        def inject(self, session_id: str, pkts: list[Any], **_kw: Any) -> dict[str, Any]:
+            return {"id": session_id, "queued": len(pkts), "connected": False}
+
+    monkeypatch.setattr(replay_tools, "get_replay_manager", lambda: _FakeMgr())
+
+    # Omitted payload supplies beacon defaults
+    server.inject_replay_packet("s1", "beacon")
+    assert built[-1][0] == "beacon"
+    assert built[-1][1]["message"] == "Mesh beacon — join the network"
+    assert built[-1][1]["offer_region"] == "US"
+    assert built[-1][1]["offer_preset"] == "LONG_FAST"
+
+    # Base64 PSK file decodes to hex cleanly
+    b64_file = tmp_path / "chan.b64"
+    b64_file.write_text("AQ==\n", encoding="utf-8")
+    server.inject_replay_packet("s1", "beacon", payload={"offer_channel_psk_file": str(b64_file)})
+    assert built[-1][1]["offer_channel_psk_hex"] == "01"
+
+
+def test_list_nodes_is_unbounded_by_default(server, monkeypatch) -> None:
+    nodes = [{"node_num": i, "user": {"long_name": f"N{i}"}} for i in range(600)]
+    monkeypatch.setattr(server.info, "list_nodes", lambda port=None, timeout_s=8.0: nodes)
+    out = server.list_nodes()
+    assert isinstance(out, dict)
+    assert out["total"] == 600
+    assert len(out["nodes"]) == 600
+    assert "truncated" not in out
+
+    limited = server.list_nodes(limit=550)
+    assert isinstance(limited, dict)
+    assert len(limited["nodes"]) == 550
+    assert limited["truncated"] is True

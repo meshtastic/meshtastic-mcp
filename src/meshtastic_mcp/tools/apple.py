@@ -38,6 +38,9 @@ def poll_screenshot_set(job_id: str) -> dict[str, Any]:
     """Poll status, log tail, and captured PNG paths for a `start_screenshot_set` job."""
     from .. import jobs
 
+    state = jobs.state_of(job_id)
+    if state is not None and state.get("kind") != "screenshot_set":
+        return {"error": f"Unknown screenshot_set job_id {job_id!r}"}
     return jobs.poll(job_id)
 
 

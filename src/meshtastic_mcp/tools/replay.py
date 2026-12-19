@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import threading
 from datetime import UTC
 from pathlib import Path
@@ -32,6 +34,32 @@ _COT_LOCK = threading.Lock()
 
 def _cot_data_dir() -> Path:
     return config.mcp_data_dir() / "cot_captures"
+
+
+def _decode_psk_to_hex(raw: str, path: Path) -> str:
+    """Decode a hex or base64 PSK line from `path` into lowercase hex bytes."""
+    s = raw.strip()
+    if s.lower().startswith("base64:"):
+        b64 = s.split(":", 1)[1].strip()
+        try:
+            decoded = base64.b64decode(b64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ToolError(f"Invalid base64 PSK in {path}: {exc}") from exc
+        if not decoded:
+            raise ToolError(f"Empty base64 PSK in {path}")
+        return decoded.hex()
+
+    hex_cand = s[2:] if s.lower().startswith("0x") else s
+    if hex_cand and len(hex_cand) % 2 == 0 and all(c in "0123456789abcdefABCDEF" for c in hex_cand):
+        return hex_cand.lower()
+
+    try:
+        decoded = base64.b64decode(s, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ToolError(f"Beacon PSK in {path} must be hex or valid base64: {exc}") from exc
+    if not decoded:
+        raise ToolError(f"Empty PSK in {path}")
+    return decoded.hex()
 
 
 def _safe_session_name(session: str) -> str:
@@ -230,12 +258,22 @@ def start_replay(
     mdns = _opt_opt_bool("mdns")
     local_metrics_interval = _opt_float("local_metrics_interval", 300.0)
 
+    def _opt_iso(name: str) -> int | None:
+        val = opts.get(name)
+        if val is None:
+            return None
+        if not isinstance(val, str) or not val.strip():
+            raise ToolError(f"Replay option `{name}` must be an ISO-8601 string, got {val!r}")
+        return _parse_iso_epoch(val)
+
+    fw_ver = opts.get("firmware_version")
+    if fw_ver is not None and not isinstance(fw_ver, str):
+        raise ToolError(f"Replay option `firmware_version` must be a string, got {fw_ver!r}")
+
     try:
         sim_start = None
-        start_s = opts.get("start")
-        end_s = opts.get("end")
-        s_epoch = _parse_iso_epoch(start_s) if start_s else None
-        e_epoch = _parse_iso_epoch(end_s) if end_s else None
+        s_epoch = _opt_iso("start")
+        e_epoch = _opt_iso("end")
         is_sim = kind == "sim" or source in ("sim", *replay_sim.PRESETS)
         if is_sim and s_epoch is None:
             import time as _t
@@ -269,7 +307,7 @@ def start_replay(
             dupe_every=dupe_every,
             modem_preset=str(opts.get("modem_preset", "LONG_FAST")),
             firmware_edition=str(opts.get("firmware_edition", "VANILLA")),
-            firmware_version=opts.get("firmware_version"),
+            firmware_version=fw_ver,
             observer_lat=observer_lat,
             observer_lon=observer_lon,
             clock_anchor=clock_anchor,
@@ -342,16 +380,20 @@ def inject_replay_packet(
         msgs = [replay_build.fromradio_from_kind("client_notification", data) for _ in range(n)]
         return get_replay_manager().inject_fromradio(session_id, msgs)
 
-    if kind == "beacon" and "offer_channel_psk_file" in data:
-        psk_path = Path(str(data.pop("offer_channel_psk_file"))).expanduser().resolve()
-        if not psk_path.is_file():
-            raise ToolError(f"Beacon PSK file not found: {psk_path}")
-        psk_lines = [
-            ln.strip() for ln in psk_path.read_text(encoding="utf-8").splitlines() if ln.strip()
-        ]
-        if not psk_lines:
-            raise ToolError(f"Beacon PSK file is empty: {psk_path}")
-        data["offer_channel_psk_hex"] = psk_lines[0]
+    if kind == "beacon":
+        if "offer_channel_psk_file" in data:
+            psk_path = Path(str(data.pop("offer_channel_psk_file"))).expanduser().resolve()
+            if not psk_path.is_file():
+                raise ToolError(f"Beacon PSK file not found: {psk_path}")
+            psk_lines = [
+                ln.strip() for ln in psk_path.read_text(encoding="utf-8").splitlines() if ln.strip()
+            ]
+            if not psk_lines:
+                raise ToolError(f"Beacon PSK file is empty: {psk_path}")
+            data["offer_channel_psk_hex"] = _decode_psk_to_hex(psk_lines[0], psk_path)
+        data.setdefault("message", "Mesh beacon — join the network")
+        data.setdefault("offer_region", "US")
+        data.setdefault("offer_preset", "LONG_FAST")
 
     if kind == "traceroute":
         dest = int(data.get("destination_node", 0x0A1B2C3F))

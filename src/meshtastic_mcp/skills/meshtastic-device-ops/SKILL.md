@@ -234,7 +234,7 @@ speaks natively. To validate that path from a dev machine instead of a phone:
    `#if HAS_SCREEN` — some RAK4631 builds do have one (e.g. `rak_wismesh_pocket`
    is explicitly "rak4631 pin map + OLED" in `platformio.ini`; don't assume
    `hw_model: RAK4631` alone tells you whether the running build has a
-   display). `capture_screen` (see *Hardware UI checks* above) can read an
+   display). `capture_screen_camera` (see *Hardware UI checks* above) can read an
    OLED when one's present — worth reaching for on a future attempt, since
    neither it nor a live debug log was actually checked in real time here;
    the passkey/display behavior below is reasoned from firmware source
@@ -351,7 +351,7 @@ Two things that bite in practice:
 
 ## Grounded answers
 
-- **`android_docs_search` / `android_docs_fetch`** — Android/Compose/API questions answered from
+- **`search_android_docs` / `fetch_android_doc`** — Android/Compose/API questions answered from
   the official Knowledge Base (no guessing) when working with the Android app.
 
 ## Prompts (slash workflows)
@@ -367,6 +367,6 @@ Two things that bite in practice:
    the user has not agreed to.
 4. `factory_reset(full=true)` wipes BLE bonds + the identity key; `full=false` keeps them.
 5. Prefer the recorder windows over ad-hoc reads: they're timestamped and align with app snapshots.
-6. A canceled flash keeps writing; follow its `job_id` with `flash_poll` before touching the board.
+6. A canceled flash keeps writing; follow its `job_id` with `poll_firmware_job(kind="flash", ...)` before touching the board.
 7. Never apply a ground key whose `verified` is false, and never apply one without telling the
    operator the old node id first — the change is not reversible without the previous key.

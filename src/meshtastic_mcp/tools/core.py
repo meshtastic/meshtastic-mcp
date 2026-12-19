@@ -52,14 +52,19 @@ def get_device_info(port: str | None = None, timeout_s: float = 8.0) -> dict[str
 @app.tool()
 def list_nodes(
     port: str | None = None,
-    limit: int = 100,
+    limit: int | None = None,
     timeout_s: float = 8.0,
     format: Literal["json", "table"] = "json",
 ) -> dict[str, Any] | str:
-    """List peers in a device's node DB (default limit 100). Prefer `table` for large meshes."""
+    """List peers in a device's node DB (unbounded by default). Prefer `table` for large meshes."""
     all_nodes = info.list_nodes(port=port, timeout_s=timeout_s)
-    cap = max(1, min(limit, 500))
-    sliced = all_nodes[:cap]
+    if limit is not None:
+        if limit < 1:
+            raise ValueError(f"limit must be >= 1, got {limit}")
+        sliced = all_nodes[:limit]
+    else:
+        sliced = all_nodes
+    truncated = len(sliced) < len(all_nodes)
     if format == "table":
         flat = [
             {
@@ -73,11 +78,11 @@ def list_nodes(
             for n in sliced
         ]
         table = _to_markdown_table(flat)
-        if len(all_nodes) > cap:
-            table += f"\n(showing {cap} of {len(all_nodes)} nodes; increase `limit` for more)"
+        if truncated:
+            table += f"\n(showing {len(sliced)} of {len(all_nodes)} nodes; omit `limit` for all)"
         return table
     out: dict[str, Any] = {"nodes": sliced, "total": len(all_nodes)}
-    if len(all_nodes) > cap:
+    if truncated:
         out["truncated"] = True
     return out
 
