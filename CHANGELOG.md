@@ -22,6 +22,12 @@ All notable changes are documented here. Format loosely follows
   `set_module_config` are kept and served on the next sync; `set_time_only`,
   `set_fixed_position` and `add_contact` are logged as events. Nothing is transmitted. A slot
   the client disables gets no replay traffic.
+- **Alerts in the synthetic mesh** - two nodes act as detection sensors (`<name> detected` on
+  `DETECTION_SENSOR_APP`, a trailing BEL from those that ring, and `<name> state: 0|1`
+  broadcasts), and nodes send the phone apps' alert bell (a text message with a BEL in it).
+  Tuned by `detection_sensors`, `detection_events_per_hour`, `detection_bell_fraction`,
+  `detection_state_interval` and `alert_bells_per_day`; off with zeros. Seeded captures keep
+  their other packets.
 - **`.mtcap` captures** - `capture.from_mtcap` reads a client-side log of the `FromRadio`
   frames a radio sent, with full fidelity. `replay`, `capture-stats` and `replay_start` take a
   `*.mtcap` as a source; `limit_nodes` applies to it, and an explicit `kind` wins over the

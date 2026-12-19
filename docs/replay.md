@@ -53,6 +53,16 @@ Pacing is deadline-anchored, so drift does not accumulate and a requested rate i
 | `{"observer": {"enabled": true, "loss_floor": 0.5, "mqtt_fraction": 0.3}}` | The RF gateway observer model. |
 | `{"bots": {"count": 17, "storms_per_day": 200, "tapback_storm": 150}}` | A BBS and bot plane: auto-reply bots (ping-to-pong pile-ons, menu commands) egged on by attendees, tapback (emoji reaction) storms including one legendary message with 100+ reactions, bot beacons, and attendee-to-bot traceroute pairs. |
 
+Alerts are on by default, for a client's alarm and External Notification paths. Two nodes act as detection sensors, as the firmware's Detection Sensor module sends: `<name> detected` on `DETECTION_SENSOR_APP` when triggered, with a trailing BEL (0x07) from the sensors that ring, and `<name> state: 0|1` on their state broadcast. Some nodes send the phone apps' alert bell, a text message with a BEL in it (`🔔 Alert Bell Character! \a`). Alerts are added after the observer stage, so none is thinned out, and drawn from a random stream of their own, so turning them off leaves a seeded capture's other packets as they were.
+
+| Override | Effect |
+| --- | --- |
+| `{"detection_sensors": 0, "alert_bells_per_day": 0}` | No alerts. |
+| `{"detection_events_per_hour": 2}` | Busier sensors (per sensor at peak activity; default 0.2). |
+| `{"detection_bell_fraction": 1.0}` | Every sensor rings (default 0.5). |
+| `{"detection_state_interval": 0}` | No state broadcasts (default every 12 hours). |
+| `{"alert_bells_per_day": 24}` | More alert bells (default 4). |
+
 The RF gateway observer set by `sim_profile["observer"]` is not the connected node; `observer_lat`/`observer_lon` below place that.
 
 ## Channels
