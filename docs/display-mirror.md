@@ -1,10 +1,10 @@
 # Display mirror: the device's own screen
 
-`capture_display` and `drive_display_start` read the screen the firmware is rendering, streamed over the phone API, instead of photographing the panel with a webcam as `capture_screen` does. The pixels are exact, so OCR and comparisons are reliable. `display_mirror.py` holds the protocol.
+`capture_device_display` and `start_display_drive` read the screen the firmware is rendering, streamed over the phone API, instead of photographing the panel with a webcam as `capture_screen_camera` does. The pixels are exact, so OCR and comparisons are reliable. `display_mirror.py` holds the protocol.
 
 The firmware needs screen-mirror support (meshtastic/firmware#11681). Older firmware ignores the admin verb silently, so the capture times out.
 
-## `capture_display`
+## `capture_device_display`
 
 Captures one frame and writes a PNG. It handles both UIs: BaseUI's 1bpp framebuffer (`MONO_VLSB`) and MUI's (device-ui) RGB565 dirty rects.
 
@@ -18,9 +18,9 @@ Captures one frame and writes a PNG. It handles both UIs: BaseUI's 1bpp framebuf
 
 Returns `{path, bytes, width, height, panel_width, panel_height, scale, format, blank, colorized, screen_on_secs, panel_class, frames, rects}`.
 
-## `drive_display_start`
+## `start_display_drive`
 
-Runs input steps against the device UI and snapshots the mirrored screen after each. It holds one connection with mirroring armed, so a whole walkthrough costs one handshake. It returns a `job_id` at once; `drive_display_poll` reports status and each finished step's PNG and `changed_px`.
+Runs input steps against the device UI and snapshots the mirrored screen after each. It holds one connection with mirroring armed, so a whole walkthrough costs one handshake. It returns a `job_id` at once; `poll_display_drive` reports status and each finished step's PNG and `changed_px`.
 
 `steps` is a list of at most 32 `{"event", "kb_char"?, "touch_x"?, "touch_y"?, "label"?}`. `event` takes the `send_input_event` names or codes:
 
@@ -31,7 +31,7 @@ Runs input steps against the device UI and snapshots the mirrored screen after e
 | A touch long-press | `SELECT` with coordinates |
 | Typing | any code with `kb_char` set, such as `{"event": 255, "kb_char": 104}` |
 
-Each step reports `changed_px` against the previous snapshot, so a key the UI ignored shows 0. Frames stream only when the screen changes, so 0 can also mean the input landed on a no-op. `wake` presses one event before the first snapshot, as in `capture_display`.
+Each step reports `changed_px` against the previous snapshot, so a key the UI ignored shows 0. Frames stream only when the screen changes, so 0 can also mean the input landed on a no-op. `wake` presses one event before the first snapshot, as in `capture_device_display`.
 
 These are real key presses:
 

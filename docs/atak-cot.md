@@ -17,9 +17,9 @@ this captures what the app actually emits.
   bind another port.
 - **`atak_fleet_up` / `atak_fleet_down`** — clone a base AVD into N provisioned
   ATAK-CIV emulators pointed at the relay (android capability).
-- **`atak_drive_route`** — feed an emulator a moving GPS track so its self-PLI
-  reports a live course/speed.
-- **`atak_share_item`** — broadcast an existing map item (marker, shape, route,
+- **`drive_atak_route`** — feed an emulator a moving GPS track so its self-PLI
+  reports a live course/speed (pass `stop=True` to halt an active drive).
+- **`share_atak_item`** — broadcast an existing map item (marker, shape, route,
   R&B, bullseye) by name to every contact, so the relay captures its CoT shape
   (`u-d-c-c` for a circle, `b-m-r` for a route, …). Drives ATAK by
   view-hierarchy resource-ids (Overlay Manager → search → details → send →
@@ -29,20 +29,20 @@ this captures what the app actually emits.
 ## Quick start
 
 ```
-cot_relay_start(port=8087)                       # bind + start capturing
-atak_fleet_up(count=2, apk_path="ATAK-CIV.apk", base_avd="medium_phone")
-atak_fleet_status()                              # poll until phase=ready (bring-up is async)
+start_cot_relay(port=8087)                       # bind + start capturing
+start_atak_fleet(count=2, apk_path="ATAK-CIV.apk", base_avd="medium_phone")
+get_atak_fleet_status()                          # poll until phase=ready (bring-up is async)
 # both nodes now show each other as contacts; PLI/markers/chat flow + capture
-atak_drive_route("emulator-5554", [[41.60,-93.77],[41.61,-93.75]], speed_mps=12)
-atak_fleet_status()                              # drive progress (driving is async too)
-cot_relay_status()                               # peers + per-type event counts
-atak_drive_stop("emulator-5554")
-cot_relay_stop(); atak_fleet_down()              # delete_clones=True also deletes the clones (confirm-gated)
+drive_atak_route("emulator-5554", [[41.60,-93.77],[41.61,-93.75]], speed_mps=12)
+get_atak_fleet_status()                          # drive progress (driving is async too)
+get_cot_relay_status()                           # peers + per-type event counts
+drive_atak_route(serial="emulator-5554", stop=True)
+stop_cot_relay(); stop_atak_fleet()              # delete_clones=True also deletes the clones (confirm-gated)
 ```
 
-`atak_fleet_up` and `atak_drive_route` run in the background (bring-up is ~15 min
+`start_atak_fleet` and `drive_atak_route` run in the background (bring-up is ~15 min
 cold / ~60 s from snapshot; a drive sleeps per GPS fix) — both return
-immediately and you poll `atak_fleet_status`.
+immediately and you poll `get_atak_fleet_status`.
 
 A physical ATAK phone can join too: add a streaming input pointed at the host's
 LAN IP + port (plain TCP, no SSL/auth).

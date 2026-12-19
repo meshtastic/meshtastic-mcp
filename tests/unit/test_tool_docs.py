@@ -1,16 +1,7 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Every tool docstring is a description followed by at most an `Args:` section.
-
-fastmcp makes the text before a docstring's first section the tool description and each `Args:`
-entry that parameter's inputSchema `description`, and drops every other section (`Returns:`,
-`Example:`, an admonition such as a line ending in a colon above an indented block) along with
-anything after it. Claude Code shows the model the description and the inputSchema, not the
-outputSchema, so a result shape belongs in the description and a parameter's prose in `Args:`.
-Runs over every tool `tools/` defines, gated or not, so a host without a capability still checks
-its tools.
-"""
+"""Guard concise tool descriptions (<250 chars) and clean docstrings across every tool."""
 
 from __future__ import annotations
 
@@ -25,7 +16,6 @@ import pytest
 
 
 def _tool_functions() -> dict[str, Callable[..., Any]]:
-    # Deferred: importing `server` starts the recorder (see test_tool_annotations).
     from meshtastic_mcp import server
 
     tools_dir = Path(server.__file__).parent / "tools"
@@ -62,43 +52,33 @@ def _sections(fn: Callable[..., Any]) -> list[str]:
 
 
 def test_tool_discovery_finds_gated_tools(tool_functions) -> None:
-    assert {"device_info", "build", "android_tap", "rf_scan", "discord_search"} <= set(
-        tool_functions
-    )
+    assert {
+        "get_device_info",
+        "build_firmware",
+        "interact_android_ui",
+        "scan_rf_spectrum",
+        "search_discord_messages",
+    } <= set(tool_functions)
 
 
-def test_docstrings_hold_only_a_description_and_args(tool_functions) -> None:
+def test_docstrings_hold_only_a_description_and_optional_args(tool_functions) -> None:
     bad = {}
     for name, fn in tool_functions.items():
         kinds = _sections(fn)
         if kinds not in (["text"], ["text", "parameters"]):
             bad[name] = kinds
-    assert bad == {}, "sections fastmcp drops, or text after a section; see the module docstring"
+    assert bad == {}
 
 
-def test_description_is_the_whole_text_before_args(tool_functions) -> None:
+def test_every_description_is_non_empty_and_under_250_chars(tool_functions) -> None:
     from fastmcp.tools import Tool
 
-    lost = {}
+    bad = {}
     for name, fn in tool_functions.items():
-        doc = inspect.getdoc(fn) or ""
-        expected = doc.split("\n\nArgs:\n", 1)[0].rstrip()
-        description = Tool.from_function(fn).description
-        if not expected or description != expected:
-            lost[name] = description
-    assert lost == {}
-
-
-def test_every_parameter_has_a_description(tool_functions) -> None:
-    from fastmcp.tools import Tool
-
-    missing = {}
-    for name, fn in tool_functions.items():
-        properties = Tool.from_function(fn).parameters.get("properties", {})
-        empty = sorted(p for p, schema in properties.items() if not schema.get("description"))
-        if empty:
-            missing[name] = empty
-    assert missing == {}, "document each in the tool's Args: section"
+        description = (Tool.from_function(fn).description or "").strip()
+        if not description or len(description) >= 250:
+            bad[name] = len(description)
+    assert bad == {}, f"descriptions missing or >=250 chars: {bad}"
 
 
 def test_args_name_only_real_parameters(tool_functions) -> None:

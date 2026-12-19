@@ -160,7 +160,9 @@ def test_pio_flash_reports_the_esptool_write_as_bytes_of_the_image(
     asked = scripted(*ESPTOOL_V5_UPLOAD)
 
     result, seen = _call_with_progress(
-        _app(server, "pio_flash"), "pio_flash", {"env": "heltec-v3", "port": PORT, "confirm": True}
+        _app(server, "flash_firmware"),
+        "flash_firmware",
+        {"env": "heltec-v3", "port": PORT, "confirm": True},
     )
 
     assert result.is_error is False
@@ -187,9 +189,9 @@ def test_update_flash_reports_the_install_scripts_esptool_write(
     asked = scripted(*ESPTOOL_V5_UPLOAD[3:])
 
     result, seen = _call_with_progress(
-        _app(server, "update_flash"),
-        "update_flash",
-        {"env": "tbeam", "port": PORT, "confirm": True, "skip_build": True},
+        _app(server, "flash_firmware"),
+        "flash_firmware",
+        {"env": "tbeam", "port": PORT, "mode": "update", "confirm": True, "skip_build": True},
     )
 
     assert result.is_error is False, result.content
@@ -205,7 +207,9 @@ def test_build_reports_compile_lines_as_messages_without_a_total(
     monkeypatch.setattr(jobs, "PROGRESS_INTERVAL_S", 0.2, raising=False)
     scripted(*COMPILE)
 
-    result, seen = _call_with_progress(_app(server, "build"), "build", {"env": "tbeam"})
+    result, seen = _call_with_progress(
+        _app(server, "build_firmware"), "build_firmware", {"env": "tbeam"}
+    )
 
     assert result.is_error is False and result.structured_content["status"] == "done"
     messages = [m for _p, _t, m in seen]
@@ -220,7 +224,9 @@ def test_a_chatty_build_is_throttled(server, scripted, firmware_tree) -> None:
     scripted(*[f"Compiling .pio/build/tbeam/src/file{i}.cpp.o" for i in range(2000)], "@sleep 1.2")
 
     started = time.monotonic()
-    result, seen = _call_with_progress(_app(server, "build"), "build", {"env": "tbeam"})
+    result, seen = _call_with_progress(
+        _app(server, "build_firmware"), "build_firmware", {"env": "tbeam"}
+    )
     elapsed = time.monotonic() - started
 
     assert result.is_error is False
@@ -244,9 +250,14 @@ def test_a_hardware_tool_reports_esptool_v4_progress(server, scripted, monkeypat
     )
 
     result, seen = _call_with_progress(
-        _app(server, "esptool_raw"),
-        "esptool_raw",
-        {"args": ["write_flash", "0x10000", "fw.bin"], "port": PORT, "confirm": True},
+        _app(server, "run_vendor_tool"),
+        "run_vendor_tool",
+        {
+            "tool": "esptool",
+            "args": ["write_flash", "0x10000", "fw.bin"],
+            "port": PORT,
+            "confirm": True,
+        },
     )
 
     assert result.is_error is False
@@ -262,17 +273,22 @@ def test_a_client_without_a_progress_token_gets_a_clean_result(
     monkeypatch.setattr(jobs, "PROGRESS_INTERVAL_S", 0.2, raising=False)
     monkeypatch.setattr(config, "esptool_bin", lambda: Path("/nonexistent/esptool"))
     scripted(*ESPTOOL_V5_UPLOAD)
-    app = _app(server, "pio_flash", "esptool_raw")
+    app = _app(server, "flash_firmware", "run_vendor_tool")
 
     async def run():
         async with Client(app) as client:
             # The SDK session call sends no progress token when no callback is given.
             flashed = await client.session.call_tool(
-                "pio_flash", {"env": "heltec-v3", "port": PORT, "confirm": True}
+                "flash_firmware", {"env": "heltec-v3", "port": PORT, "confirm": True}
             )
             raw = await client.session.call_tool(
-                "esptool_raw",
-                {"args": ["write_flash", "0x10000", "fw.bin"], "port": PORT, "confirm": True},
+                "run_vendor_tool",
+                {
+                    "tool": "esptool",
+                    "args": ["write_flash", "0x10000", "fw.bin"],
+                    "port": PORT,
+                    "confirm": True,
+                },
             )
             return flashed, raw
 
@@ -290,12 +306,12 @@ def test_a_build_task_shows_progress_as_its_status_message(
 
     monkeypatch.setattr(jobs, "PROGRESS_INTERVAL_S", 0.2, raising=False)
     scripted(*COMPILE)
-    app = _app(server, "build", task=True)
+    app = _app(server, "build_firmware", task=True)
     app.add_extension(TasksExtension())
 
     async def run():
         async with Client(app) as client:
-            task = await call_tool_task(client, "build", {"env": "tbeam"})
+            task = await call_tool_task(client, "build_firmware", {"env": "tbeam"})
             messages = []
             for _ in range(80):
                 status = await task.status()

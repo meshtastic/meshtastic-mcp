@@ -55,14 +55,16 @@ def _message_to_dict(msg: Any) -> dict[str, Any]:
 
 
 def set_owner(
-    long_name: str,
+    long_name: str | None = None,
     short_name: str | None = None,
     port: str | None = None,
 ) -> dict[str, Any]:
-    """Set the owner (long and short name).
+    """Set the owner (long and/or short name).
 
     Flash write must complete before close/DTR reset, so linger before exit.
     """
+    if long_name is None and short_name is None:
+        raise AdminError("must specify at least one of long_name or short_name")
     if short_name is not None and len(short_name) > 4:
         raise AdminError("short_name must be 4 characters or fewer")
     with connect(port=port, linger_s=2.5) as iface:
@@ -337,7 +339,7 @@ def set_debug_log_api(enabled: bool, port: str | None = None) -> dict[str, Any]:
     `StreamAPI::emitLogRecord` both serialize their `stream->write`
     calls via `streamLock`. Leaving the flag on under traffic is safe.
     """
-    with connect(port=port) as iface:
+    with connect(port=port, linger_s=2.5) as iface:
         sec = iface.localNode.localConfig.security
         sec.debug_log_api_enabled = bool(enabled)
         iface.localNode.writeConfig("security")

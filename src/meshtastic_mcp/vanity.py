@@ -48,6 +48,8 @@ from typing import Any
 
 from . import config, connection, jobs
 
+JOB_KIND = "grinds"
+
 # ---------------------------------------------------------------------------
 # Curve25519 (RFC 7748 §5) — verification only, one scalarmult per call.
 # Deliberately dependency-free: the core must not grow a crypto dep, and an
@@ -365,7 +367,7 @@ def grind_start(
             if status == "timeout":
                 state["timed_out"] = True
 
-    out = jobs.start("grinds", label, _body)
+    out = jobs.start(JOB_KIND, label, _body)
     out["pattern"] = pattern
     out["color"] = color
     out["tol"] = tol
