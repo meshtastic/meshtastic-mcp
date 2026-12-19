@@ -38,6 +38,7 @@ To issue separate credentials per agent or role — for example, a read-only obs
 - Every entry requires a unique `token` of at least 32 characters. `client_id` defaults to `client-<index>` and `scopes` defaults to `[]` (unrestricted within the server's env ceiling).
 - Valid scopes are `read_only` (aliases `readonly`, `read-only`), `toolset:<name>`, and `toolset:all`. Unknown scopes, non-list `scopes`, or duplicate tokens fail closed at startup.
 - Token scopes are enforced on `tools/list`, `tools/call`, and dynamic server `instructions`. Clients can further narrow their own session with `?toolsets=...` or `?read_only=true` on the MCP URL, but query parameters can never widen past a token's scopes or the server's `MESHTASTIC_MCP_TOOLSETS` / `MESHTASTIC_MCP_READ_ONLY` ceiling.
+- If a token grants `toolset:hardware` for UF2 flashing (`flash_hardware_image`) and you also want that caller to poll an interrupted flash via `poll_firmware_job`, include `toolset:firmware` in its scopes as well.
 - `MESHTASTIC_MCP_TOKEN` and `MESHTASTIC_MCP_TOKENS` are removed from `os.environ` before serving so child processes (`pio`, scripts, emulators) never inherit them.
 
 `--host` takes one address and the server listens only there. Bound to a LAN address, it does not answer on `localhost`, so a client on the same machine uses that address too.
