@@ -124,10 +124,11 @@ async def build(
     userprefs: dict[str, Any] | None = None,
     build_flags: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compile firmware for `env` via `pio run -e <env>` (runs as an MCP task where supported).
+    """Compile firmware via `pio run -e <env>` (MCP task where supported; else use `build_start` +
+    `build_poll`).
 
-    Blocks without MCP tasks — use `build_start` + `build_poll` there. Failed builds raise
-    a tool error. Artifacts are perishable; flash promptly.
+    Artifacts are perishable. Returns `{job_id, status, exit_code, artifacts, duration_s,
+    log_tail, ...}`.
 
     Args:
         env: The PlatformIO env to build, as `list_boards` reports it.
@@ -189,10 +190,11 @@ async def pio_flash(
     userprefs: dict[str, Any] | None = None,
     build_flags: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Upload firmware via `pio run -e <env> -t upload` (any arch; requires `confirm=True`).
+    """Upload firmware via `pio run -e <env> -t upload` (`confirm=True`; use `flash_start` without
+    MCP tasks).
 
-    Use `flash_start` + `flash_poll` without MCP tasks, `erase_and_flash` for blank ESP32,
-    or `update_flash` for ESP32 OTA. Follow logged `job_id` on timeout.
+    Follow `job_id` on timeout. Returns `{job_id, exit_code, stdout_tail, stderr_tail,
+    duration_s, ...}`.
 
     Args:
         env: The PlatformIO env to flash.
@@ -280,10 +282,11 @@ async def erase_and_flash(
     skip_build: bool = False,
     userprefs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """ESP32 only: full-chip erase and factory image flash (`bin/device-install.sh`; irreversible).
+    """ESP32 only: full-chip erase and factory flash (`bin/device-install.sh`; irreversible;
+    `confirm=True`).
 
-    Builds first if missing; requires `confirm=True`. Follow logged `job_id` with
-    `flash_poll` if canceled or timed out.
+    Follow `job_id` with `flash_poll` on timeout. Returns `{job_id, exit_code, stdout_tail,
+    stderr_tail, duration_s, ...}`.
 
     Args:
         env: The PlatformIO env to flash.
@@ -318,11 +321,11 @@ async def update_flash(
     skip_build: bool = False,
     userprefs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """ESP32 only: OTA-update the app partition (`bin/device-update.sh`), preserving config and
-    NodeDB.
+    """ESP32 only: OTA-update app partition (`bin/device-update.sh`), keeping config/NodeDB
+    (`confirm=True`).
 
-    Faster than `erase_and_flash`; requires `confirm=True`. Follow logged `job_id` with
-    `flash_poll` if canceled or timed out.
+    Follow `job_id` with `flash_poll` on timeout. Returns `{job_id, exit_code, stdout_tail,
+    stderr_tail, duration_s, ...}`.
 
     Args:
         env: The PlatformIO env to flash.
@@ -351,10 +354,10 @@ async def update_flash(
 
 @firmware_tool()
 def userprefs_manifest() -> dict[str, Any]:
-    """List all `USERPREFS_*` keys known to the firmware (`userPrefs.jsonc` plus `src/**`
-    consumers).
+    """List all firmware `USERPREFS_*` keys (`userPrefs.jsonc` + `src/**`).
 
-    Includes active/example values, consumers, and inferred build-time types.
+    Returns `{entries: [{key, active, value, example, declared_in_jsonc, consumed_by,
+    inferred_type}], ...}`.
     """
     return userprefs_mod.build_manifest()
 

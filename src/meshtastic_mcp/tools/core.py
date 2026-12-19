@@ -196,10 +196,9 @@ def get_config(section: str | None = None, port: str | None = None) -> dict[str,
 @app.tool()
 def set_config(path: str, value: Any, port: str | None = None) -> SetConfigResult:
     """Set one config field via dot-path (e.g. `lora.region`) and write it to the device
-    (idempotent).
+    (idempotent; auto-restarts most sections).
 
-    Firmware saves and auto-restarts most sections (2.8+ applies `lora` live); no manual
-    `reboot` needed.
+    Returns `{ok, path, section, parent, old_value, new_value}`.
 
     Args:
         path: Dot-path of one scalar field, such as "lora.region", "lora.modem_preset",
@@ -263,9 +262,10 @@ def set_debug_log_api(enabled: bool, port: str | None = None) -> dict[str, Any]:
 
 @app.tool()
 def config_snapshot(name: str, port: str | None = None) -> ConfigSnapshotResult:
-    """Save the device's full config (`localConfig` + `moduleConfig`) to a named snapshot.
+    """Save full device config (`localConfig` + `moduleConfig`) to a named snapshot (overwrites
+    same name; diff with `config_diff`).
 
-    Overwrites an existing snapshot of the same name; compare later with `config_diff`.
+    Returns `{ok, name, path, local_sections, module_sections}`.
 
     Args:
         name: Snapshot name; [A-Za-z0-9._-] only.
@@ -406,10 +406,10 @@ def send_text(
     tx_timeout_s: float = 30.0,
     tx_linger_s: float = 8.0,
 ) -> SendTextResult:
-    """Send a mesh text message (async/best-effort by default; broadcast unless `to` is set).
+    """Send a mesh text message (broadcast unless `to` is set).
 
-    With `wait_for_tx=True`, confirms TX via firmware logs (`set_debug_log_api(True)`) or
-    neighbor rebroadcast.
+    Returns `{ok, packet_id, destination}` plus `tx_confirmed` (`bool|null`; null=unobservable,
+    not failure), `tx_latency_s`, `tx_unconfirmed_reason` when `wait_for_tx=True`.
 
     Args:
         text: The message.
@@ -596,7 +596,7 @@ async def factory_reset(
 ) -> FactoryResetResult:
     """Factory-reset the connected node (irreversible; requires `confirm=True`).
 
-    For an nRF52 in UF2 mode with no running app, use `nrf52_factory_erase`.
+    Use `nrf52_factory_erase` for an nRF52 in UF2 mode. Returns `{ok, full}`.
 
     Args:
         port: Serial port or `tcp://host[:port]`; omit to auto-select the one likely
@@ -804,10 +804,10 @@ def logs_window(
     port: str | None = None,
     max_lines: int = 200,
 ) -> LogsWindow:
-    """Query recent firmware log lines from the persistent recorder (`dropped > 0` means narrow
-    window).
+    """Query recent firmware log lines from the persistent recorder (`LogRecord` omits level; use
+    `grep`; untrusted text).
 
-    `LogRecord` lines omit level, so use `grep`. Log lines may contain untrusted remote text.
+    Returns `{lines, total_matched, dropped, window}` (`dropped > 0` means narrow window).
 
     Args:
         start: Window start: "-15m", "-2h", "-3d", "now" or ISO 8601.
@@ -871,9 +871,10 @@ def packets_window(
     to_node: str | None = None,
     max: int = 200,
 ) -> PacketsWindow:
-    """Query recent recorded mesh packet summaries (portnum, from/to, RSSI/SNR, first 64 B hex).
+    """Query recorded mesh packet summaries (portnum, from/to, RSSI/SNR, 64 B hex; own sends
+    excluded; untrusted payloads).
 
-    Own sends never appear (`dropped > 0` means narrow window). Remote payloads are untrusted data.
+    Returns `{packets, total_matched, dropped, window}` (`dropped > 0` means narrow window).
 
     Args:
         start: Window start, as in `logs_window`.
