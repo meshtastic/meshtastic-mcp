@@ -109,37 +109,40 @@ def hw_runs(monkeypatch, server):
 
 def test_a_harmless_esptool_subcommand_never_asks(hw_runs, server) -> None:
     handler, seen = _answer()
-    app = _app_with(server, "esptool_raw")
-    assert _call(app, "esptool_raw", {"args": ["flash_id"]}, handler).is_error is False
+    app = _app_with(server, "run_vendor_tool")
+    args = {"tool": "esptool", "args": ["flash_id"]}
+    assert _call(app, "run_vendor_tool", args, handler).is_error is False
     assert seen == [] and hw_runs == [["flash_id"]]
 
 
 def test_a_destructive_esptool_subcommand_asks_then_runs(hw_runs, server) -> None:
     handler, seen = _answer()
-    app = _app_with(server, "esptool_raw")
-    assert _call(app, "esptool_raw", {"args": ["erase_flash"]}, handler).is_error is False
+    app = _app_with(server, "run_vendor_tool")
+    args = {"tool": "esptool", "args": ["erase_flash"]}
+    assert _call(app, "run_vendor_tool", args, handler).is_error is False
     assert len(seen) == 1 and "esptool erase_flash" in seen[0] and hw_runs == [["erase_flash"]]
 
 
 def test_declining_a_destructive_esptool_call_runs_nothing(hw_runs, server) -> None:
     handler, _ = _answer("decline")
-    app = _app_with(server, "esptool_raw")
-    assert _call(app, "esptool_raw", {"args": ["erase_flash"]}, handler).is_error is True
+    app = _app_with(server, "run_vendor_tool")
+    args = {"tool": "esptool", "args": ["erase_flash"]}
+    assert _call(app, "run_vendor_tool", args, handler).is_error is True
     assert hw_runs == []
 
 
 def test_a_client_that_cannot_ask_still_gets_the_confirm_refusal(hw_runs, server) -> None:
-    app = _app_with(server, "esptool_raw")
-    result = _call(app, "esptool_raw", {"args": ["erase_flash"]})
+    app = _app_with(server, "run_vendor_tool")
+    result = _call(app, "run_vendor_tool", {"tool": "esptool", "args": ["erase_flash"]})
     assert result.is_error is True and "confirm=True" in result.content[0].text
     assert hw_runs == []
 
 
 def test_confirm_true_runs_without_asking_in_agent_policy(hw_runs, server) -> None:
     handler, seen = _answer()
-    app = _app_with(server, "esptool_raw")
-    args = {"args": ["erase_flash"], "confirm": True}
-    assert _call(app, "esptool_raw", args, handler).is_error is False
+    app = _app_with(server, "run_vendor_tool")
+    args = {"tool": "esptool", "args": ["erase_flash"], "confirm": True}
+    assert _call(app, "run_vendor_tool", args, handler).is_error is False
     assert seen == [] and hw_runs == [["erase_flash"]]
 
 
@@ -147,9 +150,9 @@ def test_confirm_true_runs_without_asking_in_agent_policy(hw_runs, server) -> No
 def test_human_policy_asks_even_with_confirm_true(hw_runs, server, monkeypatch, mode) -> None:
     monkeypatch.setenv(confirm.POLICY_ENV, "human")
     handler, seen = _answer()
-    app = _app_with(server, "esptool_raw")
-    args = {"args": ["erase_flash"], "confirm": True}
-    assert _call(app, "esptool_raw", args, handler, mode).is_error is False
+    app = _app_with(server, "run_vendor_tool")
+    args = {"tool": "esptool", "args": ["erase_flash"], "confirm": True}
+    assert _call(app, "run_vendor_tool", args, handler, mode).is_error is False
     assert len(seen) == 1 and hw_runs == [["erase_flash"]]
 
 
@@ -157,8 +160,9 @@ def test_human_policy_refuses_confirm_true_from_a_client_that_cannot_ask(
     hw_runs, server, monkeypatch
 ) -> None:
     monkeypatch.setenv(confirm.POLICY_ENV, "human")
-    app = _app_with(server, "esptool_raw")
-    result = _call(app, "esptool_raw", {"args": ["erase_flash"], "confirm": True})
+    app = _app_with(server, "run_vendor_tool")
+    args = {"tool": "esptool", "args": ["erase_flash"], "confirm": True}
+    result = _call(app, "run_vendor_tool", args)
     assert result.is_error is True and "cannot ask" in result.content[0].text
     assert hw_runs == []
 
@@ -166,8 +170,9 @@ def test_human_policy_refuses_confirm_true_from_a_client_that_cannot_ask(
 def test_human_policy_does_not_ask_for_a_harmless_subcommand(hw_runs, server, monkeypatch) -> None:
     monkeypatch.setenv(confirm.POLICY_ENV, "human")
     handler, seen = _answer()
-    app = _app_with(server, "esptool_raw")
-    assert _call(app, "esptool_raw", {"args": ["flash_id"]}, handler).is_error is False
+    app = _app_with(server, "run_vendor_tool")
+    args = {"tool": "esptool", "args": ["flash_id"]}
+    assert _call(app, "run_vendor_tool", args, handler).is_error is False
     assert seen == []
 
 
@@ -191,22 +196,28 @@ def flashed(monkeypatch):
     return calls
 
 
-@pytest.mark.parametrize("tool", ["pio_flash", "erase_and_flash", "update_flash"])
-def test_flash_tools_ask_then_run_as_a_job(flashed, server, tool) -> None:
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [("pio", "flash"), ("erase", "erase_and_flash"), ("update", "update_flash")],
+)
+def test_flash_tools_ask_then_run_as_a_job(flashed, server, mode, expected) -> None:
     handler, seen = _answer()
-    app = _app_with(server, tool)
-    result = _call(app, tool, {"env": "e", "port": "/dev/x"}, handler)
+    app = _app_with(server, "flash_firmware")
+    result = _call(app, "flash_firmware", {"env": "e", "port": "/dev/x", "mode": mode}, handler)
     assert result.is_error is False
     data = result.structured_content
     assert data["exit_code"] == 0 and data["job_id"]
-    assert len(seen) == 1 and flashed == [(tool.replace("pio_", ""), True)]
+    assert len(seen) == 1 and flashed == [(expected, True)]
 
 
-@pytest.mark.parametrize("tool", ["pio_flash", "erase_and_flash", "update_flash"])
-def test_declining_a_flash_runs_nothing(flashed, server, tool) -> None:
+@pytest.mark.parametrize("mode", ["pio", "erase", "update"])
+def test_declining_a_flash_runs_nothing(flashed, server, mode) -> None:
     handler, _ = _answer("decline")
-    app = _app_with(server, tool)
-    assert _call(app, tool, {"env": "e", "port": "/dev/x"}, handler).is_error is True
+    app = _app_with(server, "flash_firmware")
+    assert (
+        _call(app, "flash_firmware", {"env": "e", "port": "/dev/x", "mode": mode}, handler).is_error
+        is True
+    )
     assert flashed == []
 
 
@@ -215,11 +226,11 @@ def test_erase_and_flash_asks_under_human_policy_but_update_flash_does_not(
 ) -> None:
     monkeypatch.setenv(confirm.POLICY_ENV, "human")
     handler, seen = _answer()
-    app = _app_with(server, "erase_and_flash", "update_flash")
+    app = _app_with(server, "flash_firmware")
     args = {"env": "e", "port": "/dev/x", "confirm": True}
-    assert _call(app, "update_flash", args, handler).is_error is False
+    assert _call(app, "flash_firmware", {**args, "mode": "update"}, handler).is_error is False
     assert seen == []
-    assert _call(app, "erase_and_flash", args, handler).is_error is False
+    assert _call(app, "flash_firmware", {**args, "mode": "erase"}, handler).is_error is False
     assert len(seen) == 1
 
 
@@ -228,8 +239,8 @@ def test_a_failing_flash_is_a_tool_error(monkeypatch, server) -> None:
         raise RuntimeError("upload failed")
 
     monkeypatch.setattr(flash, "flash", boom)
-    app = _app_with(server, "pio_flash")
-    result = _call(app, "pio_flash", {"env": "e", "port": "/dev/x", "confirm": True})
+    app = _app_with(server, "flash_firmware")
+    result = _call(app, "flash_firmware", {"env": "e", "port": "/dev/x", "confirm": True})
     assert result.is_error is True and "upload failed" in result.content[0].text
 
 
@@ -243,10 +254,10 @@ def test_uhubctl_power_on_never_asks_but_off_does(monkeypatch, server) -> None:
     monkeypatch.setattr(uhubctl, "power_on", lambda loc, p: seen_calls.append("on") or {"ok": 1})
     monkeypatch.setattr(uhubctl, "power_off", lambda loc, p: seen_calls.append("off") or {"ok": 1})
     handler, seen = _answer()
-    app = _app_with(server, "uhubctl_power")
+    app = _app_with(server, "control_usb_power")
     on = {"action": "on", "location": "1-1", "port": 2}
     off = {"action": "off", "location": "1-1", "port": 2}
-    assert _call(app, "uhubctl_power", on, handler).is_error is False
+    assert _call(app, "control_usb_power", on, handler).is_error is False
     assert seen == []
-    assert _call(app, "uhubctl_power", off, handler).is_error is False
+    assert _call(app, "control_usb_power", off, handler).is_error is False
     assert len(seen) == 1 and seen_calls == ["on", "off"]

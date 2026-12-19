@@ -131,17 +131,19 @@ def _call(server, name, args):
     return asyncio.run(run())
 
 
-@pytest.mark.parametrize("tool", ["pio_flash", "erase_and_flash", "update_flash"])
-def test_a_nonzero_exit_is_a_tool_error_with_the_output_tail(server, monkeypatch, tool) -> None:
+@pytest.mark.parametrize("mode", ["pio", "erase", "update"])
+def test_a_nonzero_exit_is_a_tool_error_with_the_output_tail(server, monkeypatch, mode) -> None:
     monkeypatch.setenv("MESHTASTIC_MCP_DATA_DIR", "/tmp/mcp-test-data")
     failing = {"exit_code": 1, "stdout_tail": "", "stderr_tail": "esptool: no chip found"}
     target = {
-        "pio_flash": "flash",
-        "erase_and_flash": "erase_and_flash",
-        "update_flash": "update_flash",
+        "pio": "flash",
+        "erase": "erase_and_flash",
+        "update": "update_flash",
     }
-    monkeypatch.setattr(flash, target[tool], lambda *a, **kw: dict(failing))
-    result = _call(server, tool, {"env": "e", "port": "/dev/x", "confirm": True})
+    monkeypatch.setattr(flash, target[mode], lambda *a, **kw: dict(failing))
+    result = _call(
+        server, "flash_firmware", {"env": "e", "port": "/dev/x", "mode": mode, "confirm": True}
+    )
     assert result.is_error is True
     assert "exit code 1" in result.content[0].text and "no chip found" in result.content[0].text
 
@@ -155,14 +157,14 @@ def test_a_flash_to_the_wrong_port_is_a_tool_error(server, monkeypatch) -> None:
         "upload_port_mismatch": "wrote /dev/y",
     }
     monkeypatch.setattr(flash, "flash", lambda *a, **kw: dict(wrong))
-    result = _call(server, "pio_flash", {"env": "e", "port": "/dev/x", "confirm": True})
+    result = _call(server, "flash_firmware", {"env": "e", "port": "/dev/x", "confirm": True})
     assert result.is_error is True and "wrote /dev/y" in result.content[0].text
 
 
 def test_a_successful_flash_is_not_an_error(server, monkeypatch) -> None:
     monkeypatch.setenv("MESHTASTIC_MCP_DATA_DIR", "/tmp/mcp-test-data")
     monkeypatch.setattr(flash, "flash", lambda *a, **kw: {"exit_code": 0, "stdout_tail": "ok"})
-    result = _call(server, "pio_flash", {"env": "e", "port": "/dev/x", "confirm": True})
+    result = _call(server, "flash_firmware", {"env": "e", "port": "/dev/x", "confirm": True})
     assert result.is_error is False
 
 
@@ -177,7 +179,7 @@ def test_a_failing_hardware_tool_is_a_tool_error(server, monkeypatch) -> None:
             "stderr_tail": "no serial port",
         },
     )
-    result = _call(server, "esptool_raw", {"args": ["flash_id"]})
+    result = _call(server, "run_vendor_tool", {"tool": "esptool", "args": ["flash_id"]})
     assert result.is_error is True and "no serial port" in result.content[0].text
 
 

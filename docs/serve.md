@@ -11,6 +11,36 @@ Every request needs `Authorization: Bearer <token>`. There is no anonymous mode:
 
 The token is a shared secret over plain HTTP, so keep the bind address on a trusted LAN or a VPN interface. The tools can flash, erase and factory-reset boards; the `confirm` gates still apply.
 
+## Scoped multi-token authentication
+
+To issue separate credentials per agent or role — for example, a read-only observer limited to `core` alongside a full-bench admin token — set `MESHTASTIC_MCP_TOKENS` or point `MESHTASTIC_MCP_TOKENS_FILE` at a `0600` JSON file:
+
+```json
+[
+  {
+    "token": "<32+ char secret>",
+    "client_id": "observer",
+    "scopes": ["read_only", "toolset:core"]
+  },
+  {
+    "token": "<32+ char secret>",
+    "client_id": "firmware-ci",
+    "scopes": ["toolset:core", "toolset:firmware", "toolset:hardware"]
+  },
+  {
+    "token": "<32+ char secret>",
+    "client_id": "admin",
+    "scopes": ["toolset:all"]
+  }
+]
+```
+
+- Every entry requires a unique `token` of at least 32 characters. `client_id` defaults to `client-<index>` and `scopes` defaults to `[]` (unrestricted within the server's env ceiling).
+- Valid scopes are `read_only` (aliases `readonly`, `read-only`), `toolset:<name>`, and `toolset:all`. Unknown scopes, non-list `scopes`, or duplicate tokens fail closed at startup.
+- Token scopes are enforced on `tools/list`, `tools/call`, and dynamic server `instructions`. Clients can further narrow their own session with `?toolsets=...` or `?read_only=true` on the MCP URL, but query parameters can never widen past a token's scopes or the server's `MESHTASTIC_MCP_TOOLSETS` / `MESHTASTIC_MCP_READ_ONLY` ceiling.
+- If a token grants `toolset:hardware` for UF2 flashing (`flash_hardware_image`) and you also want that caller to poll an interrupted flash via `poll_firmware_job`, include `toolset:firmware` in its scopes as well.
+- `MESHTASTIC_MCP_TOKEN` and `MESHTASTIC_MCP_TOKENS` are removed from `os.environ` before serving so child processes (`pio`, scripts, emulators) never inherit them.
+
 `--host` takes one address and the server listens only there. Bound to a LAN address, it does not answer on `localhost`, so a client on the same machine uses that address too.
 
 ## Running it as a service
@@ -43,9 +73,9 @@ Capabilities are detected once, at startup. A server that starts before a backen
 
 ## Confirmations over HTTP
 
-Each HTTP client declares its own capabilities, so a client that says it supports elicitation gets the confirmation prompt wherever it chooses to show it. Nothing proves a person answered, and `MESHTASTIC_MCP_CONFIRM=human` cannot tell either, so over HTTP the prompt is not a human gate. Anyone holding the token can run every tool the server exposes. See [confirmations.md](confirmations.md).
+Each HTTP client declares its own capabilities, so a client that says it supports elicitation gets the confirmation prompt wherever it chooses to show it. Nothing proves a person answered, and `MESHTASTIC_MCP_CONFIRM=human` cannot tell either, so over HTTP the prompt is not a human gate. Use scoped tokens (`MESHTASTIC_MCP_TOKENS_FILE`) when you want to restrict a client to read-only or specific toolsets. See [confirmations.md](confirmations.md).
 
-`MESHTASTIC_MCP_TOOLSETS` and `MESHTASTIC_MCP_READ_ONLY` are read by the server process, so they shape the tool list for every client; see [toolsets.md](toolsets.md).
+`MESHTASTIC_MCP_TOOLSETS` and `MESHTASTIC_MCP_READ_ONLY` set the server-wide ceiling; bearer token scopes and `?toolsets=...` / `?read_only=true` query parameters narrow per caller within that ceiling. See [toolsets.md](toolsets.md).
 
 ## Pointing a client at it
 

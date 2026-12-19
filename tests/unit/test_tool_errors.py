@@ -12,7 +12,6 @@ import pytest
 
 @pytest.fixture(scope="module")
 def server():
-    # Deferred: importing `server` starts the recorder (see test_tool_annotations).
     from meshtastic_mcp import server as server_mod
 
     return server_mod
@@ -29,7 +28,7 @@ def _call(server, name: str, args: dict):
 
 
 def test_bad_argument_is_an_error_result_not_a_payload(server) -> None:
-    result = _call(server, "cot_relay_start", {"session": "../escape"})
+    result = _call(server, "list_devices", {"unknown_arg": True})
     assert result.is_error is True
 
 
@@ -41,5 +40,5 @@ def test_annotations_survive_the_wire(server) -> None:
             return {t.name: t for t in await client.list_tools()}
 
     tools = asyncio.run(run())
-    assert tools["factory_reset"].annotations.destructive_hint is True
+    assert tools["control_device_power"].annotations.destructive_hint is True
     assert tools["list_devices"].annotations.read_only_hint is True

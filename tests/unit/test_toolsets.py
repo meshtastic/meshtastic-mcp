@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Toolset grouping and the transform that hides tools outside the requested groups."""
+"""Toolset grouping, default core scoping, and per-caller narrowing."""
 
 from __future__ import annotations
 
@@ -14,49 +14,33 @@ import pytest
 
 from meshtastic_mcp import toolsets
 
-# The portable device set: tools that need only the base install and a radio over serial or
-# TCP. A new tool that matches no group lands here, so this list fails until it is placed.
+# Compact default core set (<25 tools). Any ungrouped tool lands here and fails this allowlist.
 _CORE = frozenset(
     {
-        "capture_display",
-        "config_diff",
-        "config_snapshot",
-        "config_snapshots_list",
-        "device_info",
-        "doctor",
-        "drive_display_poll",
-        "drive_display_start",
-        "events_window",
-        "factory_reset",
-        "get_channel_url",
+        "check_environment",
+        "control_device_power",
+        "diff_config",
+        "export_recorder",
         "get_config",
-        "inject_frame",
+        "get_device_info",
+        "get_recorder_status",
         "list_devices",
         "list_nodes",
-        "logs_window",
-        "mark_event",
-        "packets_window",
-        "reboot",
-        "recorder_export",
-        "recorder_pause",
-        "recorder_resume",
-        "recorder_status",
-        "send_input_event",
+        "manage_recorder",
+        "mark_recorder_event",
+        "query_events",
+        "query_logs",
+        "query_packets",
+        "query_telemetry",
+        "save_config_snapshot",
         "send_text",
-        "set_channel_url",
         "set_config",
-        "set_debug_log_api",
-        "set_owner",
-        "shutdown",
-        "telemetry_timeline",
-        "triage_bundle",
     }
 )
 
 
 @pytest.fixture(scope="module")
 def server():
-    # Deferred: importing `server` starts the recorder (see test_tool_annotations).
     from meshtastic_mcp import server as server_mod
 
     return server_mod
@@ -72,7 +56,6 @@ def _is_tool_decorator(node: ast.expr) -> bool:
 
 
 def _defined_tools() -> set[str]:
-    """Every tool `server.py` and `tools/` define, whether or not this host registers it."""
     spec = importlib.util.find_spec("meshtastic_mcp.server")
     assert spec is not None and spec.origin is not None
     server_py = Path(spec.origin)
@@ -89,19 +72,27 @@ def _defined_tools() -> set[str]:
 def test_tool_discovery_sees_gated_and_registered_tools(server) -> None:
     defined = _defined_tools()
     assert {t.name for t in asyncio.run(server.app.list_tools())} <= defined
-    assert {"build", "ios_boot", "rf_scan", "sdk_status", "screenshot_set_start"} <= defined
+    assert {
+        "build_firmware",
+        "boot_ios_simulator",
+        "scan_rf_spectrum",
+        "get_sdk_status",
+        "start_screenshot_set",
+    } <= defined
 
 
-def test_core_is_exactly_the_portable_device_set() -> None:
+def test_core_is_exactly_the_compact_default_set() -> None:
     core = {name for name in _defined_tools() if toolsets.toolset_of(name) == toolsets.CORE}
-    assert core - _CORE == set(), "tools that fell into core; give each a group"
-    assert _CORE - core == set(), "allowlisted core tools that are gone or grouped"
+    assert core - _CORE == set(), "tools that fell into core; assign each a group"
+    assert _CORE - core == set(), "allowlisted core tools that are gone or moved"
+    assert len(core) < 25
 
 
-def test_unset_and_all_mean_every_group() -> None:
+def test_unset_defaults_to_all_and_core_is_opt_in() -> None:
     assert toolsets.parse_toolsets(None) is None
     assert toolsets.parse_toolsets("") is None
     assert toolsets.parse_toolsets("ALL") is None
+    assert toolsets.parse_toolsets("core") == frozenset({toolsets.CORE})
 
 
 def test_named_groups_parse_and_unknown_names_are_rejected() -> None:
@@ -111,22 +102,22 @@ def test_named_groups_parse_and_unknown_names_are_rejected() -> None:
 
 
 def test_classification_of_known_tools() -> None:
-    assert toolsets.toolset_of("device_info") == "core"
-    assert toolsets.toolset_of("build_start") == "firmware"
-    assert toolsets.toolset_of("esptool_raw") == "hardware"
-    assert toolsets.toolset_of("nrf52_flash_uf2") == "hardware"
-    assert toolsets.toolset_of("android_tap") == "android"
-    assert toolsets.toolset_of("atak_fleet_up") == "android"
-    assert toolsets.toolset_of("discord_search") == "discord"
-    assert toolsets.toolset_of("cot_relay_start") == "replay"
-    assert toolsets.toolset_of("vanity_preview") == "rf"
-    assert toolsets.toolset_of("rf_confirm_tx") == "rf"
-    assert toolsets.toolset_of("vision_oracle") == "local-model"
-    assert toolsets.toolset_of("ios_boot") == "apple"
-    assert toolsets.toolset_of("screenshot_set_start") == "apple"
-    assert toolsets.toolset_of("sdk_send_text") == "sdk"
-    assert toolsets.toolset_of("serial_open") == "hardware"
-    assert toolsets.toolset_of("capture_screen") == "hardware"
+    assert toolsets.toolset_of("get_device_info") == "core"
+    assert toolsets.toolset_of("capture_device_display") == "display"
+    assert toolsets.toolset_of("build_firmware") == "firmware"
+    assert toolsets.toolset_of("run_vendor_tool") == "hardware"
+    assert toolsets.toolset_of("backup_nrf52_firmware") == "hardware"
+    assert toolsets.toolset_of("interact_android_ui") == "android"
+    assert toolsets.toolset_of("start_atak_fleet") == "android"
+    assert toolsets.toolset_of("search_discord_messages") == "discord"
+    assert toolsets.toolset_of("start_cot_relay") == "replay"
+    assert toolsets.toolset_of("preview_vanity_identity") == "rf"
+    assert toolsets.toolset_of("confirm_rf_tx") == "rf"
+    assert toolsets.toolset_of("inspect_image_locally") == "local-model"
+    assert toolsets.toolset_of("boot_ios_simulator") == "apple"
+    assert toolsets.toolset_of("start_screenshot_set") == "apple"
+    assert toolsets.toolset_of("send_sdk_text") == "sdk"
+    assert toolsets.toolset_of("open_serial_session") == "hardware"
 
 
 def test_firmware_group_matches_the_servers_firmware_gate(server) -> None:
@@ -148,33 +139,66 @@ def test_rf_group_covers_the_servers_sdr_and_sniffer_gates(server) -> None:
 
 def _listed(server, env: dict[str, str]) -> set[str]:
     transform = toolsets.ToolsetTransform(env, lambda: server._READ_ONLY)
-    tools = asyncio.run(server.app.list_tools())
+    # Grab full registered toolset bypassing the live env transform
+    saved = (
+        server._TOOLSET_TRANSFORM._env_explicit,
+        server._TOOLSET_TRANSFORM._env_toolsets,
+        server._TOOLSET_TRANSFORM._env_read_only,
+    )
+    server._TOOLSET_TRANSFORM._env_explicit = True
+    server._TOOLSET_TRANSFORM._env_toolsets = None
+    server._TOOLSET_TRANSFORM._env_read_only = False
+    try:
+        tools = asyncio.run(server.app.list_tools())
+    finally:
+        (
+            server._TOOLSET_TRANSFORM._env_explicit,
+            server._TOOLSET_TRANSFORM._env_toolsets,
+            server._TOOLSET_TRANSFORM._env_read_only,
+        ) = saved
     return {t.name for t in asyncio.run(transform.list_tools(tools))}
 
 
-def test_default_lists_everything(server) -> None:
-    everything = {t.name for t in asyncio.run(server.app.list_tools())}
-    assert _listed(server, {}) == everything
+def test_default_lists_all_and_core_opt_in_lists_compact_set(server) -> None:
+    all_names = _listed(server, {})
+    assert all_names >= _CORE
+    assert len(all_names) > len(_CORE)
+
+    core_names = _listed(server, {toolsets.TOOLSETS_ENV: "core"})
+    assert core_names == _CORE
+
+
+def test_http_query_narrowing_cannot_widen_explicit_env_ceiling(server) -> None:
+    # Unset env defaults to all, so query can narrow to core or read-only
+    unrestricted = toolsets.ToolsetTransform({}, lambda: server._READ_ONLY)
+    assert unrestricted.effective_scope(query_toolsets="core") == (frozenset({"core"}), False)
+    assert unrestricted.effective_scope(query_read_only=True) == (None, True)
+    assert unrestricted.effective_scope(query_toolsets="bogus") == (frozenset(), False)
+
+    # Explicit env subset acts as a hard ceiling
+    capped = toolsets.ToolsetTransform(
+        {toolsets.TOOLSETS_ENV: "core,display"}, lambda: server._READ_ONLY
+    )
+    assert capped.effective_scope(query_toolsets="all") == (frozenset({"core", "display"}), False)
+    assert capped.effective_scope(query_toolsets="core,replay") == (frozenset({"core"}), False)
+    assert capped.effective_scope(query_toolsets="replay") == (frozenset(), False)
+
+    # Env read-only cannot be disabled by query
+    ro = toolsets.ToolsetTransform({toolsets.READ_ONLY_ENV: "1"}, lambda: server._READ_ONLY)
+    assert ro.effective_scope(query_read_only=False) == (None, True)
 
 
 def test_toolsets_filter_to_the_named_groups(server) -> None:
-    names = _listed(server, {toolsets.TOOLSETS_ENV: "core"})
-    assert names
-    assert {toolsets.toolset_of(n) for n in names} == {"core"}
-    assert "device_info" in names and "discord_search" not in names
-
-
-def test_the_nrf52_bootloader_tools_come_with_hardware_not_core(server) -> None:
-    nrf52 = {t.name for t in asyncio.run(server.app.list_tools()) if t.name.startswith("nrf52_")}
-    assert nrf52
-    assert not nrf52 & _listed(server, {toolsets.TOOLSETS_ENV: "core"})
-    assert nrf52 <= _listed(server, {toolsets.TOOLSETS_ENV: "hardware"})
+    names = _listed(server, {toolsets.TOOLSETS_ENV: "core,hardware"})
+    assert {toolsets.toolset_of(n) for n in names} == {"core", "hardware"}
+    assert "get_device_info" in names and "list_usb_hubs" in names
+    assert "start_replay" not in names
 
 
 def test_read_only_hides_every_mutating_tool(server) -> None:
     names = _listed(server, {toolsets.READ_ONLY_ENV: "1"})
     assert names and names <= set(server._READ_ONLY)
-    assert "factory_reset" not in names and "list_devices" in names
+    assert "control_device_power" not in names and "list_devices" in names
 
 
 def test_hidden_tool_cannot_be_resolved(server) -> None:
@@ -183,5 +207,94 @@ def test_hidden_tool_cannot_be_resolved(server) -> None:
     async def call_next(name, *, version=None):
         return object()
 
-    assert asyncio.run(transform.get_tool("factory_reset", call_next)) is None
+    assert asyncio.run(transform.get_tool("control_device_power", call_next)) is None
     assert asyncio.run(transform.get_tool("list_devices", call_next)) is not None
+
+
+def test_bearer_token_scopes_enforce_monotonic_ceiling(server) -> None:
+    t = toolsets.ToolsetTransform({}, lambda: server._READ_ONLY)
+
+    # Read-only core token cannot be widened by query params
+    assert t.effective_scope(token_scopes=["read_only", "toolset:core"], query_toolsets="all") == (
+        frozenset({"core"}),
+        True,
+    )
+    assert t.effective_scope(
+        token_scopes=["read_only", "toolset:core"], query_toolsets="replay"
+    ) == (frozenset(), True)
+    assert t.effective_scope(token_scopes=["read-only", "toolset:core"], query_read_only=False) == (
+        frozenset({"core"}),
+        True,
+    )
+
+    # Multi-toolset token can be narrowed by query params, never widened
+    assert t.effective_scope(
+        token_scopes=["toolset:core", "toolset:replay"], query_toolsets="core"
+    ) == (frozenset({"core"}), False)
+    assert t.effective_scope(
+        token_scopes=["toolset:core", "toolset:replay"], query_toolsets="core,hardware"
+    ) == (frozenset({"core"}), False)
+    assert t.effective_scope(token_scopes=["toolset:core"], query_read_only=True) == (
+        frozenset({"core"}),
+        True,
+    )
+
+    # Unknown toolset-only token fails closed (empty set)
+    assert t.effective_scope(token_scopes=["toolset:nonexistent"]) == (frozenset(), False)
+
+    # Read-only-only token keeps all server-permitted toolsets, read-only
+    assert t.effective_scope(token_scopes=["read_only"]) == (None, True)
+
+    # Env ceiling intersects with token ceiling (neither can widen the other)
+    env_capped = toolsets.ToolsetTransform(
+        {toolsets.TOOLSETS_ENV: "core,display"}, lambda: server._READ_ONLY
+    )
+    assert env_capped.effective_scope(token_scopes=["toolset:all"]) == (
+        frozenset({"core", "display"}),
+        False,
+    )
+    assert env_capped.effective_scope(token_scopes=["toolset:core", "toolset:replay"]) == (
+        frozenset({"core"}),
+        False,
+    )
+
+    env_ro = toolsets.ToolsetTransform({toolsets.READ_ONLY_ENV: "1"}, lambda: server._READ_ONLY)
+    assert env_ro.effective_scope(token_scopes=["toolset:all"]) == (None, True)
+
+
+def test_scoped_token_filters_list_call_and_dynamic_instructions(server, monkeypatch) -> None:
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+    from fastmcp.server.auth import AccessToken
+
+    ro_token = AccessToken(
+        token="t" * 40,
+        client_id="observer",
+        scopes=["read_only", "toolset:core"],
+    )
+    monkeypatch.setattr(toolsets, "get_access_token", lambda: ro_token)
+
+    async def _run():
+        async with Client(server.app) as client:
+            listed = await client.list_tools()
+            names = {tool.name for tool in listed}
+            # Every listed tool must be read-only and in core
+            assert names
+            assert names <= (_CORE & set(server._READ_ONLY))
+            assert "list_devices" in names
+            assert "control_device_power" not in names
+            assert "start_replay" not in names
+
+            # Calling a mutating or out-of-scope tool is rejected before running its handler
+            with pytest.raises(ToolError):
+                await client.call_tool("control_device_power", {"action": "reboot"})
+            with pytest.raises(ToolError):
+                await client.call_tool("start_replay", {})
+
+            # Dynamic instructions reflect only the scoped token's visible tools
+            instructions = client.instructions
+            assert instructions
+            assert "start_replay" not in instructions
+            assert "control_device_power" not in instructions
+
+    asyncio.run(_run())

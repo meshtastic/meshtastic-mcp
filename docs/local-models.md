@@ -27,13 +27,13 @@ a plain install is unaffected.
 All register only with a reachable backend and return the model used. A backend failure is a
 tool error (`isError`) carrying the message.
 
-- **`summarize_window(start, end, focus, lane)`** — distills a recorder window
+- **`summarize_recorder_window(start, end, focus, lane)`** — distills a recorder window
   (`logs+packets+events`) into a terse bullet summary. The window JSON goes to the local GPU; the
   agent gets back a few bullets.
-- **`vision_oracle(image_path, question)`** — a multimodal model answers a yes/no question about a
+- **`inspect_image_locally(image_path, question)`** — a multimodal model answers a yes/no question about a
   screenshot, returning `{match, answer, evidence, model}`. The offline fallback for when the a11y
   tree is empty (WebView / Canvas / map).
-- **`triage_window(start, end, token, screenshot)`** — first-pass e2e-failure triage: classifies
+- **`triage_recorder_window(start, end, marker, screenshot)`** — first-pass e2e-failure triage: classifies
   the device window (plus an optional vision read of the app screen) into a failure bucket
   (`never_sent` / `sent_not_received` / `received_not_rendered` / `rendered_not_asserted`) with
   one-line evidence. The agent owns the final PASS/FAIL verdict.
@@ -77,14 +77,14 @@ llama serve -hf ggml-org/gemma-4-E2B-it-GGUF --port 8080   # OpenAI-compatible /
 
 `llama_server.py` finds the binary, optionally installs it (`curl | sh`, opt-in), and
 starts/stops/queries a detached server (pid tracked in a state file so it survives across tool
-calls). Three tools manage it, registered when a backend is reachable *or* a `llama` binary is
+calls). Two tools manage it, registered when a backend is reachable *or* a `llama` binary is
 present:
 
-- **`local_model_status`** — backend, URL, reachability, model lanes, managed-server pid.
-- **`local_model_serve(model_ref, port, install)`** — starts the server and points this process's
-  client at it (`backend=openai`); `install=True` fetches llama.cpp first.
-- **`local_model_serve_stop`** — tears it down.
+- **`get_local_model_status`** — backend, URL, reachability, model lanes, managed-server pid.
+- **`manage_local_model(action="start"|"stop", model_ref, port, install)`** — starts the server
+  (`action="start"`, pointing this process's client at `backend=openai`; `install=True` fetches
+  llama.cpp first) or tears it down (`action="stop"`).
 
 The offload tools are gated at startup on a reachable backend, so to register them against a fresh
 `llama-server`, set the env and start the server before launching the MCP server.
-`local_model_serve` is the in-session bootstrap; after it, `local_model.*` calls route to it.
+`manage_local_model(action="start")` is the in-session bootstrap; after it, local-model calls route to it.

@@ -132,45 +132,45 @@ delivered) see `meshtastic-e2e` `references/loop-outbound.md`.
 meshtastic-mcp boards --query <slug>                     # find the env name
 meshtastic-mcp boards get <env>                          # confirm arch + upload_speed
 ```
-Build and flash from the firmware tree (firmware capability). The start/poll pair works with
-any client:
+Build and flash from the firmware tree (`firmware` toolset). The background + poll pair works
+with any client:
 ```
-build_start(env=E)                         # returns build_id immediately
-build_poll(build_id=ID)                    # poll until status=done/failed
-flash_start(env=E, port=P)                 # asks (or confirm=True), returns job_id
-flash_poll(job_id=ID)                      # poll until status=done/failed
+build_firmware(env=E, background=True)                     # returns job_id immediately
+poll_firmware_job(kind="build", job_id=ID)                 # poll until status=done/failed
+flash_firmware(env=E, port=P, background=True)             # asks (or confirm=True), returns job_id
+poll_firmware_job(kind="flash", job_id=ID)                 # poll until status=done/failed
 ```
-`build`, `pio_flash`, `erase_and_flash` (ESP32 full erase) and `update_flash` (ESP32 OTA) do
-the same in one call. With the server's `[tasks]` extra a task-capable client runs them as
-background tasks; otherwise the call blocks until the job ends. Each returns a `job_id`, and the
-flash tools log it before they wait. A flash cannot be canceled: if the call is canceled or
-times out, `flash_poll` that id to the end before touching the board. A failed build or flash
-is a tool error carrying the output tail.
+Omitting `background=True` on `build_firmware` or `flash_firmware` (`mode="pio"`, `"erase"` for
+ESP32 full erase, `"update"` for ESP32 OTA) does the same in one call. With the server's `[tasks]`
+extra a task-capable client runs them as background tasks; otherwise the call blocks until the job
+ends. Each returns a `job_id`, and `flash_firmware` logs it before waiting. A flash cannot be
+canceled: if the call is canceled or times out, `poll_firmware_job(kind="flash", job_id=ID)` to
+the end before touching the board. A failed build or flash is a tool error carrying the output tail.
 
-**nRF52 by UF2** (Meshtastic bootloader; core, no firmware tree needed). Faster than serial DFU
-and no touch:
+**nRF52 by UF2** (Meshtastic bootloader; `hardware` toolset, no firmware tree needed). Faster than
+serial DFU and no touch:
 ```
-nrf52_enter_uf2(port=P)                    # reboots into the UF2 drive (asks)
-nrf52_bootloader_info(port=P)              # bootloader version, SoftDevice, Last-Fault
-nrf52_backup_firmware(port=P)              # CURRENT.UF2 into the data dir; do this first
-nrf52_flash_uf2(uf2_path=F, port=P)        # asks; refuses a wrong-SoftDevice image
-nrf52_factory_erase(port=P)                # wipes config/node DB/keys, keeps firmware
+trigger_bootloader(mode="nrf52_uf2", port=P)               # reboots into the UF2 drive (asks)
+inspect_chip(backend="nrf52", port=P)                      # bootloader version, SoftDevice, Last-Fault
+backup_nrf52_firmware(port=P)                              # CURRENT.UF2 into the data dir; do this first
+flash_hardware_image(backend="nrf52_uf2", image_path=F, port=P)  # asks; refuses a wrong-SoftDevice image
+erase_hardware_flash(backend="nrf52", port=P)              # wipes config/node DB/keys, keeps firmware
 ```
 Keep passing the board's app port (its by-id path): the drive is matched by USB serial even
 after that link disappears in UF2 mode. The drive must be mounted; a headless host that does not
 automount needs it mounted by hand. The board stays in UF2 mode until a UF2 lands or it is
 power-cycled.
 
-**nRF52 by serial DFU**: `nrfutil_dfu(port=P, package_path=ZIP)` touches the board into DFU
-itself and fails unless adafruit-nrfutil printed `Device programmed.`. A board left sitting in
-serial DFU takes the package with no touch:
-`nrfutil_raw(args=["dfu", "serial", "--package", ZIP, "--port", "/dev/ttyACM0", "-b", "115200", "--singlebank"], confirm=True)`.
+**nRF52 by serial DFU**: `flash_hardware_image(backend="nrfutil_dfu", port=P, image_path=ZIP)`
+touches the board into DFU itself and fails unless adafruit-nrfutil printed `Device programmed.`.
+A board left sitting in serial DFU takes the package with no touch:
+`run_vendor_tool(tool="nrfutil", args=["dfu", "serial", "--package", ZIP, "--port", "/dev/ttyACM0", "-b", "115200", "--singlebank"], confirm=True)`.
 
-`touch_1200bps(port=P)` bounces nRF52, ESP32-S3 and RP2040 boards into their bootloader and
-reports the bootloader's port. Chip-specific escape hatches when pio can't help:
-`esptool_*`, `nrfutil_*`, `picotool_*` (raw passthroughs; destructive subcommands ask). For a
-wedged USB device, power-cycle the hub port with `uhubctl_list` / `uhubctl_power` /
-`uhubctl_cycle`.
+`trigger_bootloader(mode="touch_1200bps", port=P)` bounces nRF52, ESP32-S3 and RP2040 boards into
+their bootloader and reports the bootloader's port. Chip-specific escape hatches when pio can't
+help (`hardware` toolset): `inspect_chip`, `flash_hardware_image`, `erase_hardware_flash`,
+`run_vendor_tool` (raw passthroughs; destructive subcommands ask). For a wedged USB device,
+power-cycle the hub port with `list_usb_hubs` / `control_usb_power`.
 > **Linux:** `uhubctl` requires udev rules to work without root. Run
 > `meshtastic-mcp doctor` — it will detect the permission issue and print
 > the exact `sudo curl … && sudo udevadm trigger` command to fix it.
@@ -234,7 +234,7 @@ speaks natively. To validate that path from a dev machine instead of a phone:
    `#if HAS_SCREEN` — some RAK4631 builds do have one (e.g. `rak_wismesh_pocket`
    is explicitly "rak4631 pin map + OLED" in `platformio.ini`; don't assume
    `hw_model: RAK4631` alone tells you whether the running build has a
-   display). `capture_screen` (see *Hardware UI checks* above) can read an
+   display). `capture_screen_camera` (see *Hardware UI checks* above) can read an
    OLED when one's present — worth reaching for on a future attempt, since
    neither it nor a live debug log was actually checked in real time here;
    the passkey/display behavior below is reasoned from firmware source
@@ -277,13 +277,13 @@ speaks natively. To validate that path from a dev machine instead of a phone:
 
 ## Hardware UI checks
 
-`send_input_event` drives the device's buttons; `capture_screen` photographs the panel (camera/OCR
-optional — see `doctor` for the `[ui]` extra). This is device-only; for app UI use `meshtastic-e2e`.
+`send_input_event` drives the device's buttons; `capture_screen_camera` photographs the panel (camera/OCR
+optional — see `check_environment` for the `[ui]` extra). This is device-only; for app UI use `meshtastic-e2e`.
 
-**Prefer `capture_display` when the firmware supports it.** It reads the framebuffer over the
+**Prefer `capture_device_display` when the firmware supports it.** It reads the framebuffer over the
 phone API instead of photographing the panel, so it needs no camera and the pixels are exact
 (and OCR is far more reliable). It covers mono OLEDs, color TFTs and MUI (LVGL) panels. It times out on firmware without screen-mirror support — fall
-back to `capture_screen` then. On an MUI (color LVGL) device it also times out while another
+back to `capture_screen_camera` then. On an MUI (color LVGL) device it also times out while another
 client, such as the Android app, is mirroring: the firmware serves MUI rects to one connection
 at a time. A `blank: true` result means the panel had hit
 `display.screen_on_secs`, not that the capture failed: capture again with `wake="BACK"` (or any
@@ -293,7 +293,7 @@ its screen timeout, and a slept MUI panel captures as solid black.
 
 ### Screenshots for documentation
 
-`capture_display` is the right tool for docs shots — exact pixels, no camera rig. Two
+`capture_device_display` is the right tool for docs shots — exact pixels, no camera rig. Two
 arguments exist for this case:
 
 - **`out_path`** names the file (parents are created). Without it every call overwrites one
@@ -305,25 +305,25 @@ arguments exist for this case:
   purpose — a smoothed device UI reads as a blurry photo of a screen. `width`/`height` in the
   result describe the written image, `panel_width`/`panel_height` the device.
 
-A walk through several screens is one `drive_display_start` job: it keeps a single connection
+A walk through several screens is one `start_display_drive` job: it keeps a single connection
 with mirroring armed, presses each step and writes a PNG after it, so the panel never sleeps
 between shots and the handshake is paid once:
 
 ```
-drive_display_start(port=P, out_dir="docs/img", scale=2, wake="BACK", steps=[
+start_display_drive(port=P, out_dir="docs/img", scale=2, wake="BACK", steps=[
     {"event": "DOWN", "label": "nodes"},
     {"event": "USER_PRESS", "touch_x": 20, "touch_y": 140, "label": "chats"},
 ])
-drive_display_poll(job_id)          # until status=done; steps[] holds each PNG and changed_px
+poll_display_drive(job_id)          # until status=done; steps[] holds each PNG and changed_px
 ```
 
 `changed_px` is the diff against the previous shot; 0 means the press changed nothing on screen.
-`capture_display` alone takes one shot per connection (settle + handshake + quiet period, a
+`capture_device_display` alone takes one shot per connection (settle + handshake + quiet period, a
 minute on a T-Deck with a large node DB). Check `blank` on every shot.
 
 ### Driving the UI remotely
 
-`send_input_event` and `drive_display_start` speak the same events, and they are real presses:
+`send_input_event` and `start_display_drive` speak the same events, and they are real presses:
 
 - **D-pad and select:** `UP`/`DOWN`/`LEFT`/`RIGHT`, `SELECT`, `SELECT_LONG`. On MUI the arrows
   are D-pad keys whose effect depends on the focused widget (in the sidebar, `UP`/`DOWN` change
@@ -351,7 +351,7 @@ Two things that bite in practice:
 
 ## Grounded answers
 
-- **`android_docs_search` / `android_docs_fetch`** — Android/Compose/API questions answered from
+- **`search_android_docs` / `fetch_android_doc`** — Android/Compose/API questions answered from
   the official Knowledge Base (no guessing) when working with the Android app.
 
 ## Prompts (slash workflows)
@@ -367,6 +367,6 @@ Two things that bite in practice:
    the user has not agreed to.
 4. `factory_reset(full=true)` wipes BLE bonds + the identity key; `full=false` keeps them.
 5. Prefer the recorder windows over ad-hoc reads: they're timestamped and align with app snapshots.
-6. A canceled flash keeps writing; follow its `job_id` with `flash_poll` before touching the board.
+6. A canceled flash keeps writing; follow its `job_id` with `poll_firmware_job(kind="flash", ...)` before touching the board.
 7. Never apply a ground key whose `verified` is false, and never apply one without telling the
    operator the old node id first — the change is not reversible without the previous key.
