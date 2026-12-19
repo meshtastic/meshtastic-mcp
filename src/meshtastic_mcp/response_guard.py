@@ -5,8 +5,9 @@
 
 - Unknown arguments are rejected before any tool handler or hardware backend is touched.
 - Oversized responses from non-self-limiting tools are capped to `MAX_RESPONSE_BYTES`
-  (configurable via `MESHTASTIC_MCP_MAX_RESPONSE_BYTES`, `0` to disable), while preserving
-  critical operational fields (`job_id`, `status`, `exit_code`, `restore_errors`, etc.).
+  (configurable via `MESHTASTIC_MCP_MAX_RESPONSE_BYTES`, `0` to disable, or `>= 256`), while
+  preserving critical operational fields (`job_id`, `status`, `exit_code`, `restore_errors`, etc.)
+  and retaining the trailing end of `*_tail` diagnostic fields.
 - Responses already within budget are returned untouched (never stripping semantic `None`
   fields such as `tx_confirmed: null` or `measured_avg_dbm: null`).
 - Tools that are unbounded by design (`list_nodes`, `list_sdk_nodes`), implement their own
@@ -28,6 +29,7 @@ from fastmcp.tools import ToolResult
 from mcp import types as mt
 
 MAX_RESPONSE_BYTES_ENV = "MESHTASTIC_MCP_MAX_RESPONSE_BYTES"
+MIN_RESPONSE_BYTES = 256
 MAX_RESPONSE_BYTES = 24_000
 _MAX_STRING_BYTES = 8_000
 
@@ -74,7 +76,7 @@ _PROTECTED_KEYS: frozenset[str] = frozenset(
 
 
 def configured_max_response_bytes(env: Mapping[str, str] | None = None) -> int | None:
-    """Resolve `MESHTASTIC_MCP_MAX_RESPONSE_BYTES` (`0` disables capping; unset uses default)."""
+    """Resolve `MESHTASTIC_MCP_MAX_RESPONSE_BYTES` (`0` disables; else `>= MIN_RESPONSE_BYTES`)."""
     env = os.environ if env is None else env
     raw = (env.get(MAX_RESPONSE_BYTES_ENV) or "").strip()
     if not raw:
@@ -83,12 +85,14 @@ def configured_max_response_bytes(env: Mapping[str, str] | None = None) -> int |
         parsed = int(raw)
     except ValueError as exc:
         raise ValueError(
-            f"{MAX_RESPONSE_BYTES_ENV} must be a non-negative integer, got {raw!r}"
+            f"{MAX_RESPONSE_BYTES_ENV} must be 0 or an integer >= {MIN_RESPONSE_BYTES}, got {raw!r}"
         ) from exc
-    if parsed < 0:
-        raise ValueError(f"{MAX_RESPONSE_BYTES_ENV} must be >= 0, got {parsed}")
     if parsed == 0:
         return None
+    if parsed < MIN_RESPONSE_BYTES:
+        raise ValueError(
+            f"{MAX_RESPONSE_BYTES_ENV} must be 0 or >= {MIN_RESPONSE_BYTES}, got {parsed}"
+        )
     return parsed
 
 
@@ -97,7 +101,7 @@ def _json_bytes(value: Any) -> bytes:
 
 
 def _truncate_utf8(text: str, max_bytes: int) -> str:
-    """Truncate `text` cleanly to at most `max_bytes` UTF-8 bytes without splitting codepoints."""
+    """Truncate `text` from the end to at most `max_bytes` UTF-8 bytes cleanly."""
     if max_bytes <= 0:
         return ""
     raw = text.encode("utf-8")
@@ -106,15 +110,36 @@ def _truncate_utf8(text: str, max_bytes: int) -> str:
     return raw[:max_bytes].decode("utf-8", errors="ignore")
 
 
-def _trim_list(items: list[Any], budget_bytes: int) -> tuple[list[Any], int]:
+def _truncate_utf8_tail(text: str, max_bytes: int) -> str:
+    """Keep the trailing `max_bytes` UTF-8 bytes of `text` without splitting codepoints."""
+    if max_bytes <= 0:
+        return ""
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    tail = raw[-max_bytes:]
+    # Skip any leading UTF-8 continuation bytes (10xxxxxx) before decoding.
+    i = 0
+    while i < len(tail) and (tail[i] & 0xC0) == 0x80:
+        i += 1
+    return tail[i:].decode("utf-8", errors="ignore")
+
+
+def _trim_list(
+    items: list[Any], budget_bytes: int, *, keep_tail: bool = False
+) -> tuple[list[Any], int]:
+    """Keep a prefix (or suffix when `keep_tail=True`) of `items` fitting within `budget_bytes`."""
     kept: list[Any] = []
     used = 2  # []
-    for item in items:
+    ordered = reversed(items) if keep_tail else iter(items)
+    for item in ordered:
         item_bytes = len(_json_bytes(item)) + (1 if kept else 0)
         if used + item_bytes > budget_bytes:
             break
         kept.append(item)
         used += item_bytes
+    if keep_tail:
+        kept.reverse()
     return kept, len(items) - len(kept)
 
 
@@ -124,13 +149,16 @@ def _fit_json_preview(
     *,
     preserved: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build a truncated preview dict whose final JSON-encoded size is strictly `<= max_bytes`."""
-    base: dict[str, Any] = {
-        "truncated": True,
-        "max_bytes": max_bytes,
-        "preview": "",
-        "hint": "Response exceeded size cap; narrow query or filters.",
-    }
+    """Build a truncated fallback dict whose final JSON-encoded size is strictly `<= max_bytes`.
+
+    Reserves protected operational/recovery fields FIRST, then adds generic hint and preview
+    only from whatever byte budget remains.
+    """
+    base: dict[str, Any] = {"truncated": True}
+    with_max = {**base, "max_bytes": max_bytes}
+    if len(_json_bytes(with_max)) <= max_bytes:
+        base = with_max
+
     if preserved:
         for k, v in sorted(preserved.items(), key=lambda kv: len(_json_bytes(kv[1]))):
             if k in base:
@@ -139,14 +167,17 @@ def _fit_json_preview(
             if len(_json_bytes(candidate)) <= max_bytes:
                 base[k] = v
 
-    overhead = len(_json_bytes(base))
-    if overhead >= max_bytes:
-        minimal: dict[str, Any] = {"truncated": True, "max_bytes": max_bytes}
-        if preserved:
-            for k, v in sorted(preserved.items(), key=lambda kv: len(_json_bytes(kv[1]))):
-                if k not in minimal and len(_json_bytes({**minimal, k: v})) <= max_bytes:
-                    minimal[k] = v
-        return minimal
+    hint_candidate = {
+        **base,
+        "hint": "Response exceeded size cap; narrow query or filters.",
+    }
+    if len(_json_bytes(hint_candidate)) <= max_bytes:
+        base = hint_candidate
+
+    preview_base = {**base, "preview": ""}
+    overhead = len(_json_bytes(preview_base))
+    if overhead > max_bytes:
+        return base
 
     # Binary search on raw_text prefix length so JSON escaping (quotes, backslashes, UTF-8)
     # is measured on the FINAL serialized payload and never exceeds `max_bytes`.
@@ -211,19 +242,24 @@ def cap_payload(value: Any, *, max_bytes: int = MAX_RESPONSE_BYTES) -> Any:
         str_cap = min(_MAX_STRING_BYTES, max(256, max_bytes // 3))
 
         # Trim non-protected largest fields first so identifiers and status survive intact.
+        # Fields ending in `_tail` (log_tail, stdout_tail, stderr_tail) keep their trailing end.
         candidate_keys = [k for k in trimmed if k not in _PROTECTED_KEYS]
         for key in sorted(candidate_keys, key=lambda k: len(_json_bytes(trimmed[k])), reverse=True):
             val = trimmed[key]
+            keep_tail = key.endswith("_tail")
             if isinstance(val, list) and val:
                 budget = max(0, min(max_bytes // 2, max_bytes - 512))
-                kept, omitted = _trim_list(val, budget)
+                kept, omitted = _trim_list(val, budget, keep_tail=keep_tail)
                 if omitted > 0:
                     trimmed[key] = kept
                     trimmed["truncated"] = True
                     trimmed[f"{key}_total"] = len(val)
                     trimmed[f"{key}_omitted"] = omitted
             elif isinstance(val, str) and len(val.encode("utf-8")) > str_cap:
-                trimmed[key] = _truncate_utf8(val, str_cap) + "...[truncated]"
+                if keep_tail:
+                    trimmed[key] = "...[truncated]\n" + _truncate_utf8_tail(val, str_cap)
+                else:
+                    trimmed[key] = _truncate_utf8(val, str_cap) + "...[truncated]"
                 trimmed["truncated"] = True
             if len(_json_bytes(trimmed)) <= max_bytes:
                 return trimmed
