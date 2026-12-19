@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -175,11 +176,17 @@ def test_transform_preserves_structured_content_on_call_tool() -> None:
 
 
 def test_benchmark_script_check_and_json() -> None:
-    script = Path(__file__).resolve().parents[2] / "scripts" / "benchmark_tools_list.py"
+    repo_root = Path(__file__).resolve().parents[2]
+    script = repo_root / "scripts" / "benchmark_tools_list.py"
+    src_dir = str(repo_root / "src")
+    env = dict(os.environ)
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing}" if existing else src_dir
     proc = subprocess.run(
         [sys.executable, str(script), "--check", "--json"],
         capture_output=True,
         text=True,
+        env=env,
         check=False,
     )
     assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
