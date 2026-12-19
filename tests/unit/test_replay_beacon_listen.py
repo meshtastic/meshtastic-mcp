@@ -49,8 +49,8 @@ def test_replay_start_forwards_beacon_listen(monkeypatch):
     monkeypatch.setattr("meshtastic_mcp.tools.replay._load_replay_capture", lambda *_a, **_k: cap)
     monkeypatch.setattr("meshtastic_mcp.tools.replay.get_replay_manager", lambda: Manager())
 
-    server.replay_start(beacon_listen=True, mdns=False)
-    server.replay_start(mdns=False)
+    server.start_replay(options={"beacon_listen": True, "mdns": False})
+    server.start_replay(options={"mdns": False})
     assert [p.beacon_listen for p in started] == [True, False]
 
 

@@ -141,7 +141,7 @@ def test_live_server_tools_list_is_compacted_and_preserves_null_calls() -> None:
             # Explicit null for an optional parameter whose anyOf:[str,null] was unwrapped
             # must still succeed cleanly at call time.
             res = await client.call_tool(
-                "replay_status", {"session_id": None}, raise_on_error=False
+                "get_replay_status", {"session_id": None}, raise_on_error=False
             )
             assert res.is_error is False, res.content
 
