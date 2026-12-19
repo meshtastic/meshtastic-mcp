@@ -111,3 +111,16 @@ def test_args_name_only_real_parameters(tool_functions) -> None:
         if extra:
             stale[name] = sorted(extra)
     assert stale == {}
+
+
+def test_every_description_is_non_empty_and_under_250_chars(tool_functions) -> None:
+    from fastmcp.tools import Tool
+
+    from meshtastic_mcp.schema_compaction import MAX_DESCRIPTION_CHARS
+
+    bad = {}
+    for name, fn in tool_functions.items():
+        desc = (Tool.from_function(fn).description or "").strip()
+        if not desc or len(desc) >= MAX_DESCRIPTION_CHARS:
+            bad[name] = len(desc)
+    assert bad == {}, f"descriptions must be 1..{MAX_DESCRIPTION_CHARS - 1} chars: {bad}"

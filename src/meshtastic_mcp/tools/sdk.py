@@ -13,13 +13,10 @@ from ._app import sdk_tool
 
 @sdk_tool()
 def sdk_status() -> dict[str, Any]:
-    """Report the Kotlin-SDK device-IO bridge: whether the CLI launcher resolves.
+    """Report Kotlin-SDK device-IO bridge status (experimental JVM CLI alternative to Python
+    meshtastic).
 
-    Experimental alternative device backend that shells out to the meshtastic-sdk
-    headless JVM CLI (BLE/TCP/serial engine) instead of the Python `meshtastic`
-    library. Set `MESHTASTIC_MCP_SDK_CLI` (or `MESHTASTIC_SDK_ROOT`).
-
-    Returns `{available, cli_path, env}`.
+    Set `MESHTASTIC_MCP_SDK_CLI` or `MESHTASTIC_SDK_ROOT`. Returns `{available, cli_path, env}`.
     """
     return sdk_cli_mod.status()
 
@@ -28,11 +25,7 @@ def sdk_status() -> dict[str, Any]:
 def sdk_device_info(transport: str, timeout_ms: int = 15000) -> dict[str, Any]:
     """One-shot device snapshot via the Kotlin SDK CLI (own node + node count).
 
-    The Kotlin engine owns the link in a JVM subprocess. A device-level failure comes
-    back as `ok=False` with `error`.
-
-    Returns `{ok, exit, info, by_type, envelopes, error, stderr}`, where `info` is the
-    parsed `info` envelope and `envelopes` the full stream.
+    Returns `{ok, exit, info, by_type, envelopes, error, stderr}`.
 
     Args:
         transport: `tcp:host[:port]`, `serial:port[:baud]` or `ble:needle`; `tcp://host`

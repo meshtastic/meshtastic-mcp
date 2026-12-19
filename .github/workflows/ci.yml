@@ -50,6 +50,8 @@ jobs:
         run: uv run --extra dev ruff format --check .
       - name: SPDX headers
         run: python scripts/check_spdx.py
+      - name: Schema compaction & description budget
+        run: uv run --extra dev python scripts/benchmark_tools_list.py --check
 
   types:
     runs-on: ubuntu-latest
