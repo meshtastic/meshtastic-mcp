@@ -8,6 +8,7 @@ Every tool a client loads costs context. Environment variables, scoped HTTP bear
 | `MESHTASTIC_MCP_READ_ONLY` | `1` hides every tool that is not read-only. |
 | `MESHTASTIC_MCP_TOKENS` / `MESHTASTIC_MCP_TOKENS_FILE` | Per-token HTTP scopes (`read_only`, `toolset:<name>`, `toolset:all`) enforced on `tools/list`, `tools/call`, and `instructions`; see [serve.md](serve.md). |
 | `?toolsets=...` / `?read_only=true` | Per-session HTTP query narrowing (can narrow within an explicit `MESHTASTIC_MCP_TOOLSETS` subset and token scope ceiling, never widen past them or disable `read_only`). |
+| `MESHTASTIC_MCP_MAX_RESPONSE_BYTES` | Payload cap in UTF-8 bytes for non-self-limiting tools (default `24000`, `0` disables). Exempts `list_nodes`, `list_sdk_nodes`, `query_logs`, `query_packets`, `query_events`, `query_telemetry`, and `capture_screen_camera`. |
 
 | Group | Tools |
 | --- | --- |
