@@ -372,10 +372,10 @@ async def vanity_apply(
     verify: bool = True,
     verify_timeout_s: float = 75.0,
 ) -> dict[str, Any]:
-    """Replace a node's X25519 private key and NodeNum (reboots ~7 s; requires `lora.region` set).
+    """Replace a node's X25519 key and NodeNum (reboots ~7 s; requires `lora.region` set).
 
-    Irreversibly replaces node identity (peers/admin keys must re-point); requires
-    `confirm=True` and a clamped key.
+    Irreversible (`confirm=True`; clamped key; peers/admin keys must re-point). Keep the old
+    private key first if you need rollback.
 
     Args:
         private_key: The vanity private key, hex or base64, as `vanity_grind_poll` or

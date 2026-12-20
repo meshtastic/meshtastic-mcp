@@ -118,10 +118,10 @@ def screenshot_set_start(
     reset_apps: bool = False,
     beacon_listen: bool = False,
 ) -> dict[str, Any]:
-    """Capture matching Android and iOS app screenshots across one simulated mesh (background job).
+    """Capture matching Android/iOS app screenshots across one simulated mesh (background job).
 
-    Returns `{job_id, status, log_path, out_dir}` at once; poll `screenshot_set_poll`.
-    Requires running emulator/simulator and idb.
+    Switches both apps to the replay node without restoring prior connections. Returns
+    `{job_id, status, log_path, out_dir}`; poll `screenshot_set_poll`.
 
     Args:
         screens: Screens to capture: `nodes`, `map`, `messages`, `connections`,

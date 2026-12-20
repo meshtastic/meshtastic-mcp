@@ -612,8 +612,8 @@ def _safe_session_name(session: str) -> str:
 
 @app.tool()
 def cot_relay_start(port: int = 8087, session: str | None = None) -> dict[str, Any]:
-    """Start a plain-TCP CoT capture/relay for ATAK/iTAK (`10.0.2.2:<port>` for emulators; stop with
-    `cot_relay_stop`).
+    """Start an unauthenticated plain-TCP CoT relay for ATAK/iTAK: saves XML to disk and
+    rebroadcasts to all connected peers (stop with `cot_relay_stop`).
 
     Returns `{started, running, host, port, outdir, peers, events_captured, type_counts, ...}`.
 

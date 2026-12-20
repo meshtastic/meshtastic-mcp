@@ -550,9 +550,10 @@ async def nrf52_flash_uf2(
     ctx: Context, uf2_path: str, port: str | None = None, confirm: bool = False
 ) -> dict[str, Any]:
     """Flash a `.uf2` image onto a mounted nRF52 UF2 drive (`confirm=True`; rejects mismatched
-    SoftDevice; faster than serial DFU).
+    SoftDevice).
 
-    Returns `{job_id, ok, outcome, exit_code, image, ...}`.
+    Write continues if canceled — follow logged `job_id` (`flash_poll` if enabled). Returns
+    `{job_id, ok, outcome, exit_code, image, ...}`.
 
     Args:
         uf2_path: The .uf2 file to copy.

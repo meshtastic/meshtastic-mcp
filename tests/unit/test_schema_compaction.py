@@ -202,8 +202,19 @@ def test_benchmark_script_check_and_json() -> None:
     assert data["host_live"]["with_input_schema_title"] == 0
 
 
-@pytest.mark.parametrize("bad_desc", ["", "x" * MAX_DESCRIPTION_CHARS])
-def test_benchmark_check_catches_regressions(bad_desc: str) -> None:
+@pytest.mark.parametrize(
+    ("override", "expected_substr"),
+    [
+        ({"with_output_schema": 1, "output_schema_tools": ["demo"]}, "outputSchema"),
+        ({"with_null_anyof": 1, "null_anyof_tools": ["demo"]}, "anyOf"),
+        ({"with_input_schema_title": 1, "input_schema_title_tools": ["demo"]}, "title"),
+        ({"empty_descriptions": ["demo"]}, "empty"),
+        ({"descriptions_over_limit": [("demo", MAX_DESCRIPTION_CHARS)]}, "250"),
+    ],
+)
+def test_benchmark_check_catches_regressions(
+    override: dict[str, Any], expected_substr: str
+) -> None:
     import importlib.util
 
     script = Path(__file__).resolve().parents[2] / "scripts" / "benchmark_tools_list.py"
@@ -212,20 +223,34 @@ def test_benchmark_check_catches_regressions(bad_desc: str) -> None:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    bad_entry = {
-        "with_output_schema": 1,
-        "output_schema_tools": ["demo"],
-        "with_null_anyof": 1,
-        "null_anyof_tools": ["demo"],
-        "with_input_schema_title": 1,
-        "input_schema_title_tools": ["demo"],
-        "empty_descriptions": ["demo"] if not bad_desc else [],
-        "descriptions_over_limit": [("demo", len(bad_desc))] if bad_desc else [],
+    clean_entry: dict[str, Any] = {
+        "with_output_schema": 0,
+        "output_schema_tools": [],
+        "with_null_anyof": 0,
+        "null_anyof_tools": [],
+        "with_input_schema_title": 0,
+        "input_schema_title_tools": [],
+        "empty_descriptions": [],
+        "descriptions_over_limit": [],
     }
+    assert (
+        mod.check_invariants(
+            {
+                "max_description_chars_limit": MAX_DESCRIPTION_CHARS,
+                "all_defined_compacted": clean_entry,
+                "host_live": clean_entry,
+            }
+        )
+        == []
+    )
+
+    bad_entry = {**clean_entry, **override}
     report = {
         "max_description_chars_limit": MAX_DESCRIPTION_CHARS,
         "all_defined_compacted": bad_entry,
         "host_live": bad_entry,
     }
     errors = mod.check_invariants(report)
-    assert len(errors) >= 6
+    assert len(errors) == 2
+    assert any("all_defined_compacted" in e and expected_substr in e for e in errors)
+    assert any("host_live" in e and expected_substr in e for e in errors)
