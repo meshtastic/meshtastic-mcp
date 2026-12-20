@@ -11,6 +11,7 @@ Meshtastic stream protocol, restamped to "now".
   - `capture` — source loaders normalised to a single `Capture` shape.
   - `engine`  — the TCP device + want-config handshake + paced stream loop,
                 driven by a process-global `ReplayManager` (start/status/stop).
+  - `serial_link` — the same device on a serial line: a pty, or an existing tty.
   - `sim`     — synthetic mesh generator (MeshCon), statistics-driven and seeded.
 """
 
@@ -23,10 +24,18 @@ from .capture import (
     NodeRow,
     channel_hash,
     from_events,
+    from_mtcap,
     from_recorder_jsonl,
     from_sqlite,
 )
-from .engine import PortInUseError, ReplayManager, ReplayParams, ReplaySession, get_manager
+from .engine import (
+    PortInUseError,
+    ReplayManager,
+    ReplayParams,
+    ReplaySession,
+    SerialOpenError,
+    get_manager,
+)
 from .fuzz import PRESET_NAMES as FUZZ_PRESETS
 from .fuzz import FuzzConfig, Fuzzer
 
@@ -41,10 +50,12 @@ __all__ = [
     "ReplayManager",
     "ReplayParams",
     "ReplaySession",
+    "SerialOpenError",
     "build",
     "capture",
     "channel_hash",
     "from_events",
+    "from_mtcap",
     "from_recorder_jsonl",
     "from_sqlite",
     "fuzz",

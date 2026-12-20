@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Replay engine — a simulated Meshtastic TCP device.
+"""Replay engine — a simulated Meshtastic TCP (or serial) device.
 
 The inverse of the recorder: instead of subscribing to a live mesh and writing
 packets out, this *serves* a :class:`~meshtastic_mcp.replay.capture.Capture` as
@@ -14,6 +14,10 @@ This is a from-scratch implementation of the Meshtastic stream protocol
 (``0x94 0xc3`` + big-endian uint16 length + protobuf) and the two-phase
 want-config handshake. It shares nothing with any external replay tool; it only
 reuses the project's bundled meshtastic protobufs.
+
+The same stream is what a radio's UART carries in ``serial.mode PROTO``, so a
+session can serve on a serial line instead (``ReplayParams.serial``): a pty of
+its own, or an existing tty such as an emulator's UART. See :mod:`.serial_link`.
 
 Sessions run in background threads under a process-global :class:`ReplayManager`
 so the MCP tools can ``start`` / ``status`` / ``stop`` them without blocking.
@@ -32,7 +36,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from meshtastic.protobuf import (
     admin_pb2,
@@ -47,8 +51,16 @@ from meshtastic.protobuf import (
 from ..recorder.recorder import _default_dir as _recorder_default_dir
 from ..recorder.rotating import _RotatingJsonl
 from . import mdns as _mdns
+from . import serial_link as _serial
 from .capture import Capture, node_to_nodeinfo
 from .fuzz import FuzzConfig, Fuzzer
+
+# What firmware's External Notification module answers a ringtone request with until one
+# is set (src/modules/ExternalNotificationModule.cpp).
+FIRMWARE_DEFAULT_RINGTONE = (
+    "24:d=32,o=5,b=565:f6,p,f6,4p,p,f6,p,f6,2p,p,b6,p,b6,p,b6,p,b6,"
+    "p,b,p,b,p,b,p,b,p,b,p,b,p,b,p,b,1p.,2p.,p"
+)
 
 # Portnum for TRACEROUTE_APP — mirrored from portnums_pb2 for readability.
 _TRACEROUTE_APP = portnums_pb2.PortNum.TRACEROUTE_APP  # 70
@@ -112,8 +124,22 @@ def firmware_version_for(edition: str, override: str | None) -> str:
     return EVENT_FIRMWARE_VERSIONS.get(edition, DEFAULT_FIRMWARE_VERSION)
 
 
+class _Conn(Protocol):
+    """What the engine needs of a client connection: a TCP socket, or a
+    :class:`~meshtastic_mcp.replay.serial_link.SerialLink`."""
+
+    def recv(self, n: int, /) -> bytes: ...
+    def sendall(self, data: bytes, /) -> None: ...
+    def shutdown(self, how: int, /) -> None: ...
+    def close(self) -> None: ...
+
+
 class PortInUseError(RuntimeError):
     """Raised when the replay listen port is already taken (clear, actionable)."""
+
+
+class SerialOpenError(RuntimeError):
+    """Raised when the serial line a session was asked to serve on cannot be opened."""
 
 
 # Synthetic "Replay Clock" node that posts progress messages into the mesh.
@@ -216,7 +242,7 @@ def _set_send_timeout(sock: socket.socket, seconds: float) -> None:
         sock.settimeout(seconds)
 
 
-def _recv_exact(sock: socket.socket, n: int) -> bytes | None:
+def _recv_exact(sock: _Conn, n: int) -> bytes | None:
     buf = bytearray()
     while len(buf) < n:
         chunk = sock.recv(n - len(buf))
@@ -226,7 +252,7 @@ def _recv_exact(sock: socket.socket, n: int) -> bytes | None:
     return bytes(buf)
 
 
-def _read_toradio(sock: socket.socket) -> mesh_pb2.ToRadio | None:
+def _read_toradio(sock: _Conn) -> mesh_pb2.ToRadio | None:
     """Block until one full ToRadio frame is read; None on EOF."""
     state = 0
     while True:
@@ -318,6 +344,18 @@ class ReplayParams:
     # spacing and ends at this instant, so sessions sharing an anchor give their apps
     # identical last-heard and message times whenever each one connects.
     clock_anchor: int | None = None
+    # Serve on a serial line instead of TCP (see `serial_link`): "pty" creates a
+    # pseudo-terminal whose slave path a client opens like a USB serial radio; any
+    # other value is the path of an existing tty to attach to as the radio — an
+    # emulator's UART pty, a USB-UART adapter. None = TCP on host:port.
+    serial: str | None = None
+    # The radio's canned messages (the Canned Message module's list, `|`-separated), handed
+    # to a client that asks with `get_canned_message_module_messages_request`. Default is
+    # the firmware's own.
+    canned_messages: str = "Hi|Bye|Yes|No|Ok"
+    # Line speed: set on a device, and the pace bytes are written to a pty at.
+    # Default is the firmware serial module's. 0 = unpaced pty (device: 115200).
+    serial_baud: int = _serial.DEFAULT_BAUD
 
 
 @dataclass
@@ -344,12 +382,17 @@ class _SessionState:
     stream_base: int = 0
     local_metrics_sent: int = 0  # DEVICE_METRICS telemetry emitted for the local node
     connected: bool = False
+    # The current client has finished a handshake that included the node DB (its
+    # config_complete_id went out). On TCP a client is connected only once it opens a
+    # socket; on a serial line `connected` just means the line is open, so this is the
+    # signal that the app on the far end is there and listening.
+    synced: bool = False
     error: str | None = None
     ended: bool = False
 
 
 class ReplaySession:
-    """One TCP listener serving a capture to a single connected client."""
+    """One TCP listener (or serial line) serving a capture to a single connected client."""
 
     def __init__(self, sid: str, capture: Capture, params: ReplayParams):
         # Own a private copy: the session mutates rate (below) and port (in
@@ -390,11 +433,12 @@ class ReplaySession:
             started_at=time.time(),
         )
         self._srv: socket.socket | None = None
-        self._client: socket.socket | None = None  # currently-connected client, if any
+        self._client: _Conn | None = None  # currently-connected client, if any
         # Ownership of the connection state changes hands only under this lock; the
         # event ends the owner's waits early when a newer client preempts it.
         self._owner_lock = threading.Lock()
         self._owner_cancel: threading.Event | None = None
+        self._pty: _serial.Pty | None = None  # serial="pty": the pty this session owns
         self._advertiser: _mdns.Advertiser | None = None  # mDNS/Bonjour, if enabled
         # The config phase advertises only the first MAX_CHANNELS; traffic on a later
         # capture channel is dropped, since no slot carries it.
@@ -419,6 +463,12 @@ class ReplaySession:
         # Held across a sender's removed check and its write, and around a removal, so no
         # packet from a node goes out once its removal is recorded.
         self._removal_lock = threading.Lock()
+        # Channels and LoRa config a client set over the admin API: served from then on
+        # in place of the capture's, so a client that changes them sees its change.
+        self._channel_overrides: dict[int, channel_pb2.Channel] = {}
+        self._lora_override: config_pb2.Config.LoRaConfig | None = None
+        # External Notification as a client set it (a radio out of the box has it off).
+        self._extnotif = module_config_pb2.ModuleConfig.ExternalNotificationConfig()
         self.fuzzer: Fuzzer | None = (
             Fuzzer(params.fuzz, capture.nodes, self._ch_index) if params.fuzz else None
         )
@@ -449,6 +499,9 @@ class ReplaySession:
 
     # -- lifecycle --
     def start(self) -> None:
+        if self.params.serial:
+            self._start_serial()
+            return
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -505,6 +558,17 @@ class ReplaySession:
         if self._client is not None:
             with contextlib.suppress(OSError):
                 self._client.shutdown(socket.SHUT_RDWR)
+        # A serial session holds its tty exclusively (open_device uses flock), and
+        # the worker closes it only as it unwinds. A replacement session on the
+        # same path must not race that close, so wait for the worker to finish
+        # before reporting the stop complete. (Not from inside the worker itself.)
+        thread = self.state.thread
+        if (
+            self.params.serial is not None
+            and thread is not None
+            and thread is not threading.current_thread()
+        ):
+            thread.join(timeout=5.0)
 
     # -- server loop --
     def _accept_loop(self) -> None:
@@ -542,7 +606,7 @@ class ReplaySession:
                     serving[1].join(timeout=10.0)
                 t = threading.Thread(
                     target=self._run_client,
-                    args=(client, addr),
+                    args=(client, f"{addr[0]}:{addr[1]}"),
                     daemon=True,
                     name=f"replay-client-{self.state.id}",
                 )
@@ -556,34 +620,38 @@ class ReplaySession:
                 self._srv.close()
             except OSError:
                 pass
-            # Write the terminal log line *before* flipping `ended` so any
-            # observer polling `state.ended` is guaranteed to see `session_ended`
-            # already on disk (avoids a stop_requested-is-last race).
-            self._log_event(
-                "session_ended",
-                packets_sent_total=self.state.packets_sent,
-                error=self.state.error,
-                fuzz=self.fuzzer.status() if self.fuzzer is not None else None,
-            )
-            self._log.close()
-            self.state.ended = True
+            self._end_session()
+
+    def _end_session(self) -> None:
+        # Write the terminal log line *before* flipping `ended` so any
+        # observer polling `state.ended` is guaranteed to see `session_ended`
+        # already on disk (avoids a stop_requested-is-last race).
+        self._log_event(
+            "session_ended",
+            packets_sent_total=self.state.packets_sent,
+            error=self.state.error,
+            fuzz=self.fuzzer.status() if self.fuzzer is not None else None,
+        )
+        self._log.close()
+        self.state.ended = True
 
     def _cancel_owner(self) -> None:
         with self._owner_lock:
             if self._owner_cancel is not None:
                 self._owner_cancel.set()
 
-    def _run_client(self, client: socket.socket, addr: tuple[str, int]) -> None:
+    def _run_client(self, client: _Conn, label: str) -> None:
+        """Serve one connection (a TCP client, or a serial link) until it ends."""
         cancel = threading.Event()
         with self._owner_lock:
             if self._owner_cancel is not None:
                 self._owner_cancel.set()
             self._owner_cancel = cancel
             self._client = client
-            self.state.client_addr = f"{addr[0]}:{addr[1]}"
+            self.state.client_addr = label
             self.state.connected = True
             self.state.error = None  # clear any prior disconnect's error on a fresh connect
-        self._log_event("client_connected", client=f"{addr[0]}:{addr[1]}")
+        self._log_event("client_connected", client=label)
         packets_before = self.state.packets_sent
         error: str | None = None
         try:
@@ -591,6 +659,10 @@ class ReplaySession:
         except (OSError, ConnectionError) as exc:
             error = str(exc)
         finally:
+            # End this connection's injector workers (and any in-flight node-DB
+            # send) so they do not linger until session stop and accumulate across
+            # reconnects; a queued injection is handed back for the next client.
+            cancel.set()
             with contextlib.suppress(OSError):
                 client.close()
             # A preempted connection must not touch its successor's state.
@@ -598,21 +670,86 @@ class ReplaySession:
                 if self._client is client:
                     self.state.error = error
                     self.state.connected = False
+                    self.state.synced = False
                     self.state.pass_complete = False
                     self._client = None
                     self._owner_cancel = None
             self._log_event(
                 "client_disconnected",
-                client=f"{addr[0]}:{addr[1]}",
+                client=label,
                 error=error,
                 packets_sent_this_connection=self.state.packets_sent - packets_before,
                 packets_sent_total=self.state.packets_sent,
                 fuzz=self.fuzzer.status() if self.fuzzer is not None else None,
             )
 
-    def _serve_client(self, client: socket.socket, cancel: threading.Event | None = None) -> None:
+    # -- serial line (instead of the TCP listener) --
+    def _open_serial(self) -> _serial.SerialLink:
+        p = self.params
+        if self._pty is not None:
+            return self._pty.link(send_timeout=p.send_timeout, pace_baud=p.serial_baud)
+        assert p.serial is not None
+        return _serial.open_device(p.serial, p.serial_baud, send_timeout=p.send_timeout)
+
+    def _start_serial(self) -> None:
+        p = self.params
+        assert p.serial is not None
+        if p.serial_baud < 0:
+            raise ValueError(f"serial_baud must be >= 0 (got {p.serial_baud})")
+        # Open before the thread starts, so a wrong path fails `start()` itself
+        # and the pty's path is in the first status.
+        try:
+            if p.serial == "pty":
+                self._pty = _serial.Pty()
+            first = self._open_serial()
+        except OSError as exc:
+            self._log_event("serial_open_failed", serial=p.serial, error=str(exc))
+            raise SerialOpenError(f"cannot open serial {p.serial!r}: {exc}") from exc
+        t = threading.Thread(
+            target=self._serial_loop, args=(first,), name=f"replay-{self.state.id}", daemon=True
+        )
+        self.state.thread = t
+        t.start()
+        self._log_event("serial_open", serial=p.serial, path=first.path, baud=p.serial_baud)
+
+    def _serial_loop(self, link: _serial.SerialLink | None) -> None:
+        """The serial counterpart of `_accept_loop`: one link at a time.
+
+        A serial line has a single far end, so there is no preempting: a link
+        ends when that end goes away (an emulator that exits, an unplugged
+        adapter) or stops reading for `send_timeout`. With `loop` the line is
+        then served again: the session's own pty at once, a device as soon as it
+        can be opened again.
+        """
+        try:
+            while not self.state.stop.is_set():
+                if link is None:
+                    try:
+                        link = self._open_serial()
+                    except OSError as exc:
+                        self.state.error = str(exc)
+                        self.state.stop.wait(1.0)
+                        continue
+                self._run_client(link, f"serial:{link.path}")
+                link = None
+                if not self.params.loop:
+                    break
+                if self._pty is not None:
+                    self._pty.discard_unread()
+        finally:
+            if link is not None:
+                link.close()
+            if self._pty is not None:
+                self._pty.close()
+            self._end_session()
+
+    def _serve_client(self, client: _Conn, cancel: threading.Event | None = None) -> None:
         send_lock = threading.Lock()
-        streaming = [False]
+        # The live stream thread for this connection, or None/dead. A serial
+        # client can reconnect (a fresh want_config) after the old stream severed;
+        # keyed on the thread's liveness, the next want_config restarts it. A bool
+        # here never reset, so once set it blocked every restart.
+        stream_thread: list[threading.Thread | None] = [None]
 
         def send(fr: mesh_pb2.FromRadio) -> None:
             data = _frame(fr.SerializeToString())
@@ -623,16 +760,18 @@ class ReplaySession:
 
         # injector: drains replay_inject()'d packets onto the live connection,
         # through the same send path (and optional fuzz mutator) as the stream.
+        # `cancel` ends it with the connection (see _run_client), so reconnects do
+        # not leave a worker per past connection blocked on the queue.
         threading.Thread(
             target=self._inject_loop,
-            args=(send,),
+            args=(send, cancel),
             daemon=True,
             name=f"replay-inject-{self.state.id}",
         ).start()
         # same, for raw top-level FromRadio injection (inject_fromradio()).
         threading.Thread(
             target=self._inject_fromradio_loop,
-            args=(send,),
+            args=(send, cancel),
             daemon=True,
             name=f"replay-inject-fr-{self.state.id}",
         ).start()
@@ -653,6 +792,7 @@ class ReplaySession:
                 nonce = tr.want_config_id
                 nodeless = nonce == NONCE_NODELESS
                 self._log_event("want_config", nonce=nonce, nodeless=nodeless)
+                self.state.synced = False  # the client is starting over
                 # Every want_config restarts the handshake, as in firmware, so a config
                 # re-sync on an open socket gets the config again.
                 if nonce == NONCE_DB:
@@ -664,14 +804,18 @@ class ReplaySession:
                 fr = mesh_pb2.FromRadio()
                 fr.config_complete_id = nonce
                 send(fr)
-                if not nodeless and not streaming[0]:
-                    streaming[0] = True
-                    threading.Thread(
+                if not nodeless:
+                    self.state.synced = True
+                    self._log_event("client_synced", nonce=nonce)
+                if not nodeless and (stream_thread[0] is None or not stream_thread[0].is_alive()):
+                    stream_t = threading.Thread(
                         target=self._stream,
                         args=(send, client),
                         daemon=True,
                         name=f"replay-stream-{self.state.id}",
-                    ).start()
+                    )
+                    stream_thread[0] = stream_t
+                    stream_t.start()
             elif tr.HasField("packet"):
                 self._handle_client_packet(tr.packet, send)
             elif tr.HasField("heartbeat") and tr.heartbeat.nonce != 1:
@@ -736,12 +880,16 @@ class ReplaySession:
                 fr.channel.role = channel_pb2.Channel.Role.SECONDARY
                 fr.channel.settings.psk = bytes([(0x10 + idx) & 0xFF] * 16)
                 fr.channel.settings.name = name
+            if idx in self._channel_overrides:
+                fr.channel.CopyFrom(self._channel_overrides[idx])
             send(fr)
         for idx in range(len(self._channels), MAX_CHANNELS):
             fr = mesh_pb2.FromRadio()
             fr.channel.index = idx
             fr.channel.role = channel_pb2.Channel.Role.DISABLED
             fr.channel.settings.SetInParent()
+            if idx in self._channel_overrides:
+                fr.channel.CopyFrom(self._channel_overrides[idx])
             send(fr)
 
         fr = mesh_pb2.FromRadio()
@@ -758,9 +906,16 @@ class ReplaySession:
         fr.config.lora.region = config_pb2.Config.LoRaConfig.RegionCode.US
         fr.config.lora.hop_limit = 3
         fr.config.lora.tx_enabled = False  # read-only replay
+        if self._lora_override is not None:
+            fr.config.lora.CopyFrom(self._lora_override)
+            fr.config.lora.tx_enabled = False  # still a replay: nothing is transmitted
         send(fr)
         fr = mesh_pb2.FromRadio()
         fr.moduleConfig.mqtt.enabled = False
+        send(fr)
+        fr = mesh_pb2.FromRadio()
+        fr.moduleConfig.external_notification.CopyFrom(self._extnotif)
+        fr.moduleConfig.external_notification.SetInParent()
         send(fr)
         if self.params.beacon_listen:
             fr = mesh_pb2.FromRadio()
@@ -836,13 +991,22 @@ class ReplaySession:
         return sum(1 for n in self.capture.nodes if n.num & 0xFFFFFFFF not in self._removed_nodes)
 
     def _slot(self, ch_name: str) -> int | None:
-        """The advertised slot for a channel name, or None for a channel past the limit.
+        """The advertised slot for a channel name, or None when nothing should go out.
+
+        None for a channel past the limit, or one whose slot the client disabled.
 
         A name the capture never listed keeps the primary slot.
         """
         if ch_name in self._unadvertised:
             return None
-        return self._ch_index.get(ch_name, 0)
+        slot = self._ch_index.get(ch_name, 0)
+        # A slot the client switched off carries nothing: it would show the packet on a
+        # channel it lists as disabled. (A client that renames or re-keys a slot still
+        # gets the capture's traffic for that slot on it, as the slot is the identity.)
+        override = self._channel_overrides.get(slot)
+        if override is not None and override.role == channel_pb2.Channel.Role.DISABLED:
+            return None
+        return slot
 
     def _send_unless_removed(self, send: Any, mp: mesh_pb2.MeshPacket) -> bool:
         """Send `mp` unless its sender was removed; True when it went out."""
@@ -892,10 +1056,93 @@ class ReplaySession:
                 self._removed_nodes.add(num)
             self._log_event("node_removed", node=f"!{num:08x}")
             return
+        if variant in ("begin_edit_settings", "commit_edit_settings"):
+            return  # a batch of settings: each is taken as it comes
+        if variant == "set_channel":
+            ch = req.set_channel
+            if ch.role not in channel_pb2.Channel.Role.values():
+                # A role this firmware does not know: refused, as firmware would not
+                # store it either, and logged by number (it has no name).
+                self._log_event("channel_set_refused", index=ch.index, role=int(ch.role))
+                return
+            if 0 <= ch.index < MAX_CHANNELS:
+                self._channel_overrides[ch.index] = channel_pb2.Channel()
+                self._channel_overrides[ch.index].CopyFrom(ch)
+                self._log_event(
+                    "channel_set",
+                    index=ch.index,
+                    role=channel_pb2.Channel.Role.Name(ch.role),
+                    name=ch.settings.name,
+                    psk_bytes=len(ch.settings.psk),
+                )
+            return
+        if variant == "set_config":
+            if req.set_config.WhichOneof("payload_variant") == "lora":
+                self._lora_override = config_pb2.Config.LoRaConfig()
+                self._lora_override.CopyFrom(req.set_config.lora)
+            self._log_event("config_set", section=req.set_config.WhichOneof("payload_variant"))
+            return
+        if variant == "set_fixed_position":
+            fp = req.set_fixed_position
+            self._log_event(
+                "fixed_position_set",
+                latitude=fp.latitude_i / 1e7,
+                longitude=fp.longitude_i / 1e7,
+                altitude=fp.altitude if fp.HasField("altitude") else None,
+            )
+            return
+        if variant == "get_ringtone_request":
+            resp = admin_pb2.AdminMessage()
+            resp.get_ringtone_response = FIRMWARE_DEFAULT_RINGTONE
+            self._send_admin_response(pkt, resp, send)
+            return
+        if variant == "set_module_config":
+            section = req.set_module_config.WhichOneof("payload_variant")
+            fields: dict[str, Any] = {"section": section}
+            if section == "external_notification":
+                self._extnotif.CopyFrom(req.set_module_config.external_notification)
+                fields.update(
+                    enabled=self._extnotif.enabled,
+                    alert_message=self._extnotif.alert_message,
+                    alert_bell=self._extnotif.alert_bell,
+                )
+            self._log_event("module_config_set", **fields)
+            return
+        if variant == "set_time_only":
+            # A client giving the radio the time (a phone does, on connecting). Firmware
+            # sets its clock and sends no answer; here it is logged with how far the
+            # given time is from this machine's, so a client's clock can be checked.
+            self._log_event(
+                "time_set",
+                epoch=req.set_time_only,
+                seconds_from_now=int(req.set_time_only - time.time()),
+            )
+            return
+        if variant == "add_contact":
+            # A contact from a link or QR code. Firmware puts it in its NodeDB and sends
+            # no answer; here it is logged, so a client's add can be checked.
+            contact = req.add_contact
+            self._log_event(
+                "contact_added",
+                node=f"!{contact.node_num & 0xFFFFFFFF:08x}",
+                long_name=contact.user.long_name,
+                short_name=contact.user.short_name,
+                has_public_key=len(contact.user.public_key) == 32,
+            )
+            return
+        if variant == "set_canned_message_module_messages":
+            # A client giving the radio a new list: kept, and what it answers from now on.
+            self.params.canned_messages = req.set_canned_message_module_messages
+            self._log_event("canned_messages_set", messages=self.params.canned_messages)
+            return
+        if variant == "get_canned_message_module_messages_request":
+            resp = admin_pb2.AdminMessage()
+            resp.get_canned_message_module_messages_response = self.params.canned_messages
+            self._send_admin_response(pkt, resp, send)
+            return
         if variant != "get_owner_request":
             return
 
-        requester = getattr(pkt, "from", 0) or self.params.observer_num
         resp = admin_pb2.AdminMessage()
         owner = resp.get_owner_response
         owner.id = f"!{self.params.observer_num:08x}"
@@ -903,6 +1150,13 @@ class ReplaySession:
         owner.short_name = "RPLY"
         owner.hw_model = mesh_pb2.HardwareModel.HELTEC_V3
         owner.role = config_pb2.Config.DeviceConfig.Role.CLIENT
+        self._send_admin_response(pkt, resp, send)
+
+    def _send_admin_response(
+        self, pkt: mesh_pb2.MeshPacket, resp: admin_pb2.AdminMessage, send: Any
+    ) -> None:
+        """The local node's answer to an admin request, with the session passkey firmware adds."""
+        requester = getattr(pkt, "from", 0) or self.params.observer_num
         resp.session_passkey = OWNER_SESSION_PASSKEY
 
         fr = mesh_pb2.FromRadio()
@@ -1179,7 +1433,7 @@ class ReplaySession:
         d.uptime_seconds = uptime
         return self._local_telemetry_fr(tm)
 
-    def _local_metrics_loop(self, send: Any, client: socket.socket) -> None:
+    def _local_metrics_loop(self, send: Any, client: _Conn) -> None:
         """Emit local DEVICE_METRICS every `local_metrics_interval` seconds.
 
         LOCAL_STATS is not emitted here — it has its own, much tighter cadence in
@@ -1228,13 +1482,16 @@ class ReplaySession:
             self._inject_fr_q.put(fr)
         return len(messages)
 
-    def _inject_fromradio_loop(self, send: Any) -> None:
+    def _inject_fromradio_loop(self, send: Any, cancel: threading.Event | None = None) -> None:
         stop = self.state.stop
-        while not stop.is_set():
+        while not stop.is_set() and (cancel is None or not cancel.is_set()):
             try:
                 fr = self._inject_fr_q.get(timeout=0.5)
             except queue.Empty:
                 continue
+            if cancel is not None and cancel.is_set():
+                self._inject_fr_q.put(fr)  # this connection is gone; hand to the next
+                return
             try:
                 send(fr)
             except (OSError, ConnectionError):
@@ -1257,13 +1514,16 @@ class ReplaySession:
             self._inject_q.put((mp, channel, fuzz))
         return len(packets)
 
-    def _inject_loop(self, send: Any) -> None:
+    def _inject_loop(self, send: Any, cancel: threading.Event | None = None) -> None:
         stop = self.state.stop
-        while not stop.is_set():
+        while not stop.is_set() and (cancel is None or not cancel.is_set()):
             try:
                 mp, ch_name, fuzz = self._inject_q.get(timeout=0.5)
             except queue.Empty:
                 continue
+            if cancel is not None and cancel.is_set():
+                self._inject_q.put((mp, ch_name, fuzz))  # this connection is gone; hand to the next
+                return
             slot = self._slot(ch_name)
             if slot is None:
                 continue
@@ -1284,7 +1544,7 @@ class ReplaySession:
 
     # -- stream loop --
     @staticmethod
-    def _sever(client: socket.socket) -> None:
+    def _sever(client: _Conn) -> None:
         """Sever one client connection after a failed/timed-out send.
 
         A send failure means *this connection* is dead (peer reset) or wedged (a
@@ -1298,7 +1558,7 @@ class ReplaySession:
         with contextlib.suppress(OSError):
             client.shutdown(socket.SHUT_RDWR)
 
-    def _stream(self, send: Any, client: socket.socket) -> None:
+    def _stream(self, send: Any, client: _Conn) -> None:
         p = self.params
         pkts = self.window
         if not pkts:
@@ -1464,12 +1724,31 @@ class ReplayManager:
 
     def start(self, capture: Capture, params: ReplayParams) -> dict[str, Any]:
         with self._lock:
+            self._check_serial_free(params.serial)
             self._counter += 1
             sid = f"replay-{self._counter}"
             sess = ReplaySession(sid, capture, params)
             sess.start()
             self._sessions[sid] = sess
         return self.status(sid)
+
+    def _check_serial_free(self, serial: str | None) -> None:
+        """One session per existing tty: two would split one byte stream between them.
+
+        Call with the lock held. The open itself is exclusive too (see
+        `serial_link.open_device`); this gives the clearer error, and covers the time a
+        looping session has the device closed while it waits for it to come back.
+        """
+        if not serial or serial == "pty":
+            return
+        want = os.path.realpath(serial)
+        for other in self._sessions.values():
+            held = other.params.serial
+            if held and held != "pty" and not other.state.ended and os.path.realpath(held) == want:
+                raise SerialOpenError(
+                    f"serial {serial!r} is already served by {other.state.id}; "
+                    "stop that session first"
+                )
 
     def status(self, sid: str | None = None) -> dict[str, Any]:
         with self._lock:
@@ -1491,7 +1770,12 @@ class ReplayManager:
         if sess is None:
             return {"error": f"no session {sid}"}
         n = sess.inject(packets, channel=channel, fuzz=fuzz)
-        return {"id": sid, "queued": n, "connected": sess.state.connected}
+        return {
+            "id": sid,
+            "queued": n,
+            "connected": sess.state.connected,
+            "synced": sess.state.synced,
+        }
 
     def inject_fromradio(self, sid: str, messages: list[mesh_pb2.FromRadio]) -> dict[str, Any]:
         with self._lock:
@@ -1499,7 +1783,12 @@ class ReplayManager:
         if sess is None:
             return {"error": f"no session {sid}"}
         n = sess.inject_fromradio(messages)
-        return {"id": sid, "queued": n, "connected": sess.state.connected}
+        return {
+            "id": sid,
+            "queued": n,
+            "connected": sess.state.connected,
+            "synced": sess.state.synced,
+        }
 
     def stop(self, sid: str | None = None) -> dict[str, Any]:
         with self._lock:
@@ -1520,6 +1809,7 @@ def _status_dict(sess: ReplaySession) -> dict[str, Any]:
     st = sess.state
     p = st.params
     span = sess.capture.span
+    serial_path = sess._pty.path if sess._pty is not None else p.serial
     if p.duration:
         mode = f"duration {p.duration}s (steady {round(p.rate, 2)}/s)" if p.rate else "duration"
     elif p.rate:
@@ -1537,8 +1827,18 @@ def _status_dict(sess: ReplaySession) -> dict[str, Any]:
     return {
         "id": st.id,
         "capture": st.capture_label,
-        "listen": f"{p.host}:{p.port}",
-        "connect": [f"{ip}:{p.port}" for ip in local_ips()],  # where to point an app
+        "listen": f"serial:{serial_path}" if p.serial else f"{p.host}:{p.port}",
+        # where to point an app (TCP), or the tty a client opens (serial)
+        "connect": [serial_path] if p.serial else [f"{ip}:{p.port}" for ip in local_ips()],
+        "serial": (
+            {
+                "mode": "pty" if sess._pty is not None else "device",
+                "path": serial_path,
+                "baud": p.serial_baud,
+            }
+            if p.serial
+            else None
+        ),
         "mode": mode,
         "target_rate": round(p.rate, 2) if p.rate else None,
         "achieved_rate": achieved_rate,
@@ -1553,6 +1853,7 @@ def _status_dict(sess: ReplaySession) -> dict[str, Any]:
         "stats_sent": st.stats_sent,
         "duplicates_seen": st.stats_dupes,
         "connected": st.connected,
+        "synced": st.synced,
         "client": st.client_addr,
         "ended": st.ended,
         "error": st.error,
