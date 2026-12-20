@@ -499,7 +499,9 @@ async def inject_radio_frame(
 
 @app.tool()
 def start_cot_relay(port: int = 8087, session: str | None = None) -> dict[str, Any]:
-    """Start a local TCP CoT capture/relay server for ATAK/iTAK clients."""
+    """Start an unauthenticated plain-TCP CoT relay for ATAK/iTAK: saves XML to disk and
+    rebroadcasts to all connected peers (stop with `stop_cot_relay`).
+    """
     global _COT_RELAY
     from datetime import datetime
 

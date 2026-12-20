@@ -130,7 +130,10 @@ def start_screenshot_set(
     reset_apps: bool = False,
     beacon_listen: bool = False,
 ) -> dict[str, Any]:
-    """Capture matching Android/iOS screenshots on a shared simulated mesh in the background."""
+    """Capture matching Android/iOS screenshots on a shared simulated mesh in the background.
+
+    Switches both apps to the replay node without restoring prior connections.
+    """
     from .. import jobs
     from .. import screenshot_set as ss
 

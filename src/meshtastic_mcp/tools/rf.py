@@ -343,7 +343,8 @@ async def apply_vanity_identity(
 ) -> dict[str, Any]:
     """Replace a node's X25519 identity from a local `key_file` or grind `job_id`.
 
-    Irreversibly changes NodeNum/keys and reboots the board; requires `confirm=True`.
+    Irreversibly changes NodeNum/keys and reboots (`confirm=True`). Keep the old private key
+    first if you need rollback.
     """
     key = _load_vanity_key(
         key_file=key_file, job_id=job_id, hit_index=hit_index, require_verified=True

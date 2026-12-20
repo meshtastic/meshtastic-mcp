@@ -301,8 +301,8 @@ async def flash_hardware_image(
 ) -> dict[str, Any]:
     """Flash a prebuilt `.uf2` or DFU `.zip` image directly to hardware (`confirm=True`).
 
-    `nrfutil_dfu` auto-touches 1200 baud only with `adafruit-nrfutil` (Nordic `nrfutil` expects
-    DFU mode).
+    `nrfutil_dfu` auto-touches 1200 baud only with `adafruit-nrfutil`. `nrf52_uf2` writes
+    continue if canceled — follow logged `job_id` via `poll_firmware_job`.
     """
     if backend == "nrfutil_dfu":
         if not port:
