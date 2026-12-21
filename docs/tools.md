@@ -1163,7 +1163,7 @@ is a MESH_BEACON_APP packet for Local Mesh Discovery. `client_notification` and
 unsolicited RouteDiscovery reply, which an app records as an observed traceroute. Omitted
 parameters keep the defaults named below. Examples: docs/replay.md.
 
-Returns `{id, queued, connected}`, or `{error}` for an unknown session.
+Returns `{id, queued, connected, synced}`, or `{error}` for an unknown session.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -1215,10 +1215,11 @@ Start or stop a simulated Meshtastic TCP and WebSocket device that streams a cap
 `action="start"` serves a simulated radio: an app, an AVD at `10.0.2.2:<port>`, or the
 Python library connects to `host:port` and gets a paced packet stream restamped to now.
 The same port serves firmware's WebSocket API at `ws://host:port/api/v1/ws`, one
-protobuf per binary message. Read it with `sim_status`. `action="stop"` ends one
-session, or every session without `session_id`. Pacing, highest first: `duration`, then
-`rate`, then `speed`. Give concurrent sessions distinct `observer_num`s. `start` takes
-every parameter but `session_id`, `stop` takes only `session_id`, and passing a start
+protobuf per binary message. With `serial`, it serves a pty or tty instead, as a
+radio's UART. Read it with `sim_status`. `action="stop"` ends one session, or every
+session without `session_id`. Pacing, highest first: `duration`, then `rate`, then
+`speed`. Give concurrent sessions distinct `observer_num`s. `start` takes every
+parameter but `session_id`, `stop` takes only `session_id`, and passing a start
 parameter to `stop` is an error. Every parameter and example: docs/replay.md.
 
 Returns the session status for `start`: `{id, capture, listen, connect, connect_ws,
@@ -1229,8 +1230,8 @@ for `stop`.
 | --- | --- | --- | --- |
 | `action` | `start` \| `stop` | required | `start` serves a session, `stop` ends one or all. |
 | `session_id` | string | `null` | `stop` only: session to stop; omit to stop all. |
-| `source` | string | `null` | `start` only: `meshcon`/`sim`, `burningman`, `defcon`, `conference-stress` (generated meshes), a `*.db`/`*.db.gz` SQLite capture or a recorder `*.jsonl`. Default `meshcon`. |
-| `kind` | string | `null` | `start` only: `auto` infers it from `source`; or `sim`, `sqlite`, `jsonl`. Default `auto`. |
+| `source` | string | `null` | `start` only: `meshcon`/`sim`, `burningman`, `defcon`, `conference-stress` (generated meshes), a `*.db`/`*.db.gz` SQLite capture, a recorder `*.jsonl`, or a `*.mtcap` log of the frames a radio sent a client. Default `meshcon`. |
+| `kind` | string | `null` | `start` only: `auto` infers it from `source`; or `sim`, `sqlite`, `jsonl`, `mtcap`. Default `auto`. |
 | `host` | string | `null` | `start` only: listen address; `0.0.0.0` (the default) serves every interface. |
 | `port` | integer | `null` | `start` only: TCP port the session listens on for the app. Default 4403. |
 | `speed` | number | `null` | `start` only: multiplier on the capture's own cadence. Default 1.0. |
@@ -1263,6 +1264,9 @@ for `stop`.
 | `clock_anchor` | integer | `null` | `start` only: epoch seconds the window's last packet is stamped as, so sessions sharing it show identical times; omit to stamp each packet now. |
 | `hold` | boolean | `null` | `start` only: play the window once per connection, then stay connected and quiet; ignored with `loop`. Default false. |
 | `beacon_listen` | boolean | `null` | `start` only: advertise the mesh beacon module as listening, so the app keeps `MESH_BEACON_APP` packets. Default false. |
+| `serial` | string | `null` | `start` only: serve on a serial line instead of TCP, as a radio's `serial.mode PROTO` UART: `pty` creates a pseudo-terminal (its path is `serial.path` in the status), any other value is an existing tty to attach to as the radio. `host`, `port` and `mdns` are then unused. |
+| `serial_baud` | integer | `null` | `start` only: line speed set on a tty, and the pace of writes to a pty; 0 is unpaced. Default 38400. |
+| `canned_messages` | string | `null` | `start` only: the `\|`-separated canned messages handed to a client that asks. Default `Hi\|Bye\|Yes\|No\|Ok`. |
 
 ### `sim_status`
 
@@ -2523,7 +2527,7 @@ Inject packets into a running replay session to drive app features on demand.
 Builds a packet from `kind` and `args` and sends it on the live connection. A geofence
 example: docs/replay.md.
 
-Returns `{id, queued, connected}`, or `{error}` for an unknown session.
+Returns `{id, queued, connected, synced}`, or `{error}` for an unknown session.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -2544,7 +2548,7 @@ Inject a MESH_BEACON_APP packet (portnum 37) into a running replay session.
 
 Exercises an app's Local Mesh Discovery without beaconing hardware. See docs/replay.md.
 
-Returns `{id, queued, connected}`, or `{error}` for an unknown session.
+Returns `{id, queued, connected, synced}`, or `{error}` for an unknown session.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -2568,7 +2572,7 @@ The key-verification variants are filled by `nonce`, `remote_longname`,
 `security_number`, `verification_characters` and `is_sender`. Each variant:
 docs/replay.md.
 
-Returns `{id, queued, connected}`, or `{error}` for an unknown session.
+Returns `{id, queued, connected, synced}`, or `{error}` for an unknown session.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -2594,7 +2598,7 @@ sends only at connect. Use it to test a client mid-session: repeat it with `coun
 (does the client cap its manifest?), or send a huge `file_name` or negative
 `size_bytes` for a malformed entry. See docs/replay.md.
 
-Returns `{id, queued, connected}`, or `{error}` for an unknown session.
+Returns `{id, queued, connected, synced}`, or `{error}` for an unknown session.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -2613,7 +2617,7 @@ The reply references no request, so an app records it as an observed traceroute,
 the answer to one it sent; to test the request UI, send a traceroute from the app, which
 the engine answers itself. See docs/replay.md.
 
-Returns `{id, queued, connected}`, or `{error}` for an unknown session.
+Returns `{id, queued, connected, synced}`, or `{error}` for an unknown session.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -2636,7 +2640,7 @@ Set `geofence_radius`, `bbox` or both, then move a node across the boundary with
 `replay_inject(sid, "position", {"lat": ..., "lon": ...}, from_node=<tracker>)`. See
 docs/replay.md.
 
-Returns `{id, queued, connected}`, or `{error}` for an unknown session.
+Returns `{id, queued, connected, synced}`, or `{error}` for an unknown session.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -2672,8 +2676,8 @@ connect, mode, packets_total, packets_sent, connected, ...}`.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `source` | string | `"meshcon"` | `meshcon`/`sim`, `burningman`, `defcon`, `conference-stress` (generated meshes), a `*.db`/`*.db.gz` SQLite capture or a recorder `*.jsonl`. |
-| `kind` | string | `"auto"` | `auto` infers it from `source`; or `sim`, `sqlite`, `jsonl`. |
+| `source` | string | `"meshcon"` | `meshcon`/`sim`, `burningman`, `defcon`, `conference-stress` (generated meshes), a `*.db`/`*.db.gz` SQLite capture, a recorder `*.jsonl`, or a `*.mtcap` log of the frames a radio sent a client. |
+| `kind` | string | `"auto"` | `auto` infers it from `source`; or `sim`, `sqlite`, `jsonl`, `mtcap`. |
 | `host` | string | `"0.0.0.0"` | Listen address; `0.0.0.0` serves every interface. |
 | `port` | integer | `4403` | TCP port the session listens on for the app. |
 | `speed` | number | `1.0` | Multiplier on the capture's own cadence. |
@@ -2706,6 +2710,9 @@ connect, mode, packets_total, packets_sent, connected, ...}`.
 | `clock_anchor` | integer | `null` | Epoch seconds the window's last packet is stamped as, so sessions sharing it show identical times; omit to stamp each packet now. |
 | `hold` | boolean | `false` | Play the window once per connection, then stay connected and quiet; ignored with `loop`. |
 | `beacon_listen` | boolean | `false` | Advertise the mesh beacon module as listening, so the app keeps `MESH_BEACON_APP` packets. |
+| `serial` | string | `null` | Serve on a serial line instead of TCP, as a radio's `serial.mode PROTO` UART: `pty` creates a pseudo-terminal (its path is `serial.path` in the status), any other value is an existing tty to attach to as the radio. `host`, `port` and `mdns` are then unused. |
+| `serial_baud` | integer | `38400` | Line speed set on a tty, and the pace of writes to a pty; 0 is unpaced. |
+| `canned_messages` | string | `"Hi|Bye|Yes|No|Ok"` | The `\|`-separated canned messages handed to a client that asks. |
 
 ### `replay_status`
 

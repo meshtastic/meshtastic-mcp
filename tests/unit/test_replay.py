@@ -1961,6 +1961,9 @@ def test_cli_replay_builds_session_from_args():
         no_mdns=True,
         local_metrics_interval=300.0,
         status_interval=30.0,
+        serial=None,
+        serial_baud=38400,
+        canned_messages="Hi|Bye",
     )
     sess = _build_replay_session(args)
     assert sess.params.rate == 140.0
@@ -2600,3 +2603,194 @@ def test_path_relays_skip_offline_and_off_corridor_nodes():
     relays = sim._path_relays(random.Random(1), na, nb, meta, 4, [], 5_000)
     assert [r["num"] for r in relays] == [3]
     assert 4 in [r["num"] for r in sim._path_relays(random.Random(1), na, nb, meta, 4, [], 7_000)]
+
+
+def test_from_mtcap_reads_a_client_frame_log(tmp_path):
+    """A client's log of FromRadio frames (a `*.mtcap`) is a capture."""
+    import struct
+
+    from meshtastic.protobuf import mesh_pb2, portnums_pb2
+
+    from meshtastic_mcp.replay import capture as cap_mod
+
+    def record(ms: int, fr: mesh_pb2.FromRadio) -> bytes:
+        raw = fr.SerializeToString()
+        return struct.pack("<IH", ms, len(raw)) + raw
+
+    start = 1_797_000_000
+    body = b""
+    fr = mesh_pb2.FromRadio()
+    fr.my_info.my_node_num = 0x42524331
+    body += record(10, fr)
+    for num, long_name, short_name in (
+        (0xA1B2C3D4, "Base Camp", "BASE"),
+        (0x0BADCAFE, "Fox", "FOX"),
+    ):
+        fr = mesh_pb2.FromRadio()
+        fr.node_info.num = num
+        fr.node_info.user.id = f"!{num:08x}"
+        fr.node_info.user.long_name = long_name
+        fr.node_info.user.short_name = short_name
+        fr.node_info.position.latitude_i = 340000000
+        fr.node_info.position.longitude_i = -1070000000
+        body += record(20, fr)
+    for index, name, role in ((0, "", 1), (1, "Hax", 2), (2, "", 0)):
+        fr = mesh_pb2.FromRadio()
+        fr.channel.index = index
+        fr.channel.role = role
+        fr.channel.settings.name = name
+        body += record(30, fr)
+    for ms, channel, text, rx_time in (
+        (5000, 1, "second", 0),
+        (2000, 0, "first", 0),
+        (9000, 0, "stamped", start + 60),
+    ):
+        fr = mesh_pb2.FromRadio()
+        setattr(fr.packet, "from", 0xA1B2C3D4)
+        fr.packet.to = 0xFFFFFFFF
+        fr.packet.channel = channel
+        fr.packet.rx_time = rx_time
+        fr.packet.decoded.portnum = portnums_pb2.PortNum.TEXT_MESSAGE_APP
+        fr.packet.decoded.payload = text.encode()
+        body += record(ms, fr)
+    body += struct.pack("<IH", 9999, 3) + b"\xff\xff\xff"  # a frame that does not parse
+    body += struct.pack("<IH", 10000, 500) + b"cut short"  # the card came out here
+
+    path = tmp_path / "walk.mtcap"
+    path.write_bytes(cap_mod.MTCAP_MAGIC + struct.pack("<II", start, 0) + body)
+    cap = cap_mod.from_mtcap(path)
+
+    assert cap.label == "walk"
+    assert sorted(n.num for n in cap.nodes) == [0x0BADCAFE, 0xA1B2C3D4]
+    assert next(n for n in cap.nodes if n.num == 0x0BADCAFE).short_name == "FOX"
+    assert cap.nodes[0].lat_i == 340000000
+    assert cap.channels == ["LongFast", "Hax"]
+    texts = []
+    for t, raw, channel in cap.packets:
+        mp = mesh_pb2.MeshPacket()
+        mp.ParseFromString(raw)
+        texts.append((t - start, mp.decoded.payload.decode(), channel))
+    assert texts == [(2, "first", "LongFast"), (5, "second", "Hax"), (60, "stamped", "LongFast")]
+
+    with pytest.raises(ValueError):
+        bad = tmp_path / "bad.mtcap"
+        bad.write_bytes(b"not a capture at all")
+        cap_mod.from_mtcap(bad)
+
+
+def _mtcap(tmp_path, frames, name: str = "f.mtcap"):
+    import struct
+
+    from meshtastic_mcp.replay import capture as cap_mod
+
+    body = b""
+    for fr in frames:
+        raw = fr.SerializeToString()
+        body += struct.pack("<IH", 0, len(raw)) + raw
+    path = tmp_path / name
+    path.write_bytes(cap_mod.MTCAP_MAGIC + struct.pack("<II", 1_797_000_000, 0) + body)
+    return path
+
+
+def _mtcap_node(num: int, *, last_heard: int = 0, **user):
+    from meshtastic.protobuf import mesh_pb2
+
+    fr = mesh_pb2.FromRadio()
+    fr.node_info.num = num
+    fr.node_info.last_heard = last_heard
+    fr.node_info.user.id = f"!{num:08x}"
+    for k, v in user.items():
+        setattr(fr.node_info.user, k, v)
+    return fr
+
+
+def test_from_mtcap_keeps_a_node_with_enum_values_it_does_not_know(tmp_path):
+    """A newer firmware's hw_model or role reads as unknown; it does not stop the load."""
+    from meshtastic_mcp.replay import capture as cap_mod
+
+    path = _mtcap(
+        tmp_path,
+        [
+            _mtcap_node(1, hw_model=2_147_483_647, role=99, long_name="Future"),
+            _mtcap_node(2, hw_model=9, long_name="Known"),
+        ],
+    )
+    cap = cap_mod.from_mtcap(path)
+    future = next(n for n in cap.nodes if n.num == 1)
+    assert (future.hw_model, future.role, future.long_name) == (None, None, "Future")
+    assert next(n for n in cap.nodes if n.num == 2).hw_model is not None
+
+
+def test_from_mtcap_keeps_the_manual_verification_with_the_key(tmp_path):
+    from meshtastic_mcp.replay import capture as cap_mod
+
+    fr = _mtcap_node(7, public_key=bytes(range(32)))
+    fr.node_info.is_key_manually_verified = True
+    (node,) = cap_mod.from_mtcap(_mtcap(tmp_path, [fr])).nodes
+    assert node.public_key == bytes(range(32))
+    assert node.key_verified is True
+    assert cap_mod.node_to_nodeinfo(node, last_heard=0).is_key_manually_verified is True
+
+
+def test_from_mtcap_keeps_two_unnamed_channels_apart(tmp_path):
+    """Two unnamed slots both read "LongFast"; merged, slot 0's packets would go out on 1."""
+    from meshtastic.protobuf import mesh_pb2, portnums_pb2
+
+    from meshtastic_mcp.replay import capture as cap_mod
+    from meshtastic_mcp.replay import engine as eng
+
+    frames = []
+    for index, role in ((0, 1), (1, 2)):
+        fr = mesh_pb2.FromRadio()
+        fr.channel.index = index
+        fr.channel.role = role
+        frames.append(fr)
+    for channel in (0, 1):
+        fr = mesh_pb2.FromRadio()
+        setattr(fr.packet, "from", 5)
+        fr.packet.to = 0xFFFFFFFF
+        fr.packet.channel = channel
+        fr.packet.rx_time = 1_797_000_000 + channel
+        fr.packet.decoded.portnum = portnums_pb2.PortNum.TEXT_MESSAGE_APP
+        fr.packet.decoded.payload = b"x"
+        frames.append(fr)
+    cap = cap_mod.from_mtcap(_mtcap(tmp_path, frames))
+    assert cap.channels == ["LongFast", "LongFast-1"]
+    sess = eng.ReplaySession("dup", cap, eng.ReplayParams())
+    assert [sess._slot(ch) for _, _, ch in cap.packets] == [0, 1]
+
+
+def test_from_mtcap_limit_nodes_keeps_the_most_recently_heard(tmp_path):
+    from meshtastic_mcp.replay import capture as cap_mod
+
+    path = _mtcap(
+        tmp_path,
+        [_mtcap_node(n, last_heard=1_797_000_000 + heard) for n, heard in ((1, 5), (2, 9), (3, 1))],
+    )
+    assert [n.num for n in cap_mod.from_mtcap(path, limit_nodes=2).nodes] == [2, 1]
+    assert len(cap_mod.from_mtcap(path).nodes) == 3  # 0: all of them
+
+
+def test_replay_start_loader_honours_kind_and_limit_nodes_for_mtcap(tmp_path):
+    """An explicit kind wins over the suffix, and limit_nodes reaches an .mtcap source."""
+    from meshtastic_mcp.tools import replay as tool
+
+    path = _mtcap(tmp_path, [_mtcap_node(n, last_heard=n) for n in (1, 2, 3)], "walk.jsonl")
+    kw: dict = {"sim_nodes": 0, "sim_days": 0, "sim_seed": 0, "sim_start": None}
+    cap = tool._load_replay_capture(str(path), kind="mtcap", limit_nodes=1, **kw)
+    assert [n.num for n in cap.nodes] == [3]
+    cap = tool._load_replay_capture(str(path), kind="mtcap", limit_nodes=0, **kw)
+    assert len(cap.nodes) == 3
+
+
+def test_node_on_the_equator_or_meridian_keeps_its_position():
+    from meshtastic_mcp.replay import capture as cap_mod
+
+    ni = cap_mod.node_to_nodeinfo(
+        cap_mod.NodeRow(1, "!00000001", lat_i=0, lon_i=10_000_000), last_heard=0
+    )
+    assert ni.HasField("position")
+    assert (ni.position.latitude_i, ni.position.longitude_i) == (0, 10_000_000)
+    assert not cap_mod.node_to_nodeinfo(cap_mod.NodeRow(2, "!00000002"), last_heard=0).HasField(
+        "position"
+    )

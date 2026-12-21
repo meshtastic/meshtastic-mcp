@@ -64,8 +64,15 @@ def _load_replay_capture(
         return replay_sim.generate(
             nodes=sim_nodes, days=sim_days, seed=sim_seed, start=sim_start, profile=prof
         )
-    if kind == "jsonl" or source.endswith(".jsonl"):
+    if kind == "auto":  # the file's suffix decides only when no format was named
+        if source.endswith(".jsonl"):
+            kind = "jsonl"
+        elif source.endswith(".mtcap"):
+            kind = "mtcap"
+    if kind == "jsonl":
         return replay_capture.from_recorder_jsonl(source)
+    if kind == "mtcap":
+        return replay_capture.from_mtcap(source, limit_nodes=max(limit_nodes, 0))
     return replay_capture.from_sqlite(source, limit_nodes=limit_nodes, channel_specs=channels)
 
 
@@ -106,6 +113,9 @@ def replay_start(
     clock_anchor: int | None = None,
     hold: bool = False,
     beacon_listen: bool = False,
+    serial: str | None = None,
+    serial_baud: int = 38400,
+    canned_messages: str = "Hi|Bye|Yes|No|Ok",
 ) -> dict[str, Any]:
     """Start a simulated Meshtastic TCP device that streams a capture to an app.
 
@@ -120,8 +130,9 @@ def replay_start(
 
     Args:
         source: `meshcon`/`sim`, `burningman`, `defcon`, `conference-stress` (generated
-            meshes), a `*.db`/`*.db.gz` SQLite capture or a recorder `*.jsonl`.
-        kind: `auto` infers it from `source`; or `sim`, `sqlite`, `jsonl`.
+            meshes), a `*.db`/`*.db.gz` SQLite capture, a recorder `*.jsonl`, or a
+            `*.mtcap` log of the frames a radio sent a client.
+        kind: `auto` infers it from `source`; or `sim`, `sqlite`, `jsonl`, `mtcap`.
         host: Listen address; `0.0.0.0` serves every interface.
         port: TCP port the session listens on for the app.
         speed: Multiplier on the capture's own cadence.
@@ -168,6 +179,13 @@ def replay_start(
             ignored with `loop`.
         beacon_listen: Advertise the mesh beacon module as listening, so the app keeps
             `MESH_BEACON_APP` packets.
+        serial: Serve on a serial line instead of TCP, as a radio's `serial.mode PROTO`
+            UART: `pty` creates a pseudo-terminal (its path is `serial.path` in the
+            status), any other value is an existing tty to attach to as the radio.
+            `host`, `port` and `mdns` are then unused.
+        serial_baud: Line speed set on a tty, and the pace of writes to a pty; 0 is
+            unpaced.
+        canned_messages: The `|`-separated canned messages handed to a client that asks.
     """
     try:
         sim_start = None
@@ -217,9 +235,12 @@ def replay_start(
             fuzz=replay_fuzz.from_spec(fuzz, seed=fuzz_seed),
             mdns=mdns,
             local_metrics_interval=local_metrics_interval,
+            serial=serial,
+            serial_baud=serial_baud,
+            canned_messages=canned_messages,
         )
         return get_replay_manager().start(cap, params)
-    except (replay_engine.PortInUseError, ValueError) as exc:
+    except (replay_engine.PortInUseError, replay_engine.SerialOpenError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
 
 
@@ -240,7 +261,7 @@ def replay_inject(
     Builds a packet from `kind` and `args` and sends it on the live connection. A geofence
     example: docs/replay.md.
 
-    Returns `{id, queued, connected}`, or `{error}` for an unknown session.
+    Returns `{id, queued, connected, synced}`, or `{error}` for an unknown session.
 
     Args:
         session_id: Session id from `sim(action="start")`.
@@ -283,7 +304,7 @@ def replay_inject_beacon(
 
     Exercises an app's Local Mesh Discovery without beaconing hardware. See docs/replay.md.
 
-    Returns `{id, queued, connected}`, or `{error}` for an unknown session.
+    Returns `{id, queued, connected, synced}`, or `{error}` for an unknown session.
 
     Args:
         session_id: Session id from `sim(action="start")`.
@@ -330,7 +351,7 @@ def replay_inject_fileinfo(
     (does the client cap its manifest?), or send a huge `file_name` or negative
     `size_bytes` for a malformed entry. See docs/replay.md.
 
-    Returns `{id, queued, connected}`, or `{error}` for an unknown session.
+    Returns `{id, queued, connected, synced}`, or `{error}` for an unknown session.
 
     Args:
         session_id: Session id from `sim(action="start")`.
@@ -372,7 +393,7 @@ def replay_inject_client_notification(
     `security_number`, `verification_characters` and `is_sender`. Each variant:
     docs/replay.md.
 
-    Returns `{id, queued, connected}`, or `{error}` for an unknown session.
+    Returns `{id, queued, connected, synced}`, or `{error}` for an unknown session.
 
     Args:
         session_id: Session id from `sim(action="start")`.
@@ -424,7 +445,7 @@ def replay_inject_traceroute(
     the answer to one it sent; to test the request UI, send a traceroute from the app, which
     the engine answers itself. See docs/replay.md.
 
-    Returns `{id, queued, connected}`, or `{error}` for an unknown session.
+    Returns `{id, queued, connected, synced}`, or `{error}` for an unknown session.
 
     Args:
         session_id: Session id from `sim(action="start")`.
@@ -491,7 +512,7 @@ def replay_inject_waypoint(
     `replay_inject(sid, "position", {"lat": ..., "lon": ...}, from_node=<tracker>)`. See
     docs/replay.md.
 
-    Returns `{id, queued, connected}`, or `{error}` for an unknown session.
+    Returns `{id, queued, connected, synced}`, or `{error}` for an unknown session.
 
     Args:
         session_id: Session id from `sim(action="start")`.
@@ -657,7 +678,7 @@ def inject(
     unsolicited RouteDiscovery reply, which an app records as an observed traceroute. Omitted
     parameters keep the defaults named below. Examples: docs/replay.md.
 
-    Returns `{id, queued, connected}`, or `{error}` for an unknown session.
+    Returns `{id, queued, connected, synced}`, or `{error}` for an unknown session.
 
     Args:
         session_id: Session id from `sim(action="start")`.
@@ -855,16 +876,20 @@ def sim(
     clock_anchor: int | None = None,
     hold: bool | None = None,
     beacon_listen: bool | None = None,
+    serial: str | None = None,
+    serial_baud: int | None = None,
+    canned_messages: str | None = None,
 ) -> SimResult:
     """Start or stop a simulated Meshtastic TCP and WebSocket device that streams a capture.
 
     `action="start"` serves a simulated radio: an app, an AVD at `10.0.2.2:<port>`, or the
     Python library connects to `host:port` and gets a paced packet stream restamped to now.
     The same port serves firmware's WebSocket API at `ws://host:port/api/v1/ws`, one
-    protobuf per binary message. Read it with `sim_status`. `action="stop"` ends one
-    session, or every session without `session_id`. Pacing, highest first: `duration`, then
-    `rate`, then `speed`. Give concurrent sessions distinct `observer_num`s. `start` takes
-    every parameter but `session_id`, `stop` takes only `session_id`, and passing a start
+    protobuf per binary message. With `serial`, it serves a pty or tty instead, as a
+    radio's UART. Read it with `sim_status`. `action="stop"` ends one session, or every
+    session without `session_id`. Pacing, highest first: `duration`, then `rate`, then
+    `speed`. Give concurrent sessions distinct `observer_num`s. `start` takes every
+    parameter but `session_id`, `stop` takes only `session_id`, and passing a start
     parameter to `stop` is an error. Every parameter and example: docs/replay.md.
 
     Returns the session status for `start`: `{id, capture, listen, connect, connect_ws,
@@ -875,10 +900,10 @@ def sim(
         action: `start` serves a session, `stop` ends one or all.
         session_id: `stop` only: session to stop; omit to stop all.
         source: `start` only: `meshcon`/`sim`, `burningman`, `defcon`, `conference-stress`
-            (generated meshes), a `*.db`/`*.db.gz` SQLite capture or a recorder `*.jsonl`.
-            Default `meshcon`.
-        kind: `start` only: `auto` infers it from `source`; or `sim`, `sqlite`, `jsonl`.
-            Default `auto`.
+            (generated meshes), a `*.db`/`*.db.gz` SQLite capture, a recorder `*.jsonl`, or
+            a `*.mtcap` log of the frames a radio sent a client. Default `meshcon`.
+        kind: `start` only: `auto` infers it from `source`; or `sim`, `sqlite`, `jsonl`,
+            `mtcap`. Default `auto`.
         host: `start` only: listen address; `0.0.0.0` (the default) serves every interface.
         port: `start` only: TCP port the session listens on for the app. Default 4403.
         speed: `start` only: multiplier on the capture's own cadence. Default 1.0.
@@ -931,6 +956,14 @@ def sim(
             quiet; ignored with `loop`. Default false.
         beacon_listen: `start` only: advertise the mesh beacon module as listening, so the
             app keeps `MESH_BEACON_APP` packets. Default false.
+        serial: `start` only: serve on a serial line instead of TCP, as a radio's
+            `serial.mode PROTO` UART: `pty` creates a pseudo-terminal (its path is
+            `serial.path` in the status), any other value is an existing tty to attach to as
+            the radio. `host`, `port` and `mdns` are then unused.
+        serial_baud: `start` only: line speed set on a tty, and the pace of writes to a pty;
+            0 is unpaced. Default 38400.
+        canned_messages: `start` only: the `|`-separated canned messages handed to a client
+            that asks. Default `Hi|Bye|Yes|No|Ok`.
     """
     passed = {
         k: v for k, v in locals().items() if k not in ("action", "session_id") and v is not None

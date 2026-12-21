@@ -277,11 +277,13 @@ class SendTextResult(TypedDict):
 
 
 class InjectResult(TypedDict, total=False):
-    """`inject` result: `id`, `queued` and `connected`, or `error` for an unknown session."""
+    """`inject` result: `id`, `queued`, `connected` and `synced`, or `error` for an unknown
+    session."""
 
     id: str
     queued: int
     connected: bool
+    synced: Annotated[bool, Field(description="a client has completed a handshake")]
     error: str
 
 
@@ -520,8 +522,15 @@ class SimSession(TypedDict, total=False):
     stats_sent: int
     duplicates_seen: int
     connected: bool
+    synced: Annotated[
+        bool, Field(description="a client completed a handshake; on serial, that one is there")
+    ]
     transport: Annotated[
-        str | None, Field(description="the connected client's transport: tcp or websocket")
+        str | None,
+        Field(description="the connected client's transport: tcp, websocket or serial"),
+    ]
+    serial: Annotated[
+        Any, Field(description="{mode, path, baud} for a session on a serial line, else null")
     ]
     client: Any
     ended: bool

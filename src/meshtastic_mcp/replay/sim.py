@@ -22,6 +22,7 @@ a given ``(seed, nodes, days, start)`` reproduces byte-for-byte.
 
 from __future__ import annotations
 
+import heapq
 import itertools
 import math
 import random
@@ -197,6 +198,18 @@ PROFILE: dict = {
     "key_verified_fraction": 0.05,
     # Fraction of nodes the connected device has pinned as favorites (NodeInfo.is_favorite).
     "favorite_fraction": 0.0,
+    # Alerts, for clients' alarm / external-notification paths:
+    # - Detection sensors (DETECTION_SENSOR_APP = 10), as the firmware's
+    #   DetectionSensorModule sends them: "<name> detected" on each trigger
+    #   (with a trailing BEL, 0x07, when the module's send_bell is set) and
+    #   "<name> state: <0|1>" on its state-broadcast interval.
+    # - Alert bells: a text message with BEL in it, as the phone apps' bell
+    #   button sends ("🔔 Alert Bell Character! \a").
+    "detection_sensors": 2,
+    "detection_events_per_hour": 0.2,  # per sensor, at peak activity
+    "detection_bell_fraction": 0.5,  # sensors with send_bell on
+    "detection_state_interval": 12 * 3600,  # seconds; 0 = no state broadcasts
+    "alert_bells_per_day": 4,
     # Observer / RF gateway model (see replay/observer.py): when enabled, the
     # generated "all traffic that exists" stream is filtered + duplicated into
     # what a single gateway at the venue would have heard — RF loss with
@@ -1699,6 +1712,20 @@ def generate(
         node_rows = node_rows + bot_rows
         packets = sorted(packets + bot_packets, key=lambda p: p[0])
 
+    # -- alerts: detection sensors and alert bells. Like the bot plane, after
+    # the observer stage (an alert is app-facing content a client's alarm path
+    # needs intact, not RF-thinned), and on a stream of its own, so a seeded
+    # capture's other packets stay as they were. --
+    alert_rng = random.Random(f"alerts-{seed}")
+    alerts = _alerts(alert_rng, P, meta, sensors, start_epoch, end_epoch, hod)
+    if alerts:
+        heard = packets
+        packets = []  # (add() appends to this; merged in below, the others' order kept)
+        for t, frm, port, payload in sorted(alerts, key=lambda a: a[0]):
+            hs = hop_starts.get(frm & 0xFFFFFFFF, 3)
+            add(t, frm, BROADCAST, port, payload, hop=hs - _hops_taken(alert_rng, hs))
+        packets = list(heapq.merge(heard, packets, key=lambda p: p[0]))
+
     favorite_fraction = float(P["favorite_fraction"])
     if favorite_fraction > 0:
         for nr in node_rows:
@@ -1808,6 +1835,65 @@ def _weighted_cluster(rng, pairs):
         if r <= upto:
             return c
     return pairs[-1][0]
+
+
+_DETECTION_NAMES = ["Front door", "Gate", "Motion", "Tent", "Mailbox", "Back door", "Garage"]
+ALERT_BELL_TEXT = "\U0001f514 Alert Bell Character! \a"
+
+
+def _alerts(rng, P, meta, sensors, start_epoch, end_epoch, hod):
+    """(t, from, portnum, payload) for detection-sensor triggers and state
+    broadcasts, and alert-bell texts, over [start_epoch, end_epoch)."""
+    out: list[tuple[int, int, int, bytes]] = []
+    if not meta:
+        return out
+    count = int(P.get("detection_sensors", 0))
+    pool = list(sensors) + [
+        m for m in meta if m not in sensors and not m["role"].startswith("ROUTER")
+    ]
+    chosen = pool[:count]
+    # One name per selected node. Past the fixed pool, reuse names with a numeric
+    # suffix so a `detection_sensors` above seven still names every sensor instead
+    # of silently dropping the extras when the two lists are zipped.
+    order = list(_DETECTION_NAMES)
+    rng.shuffle(order)
+    names = [
+        order[i % len(order)] + ("" if i < len(order) else f" {i // len(order) + 1}")
+        for i in range(len(chosen))
+    ]
+    per_hour = float(P.get("detection_events_per_hour", 0.0))
+    state_iv = int(P.get("detection_state_interval", 0))
+    for m, name in zip(chosen, names, strict=True):
+        # A node only transmits while it is on the mesh — clamp to its presence
+        # window, as the periodic traffic loop does.
+        win_start = max(start_epoch, m["join_t"])
+        win_end = min(end_epoch, m["leave_t"])
+        if win_start >= win_end:
+            continue
+        bell = rng.random() < float(P.get("detection_bell_fraction", 0.0))
+        if per_hour > 0:
+            t = win_start + int(rng.expovariate(per_hour / 3600))
+            while t < win_end:
+                # people trip sensors when they are about
+                if rng.random() < max(0.15, _activity(hod(t))):
+                    out.append(
+                        (t, m["num"], 10, f"{name} detected".encode() + (b"\x07" if bell else b""))
+                    )
+                t += max(60, int(rng.expovariate(per_hour / 3600)))
+        if state_iv > 0:
+            t = win_start + rng.randint(0, state_iv)
+            while t < win_end:
+                out.append((t, m["num"], 10, f"{name} state: {rng.randint(0, 1)}".encode()))
+                t += state_iv
+    bells = float(P.get("alert_bells_per_day", 0.0))
+    if bells > 0:
+        t = start_epoch + int(rng.expovariate(bells / 86400))
+        while t < end_epoch:
+            online = [m for m in meta if m["join_t"] <= t < m["leave_t"]]
+            if online:
+                out.append((t, rng.choice(online)["num"], 1, ALERT_BELL_TEXT.encode("utf-8")))
+            t += max(60, int(rng.expovariate(bells / 86400)))
+    return out
 
 
 def _pick_text(rng, ch, node_rows):
