@@ -750,13 +750,21 @@ class ReplaySession:
         # keyed on the thread's liveness, the next want_config restarts it. A bool
         # here never reset, so once set it blocked every restart.
         stream_thread: list[threading.Thread | None] = [None]
+        # A worker thread's failed send severs the link and the reader below sees only
+        # EOF, so the reason is kept here for the disconnect to report.
+        send_error: list[str | None] = [None]
 
         def send(fr: mesh_pb2.FromRadio) -> None:
             data = _frame(fr.SerializeToString())
             if self.fuzzer is not None:
                 data = self.fuzzer.maybe_corrupt_frame(data)
             with send_lock:
-                client.sendall(data)
+                try:
+                    client.sendall(data)
+                except (OSError, ConnectionError) as exc:
+                    if send_error[0] is None and not (cancel is not None and cancel.is_set()):
+                        send_error[0] = str(exc)
+                    raise
 
         # injector: drains replay_inject()'d packets onto the live connection,
         # through the same send path (and optional fuzz mutator) as the stream.
@@ -787,6 +795,8 @@ class ReplaySession:
         while not self.state.stop.is_set():
             tr = _read_toradio(client)
             if tr is None:
+                if send_error[0] is not None:
+                    raise ConnectionAbortedError(send_error[0])
                 return
             if tr.HasField("want_config_id"):
                 nonce = tr.want_config_id
