@@ -90,6 +90,9 @@ tool that replaces it.
   `local_model_*` tools.
 
 ### Fixed
+- **Replay disconnect reason** - a link severed by a failed send in the stream, injector or
+  metrics thread reported no error, so a stalled serial reader's `client_disconnected` and the
+  status's `error` lost the "made no progress" reason.
 - **Zero coordinates in replay** - a node at latitude or longitude 0 was served with no
   position.
 - **`capture_display` on 480x320 TFTs** - a BaseUI mono frame may be up to 65535 bytes, the

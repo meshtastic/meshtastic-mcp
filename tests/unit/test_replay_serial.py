@@ -290,7 +290,8 @@ def test_stalled_reader_is_severed_and_the_pty_serves_again_with_loop():
         first.send(want_config_id=555)
         first.frame()
         first.close()  # ...and never reads again
-        # the node DB fills the pty, the write stalls, and the link is dropped
+        # output fills the pty, a write stalls, and the link is dropped with the reason;
+        # where it stalls (the node DB or the stream) depends on the OS's pty buffer
         assert _wait(lambda: bool(drops), timeout=10)
         assert "no progress" in (drops[0] or "")
         assert sess.state.ended is False
