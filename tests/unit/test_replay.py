@@ -16,6 +16,7 @@ from __future__ import annotations
 import socket
 import sqlite3
 import struct
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -2781,3 +2782,99 @@ def test_node_on_the_equator_or_meridian_keeps_its_position():
     assert not cap_mod.node_to_nodeinfo(cap_mod.NodeRow(2, "!00000002"), last_heard=0).HasField(
         "position"
     )
+
+
+class _ScriptedConn:
+    """A connection whose reads are fed by the test and whose sends a hook may fail."""
+
+    def __init__(self, on_send: Callable[[bytes], None]) -> None:
+        self._on_send = on_send
+        self._buf = bytearray()
+        self._eof = False
+        self._cv = threading.Condition()
+
+    def feed(self, **fields: object) -> None:
+        with self._cv:
+            self._buf += replay_engine._frame(mesh_pb2.ToRadio(**fields).SerializeToString())
+            self._cv.notify_all()
+
+    def end(self) -> None:
+        with self._cv:
+            self._eof = True
+            self._cv.notify_all()
+
+    def recv(self, n: int) -> bytes:
+        with self._cv:
+            self._cv.wait_for(lambda: self._buf or self._eof, timeout=10)
+            out = bytes(self._buf[:n])
+            del self._buf[:n]
+            return out
+
+    def sendall(self, data: bytes) -> None:
+        self._on_send(data)
+
+    def shutdown(self, _how: int) -> None:
+        self.end()
+
+    def close(self) -> None:
+        self.end()
+
+
+def _disconnect_error_after_injected_send_fails(after_failure: Callable[[bytes], None]) -> object:
+    """Serve a fake client whose injected packet's send times out, answer one heartbeat
+    through `after_failure`, then close; return the reported disconnect error."""
+    cap = sim.generate(nodes=5, days=1, seed=3, start=1_700_000_000)
+    sess = ReplaySession("send-error", cap, ReplayParams(local_metrics_interval=0))
+    failed = threading.Event()
+    answered = threading.Event()
+
+    def on_send(data: bytes) -> None:
+        if b"INJECT-MARK" in data:
+            failed.set()
+            raise TimeoutError("injected send timed out")
+        if failed.is_set():
+            answered.set()
+            after_failure(data)
+
+    conn = _ScriptedConn(on_send)
+    drops: list[object] = []
+    log_event = sess._log_event
+
+    def spy(kind: str, **fields: object) -> None:
+        if kind == "client_disconnected":
+            drops.append(fields.get("error"))
+        log_event(kind, **fields)
+
+    sess._log_event = spy  # type: ignore[method-assign]
+    mp = mesh_pb2.MeshPacket(to=0xFFFFFFFF)
+    setattr(mp, "from", 0x1234)
+    mp.decoded.portnum = portnums_pb2.PortNum.TEXT_MESSAGE_APP
+    mp.decoded.payload = b"INJECT-MARK"
+    sess.inject([mp])
+    t = threading.Thread(target=sess._run_client, args=(conn, "fake"), daemon=True)
+    t.start()
+    try:
+        conn.feed(want_config_id=replay_engine.NONCE_NODELESS)
+        assert failed.wait(10), "the injected packet was never sent"
+        conn.feed(heartbeat=mesh_pb2.Heartbeat(nonce=2))
+        assert answered.wait(10), "the heartbeat was never answered"
+        conn.end()
+        t.join(10)
+        assert drops, "no client_disconnected event"
+        return drops[0]
+    finally:
+        sess.stop()
+
+
+def test_a_send_that_recovers_clears_the_disconnect_reason():
+    """An injector's timed-out send followed by a send that goes through is not why a
+    later clean close happened."""
+    assert _disconnect_error_after_injected_send_fails(lambda _data: None) is None
+
+
+def test_a_dead_link_reports_the_first_failed_send_not_a_later_one():
+    def reader_send_fails(_data: bytes) -> None:
+        raise BrokenPipeError("reader send failed")
+
+    error = _disconnect_error_after_injected_send_fails(reader_send_fails)
+    assert error == "injected send timed out"
