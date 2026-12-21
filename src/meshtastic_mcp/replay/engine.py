@@ -751,7 +751,8 @@ class ReplaySession:
         # here never reset, so once set it blocked every restart.
         stream_thread: list[threading.Thread | None] = [None]
         # A worker thread's failed send severs the link and the reader below sees only
-        # EOF, so the reason is kept here for the disconnect to report.
+        # EOF, so the first reason is kept for the disconnect to report. A later send
+        # that goes through means the link recovered, and clears it.
         send_error: list[str | None] = [None]
 
         def send(fr: mesh_pb2.FromRadio) -> None:
@@ -764,7 +765,10 @@ class ReplaySession:
                 except (OSError, ConnectionError) as exc:
                     if send_error[0] is None and not (cancel is not None and cancel.is_set()):
                         send_error[0] = str(exc)
+                    if send_error[0] is not None:
+                        raise ConnectionAbortedError(send_error[0]) from exc
                     raise
+                send_error[0] = None
 
         # injector: drains replay_inject()'d packets onto the live connection,
         # through the same send path (and optional fuzz mutator) as the stream.
