@@ -29,8 +29,8 @@ HUMAN = "human"
 
 _SCHEMA: dict[str, Any] = {
     "type": "object",
+    # Not `required`: clients differ on what an unticked required box means. Missing means no.
     "properties": {"confirm": {"type": "boolean", "title": "Confirm"}},
-    "required": ["confirm"],
 }
 
 
