@@ -185,7 +185,7 @@ The build scripts under `scripts/` clone fresh when given no source directory, a
 
 ## Bundled skills
 
-Three skills ship in the package, and `meshtastic-mcp install` or `meshtastic-mcp skills install` copies them to `~/.agents/skills/`:
+Three skills ship in the package. The server lists them over MCP, so a client that supports the Skills extension needs no copy. For other clients, `meshtastic-mcp install` or `meshtastic-mcp skills install` copies them to `~/.agents/skills/`:
 
 - `meshtastic-device-ops`: discover, connect, configure, observe, recover and flash through the tools.
 - `meshtastic-e2e`: device and app end-to-end testing, with per-loop references, journey-driven UI and triage.

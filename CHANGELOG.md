@@ -66,6 +66,8 @@ tool that replaces it.
   install next to a checkout, and a binary off the server's `PATH`, each with its fix.
 - **A log line per tool call** - on stderr, with the tool, its target radio, the duration and any
   failure reason. Argument values other than the target are never logged.
+- **Skills over MCP** - the server lists its three bundled skills through the MCP Skills extension, so
+  a client that supports it needs no `skills install`. Needs fastmcp 4.2.
 - **Generated reference** - `docs/tools.md`, `docs/configuration.md` (every environment variable
   the package reads) and `llms.txt` are written from the code.
 
@@ -90,6 +92,8 @@ tool that replaces it.
   `local_model_*` tools.
 
 ### Fixed
+- **`meshtastic-org-knowledge` frontmatter** - its description was not valid YAML, so a strict
+  skill loader rejected it.
 - **Replay disconnect reason** - a link severed by a failed send in the stream, injector or
   metrics thread reported no error, so a stalled serial reader's `client_disconnected` and the
   status's `error` lost the "made no progress" reason.

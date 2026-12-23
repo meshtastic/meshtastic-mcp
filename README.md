@@ -75,7 +75,7 @@ needs.
 The server also exposes MCP resources (`meshtastic://doctor`, `meshtastic://capabilities`,
 `meshtastic://recorder/schema`, `meshtastic://device/info`, `meshtastic://device/nodes` and the
 templated `meshtastic://e2e/{loop}`) and prompts (`triage_e2e_failure`, `bringup_device`,
-`inbound_loop`, `compare_firmware`), and ships three agent skills that `meshtastic-mcp install` copies into place.
+`inbound_loop`, `compare_firmware`), and three agent skills, served over MCP to clients that support the Skills extension and copied into place by `meshtastic-mcp install` for the rest.
 
 ## Configuration
 

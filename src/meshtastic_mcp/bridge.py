@@ -234,7 +234,9 @@ def run(url: str, token: str, env: Mapping[str, str]) -> int:
     ours = getattr(_version, "__version__", "")
     if theirs and ours and theirs != ours:
         _note(f"bridging to a {theirs} server from a {ours} client; the tools are the server's")
-    proxy = create_proxy(StreamableHttpTransport(url, headers=headers), name="meshtastic")
+    proxy = create_proxy(
+        StreamableHttpTransport(url, headers=headers), name="meshtastic", skills=True
+    )
     proxy.add_transform(ClientFilter(env))
     proxy.run(show_banner=False)
     return 0

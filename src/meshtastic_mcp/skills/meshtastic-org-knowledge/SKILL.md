@@ -1,7 +1,7 @@
 ---
 name: meshtastic-org-knowledge
 license: GPL-3.0-only
-description: Answer questions across the Meshtastic GitHub org: which repos exist, what their docs say, their status (releases, open PRs and issues, recent commits) and how they relate. Use when a question spans more than one repo, or asks "which project does X", "what's the status of Y", "where is Z documented", or "what changed recently across the org".
+description: Answer questions across the Meshtastic GitHub org, such as which repos exist, what their docs say, their status (releases, open PRs and issues, recent commits) and how they relate. Use when a question spans more than one repo, or asks "which project does X", "what's the status of Y", "where is Z documented", or "what changed recently across the org".
 ---
 
 # Meshtastic org knowledge

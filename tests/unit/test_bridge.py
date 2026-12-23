@@ -189,6 +189,7 @@ def served(tmp_path: Path):
 def _stdio(env: dict, extra: dict | None = None):
     from fastmcp import Client
     from fastmcp.client.transports import StdioTransport
+    from fastmcp.skills import SkillsClientExtension
 
     return Client(
         StdioTransport(
@@ -197,6 +198,7 @@ def _stdio(env: dict, extra: dict | None = None):
             env={**env, **(extra or {})},
         ),
         timeout=60,
+        extensions=[SkillsClientExtension()],
     )
 
 
@@ -220,6 +222,8 @@ def test_the_default_stdio_entry_bridges_to_the_hosts_server(served) -> None:
             await client.call_tool("release", {"lease": lease})
             listed = await client.call_tool("job", {})
             assert listed.structured_content == {"jobs": []}
+            skills = {s.frontmatter.name for s in await client.list_skills()}
+            assert "meshtastic-device-ops" in skills  # the proxy drops skills by default
 
         async with _stdio(served.env, {bridge.STANDALONE_ENV: "1"}) as client:
             assert "replay_start" in {t.name for t in await client.list_tools()}
