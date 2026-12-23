@@ -1177,16 +1177,27 @@ def _cmd_meshmap_record(args) -> int:
         return 1
     print(f"recording {recording.port} into {recording.db}; Ctrl-C stops", file=sys.stderr)
     end = time.monotonic() + args.duration if args.duration else None
+    died = False
     try:
         while recording.running and (end is None or time.monotonic() < end):
             wait = args.interval if end is None else min(args.interval, end - time.monotonic())
             time.sleep(max(0.1, wait))
             _print_record_status(recording.status(), args.json)
+        died = not recording.running
     except KeyboardInterrupt:
         pass
     finally:
         mr.stop(recording.port)
-    _print_record_status(recording.status(), args.json)
+    st = recording.status()
+    _print_record_status(st, args.json)
+    if died:
+        # Nobody asked it to stop: exit non-zero so a restart loop or service manager sees it.
+        print(
+            f"meshmap record: the recording ended by itself"
+            f" ({st['last_error'] or 'no error recorded'})",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

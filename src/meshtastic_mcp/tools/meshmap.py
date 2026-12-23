@@ -931,7 +931,7 @@ def meshmap_record_start(port: str | None = None, db: str | None = None) -> Mesh
     Returns the recording's state: `{running, port, db, started_at, connected, connects,
     subscribes, our_nodenum, last_report_ms, reports, repeats, traceroutes, packets_paired,
     packets_unpaired, remote_reports, route_hops, positions, nodedb_rows, sessions,
-    queue_dropped, write_errors, last_error}`.
+    queue_dropped, write_errors, failures, last_error}`.
 
     Args:
         port: Serial port or `tcp://host[:port]`; omit to auto-select the one node attached.
@@ -952,7 +952,7 @@ def meshmap_record_status() -> MeshmapRecordings:
     Returns `{recordings: [{running, port, db, started_at, connected, connects, subscribes,
     our_nodenum, last_report_ms, reports, repeats, traceroutes, packets_paired,
     packets_unpaired, remote_reports, route_hops, positions, nodedb_rows, sessions,
-    queue_dropped, write_errors, last_error}]}`.
+    queue_dropped, write_errors, failures, last_error}]}`.
     """
     return {"recordings": [cast(MeshmapRecording, r.status()) for r in mr.recordings()]}
 

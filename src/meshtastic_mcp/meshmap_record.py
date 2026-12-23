@@ -859,6 +859,7 @@ class Recording:
         self.subscribes = 0
         self.resolved_port: str | None = None
         self.last_error: str | None = None
+        self.failures = 0  # connection attempts or sessions that ended in an error
 
     # -- lifecycle --
 
@@ -901,6 +902,7 @@ class Recording:
             "sessions": c.sessions,
             "queue_dropped": c.queue_dropped,
             "write_errors": c.write_errors,
+            "failures": self.failures,
             "last_error": self.last_error,
         }
 
@@ -935,6 +937,11 @@ class Recording:
         self.writer.snapshot_nodedb(nodedb_nodes(iface), int(time.time() * 1000))
         self.writer.commit()
 
+    def _failed(self, exc: BaseException, *, trace: bool = False) -> None:
+        self.failures += 1
+        self.last_error = f"{type(exc).__name__}: {exc}"
+        log.warning("meshmap record: %s", self.last_error, exc_info=trace)
+
     def _run(self) -> None:
         backoff = 2.0
         try:
@@ -949,15 +956,24 @@ class Recording:
                         self._attach(iface)
                         self._pump(iface)
                 except Exception as exc:
-                    self.last_error = f"{type(exc).__name__}: {exc}"
-                    log.warning("meshmap record: %s", self.last_error)
+                    self._failed(exc)
+                except BaseException as exc:
+                    # A library's sys.exit() run on this thread would end the recording, and
+                    # threading drops SystemExit unprinted: keep its traceback and reconnect.
+                    self._failed(exc, trace=True)
                 finally:
                     self.connected = False
-                    self._drain_queue(None)
-                    self.writer.commit()
+                    try:
+                        self._drain_queue(None)
+                        self.writer.commit()
+                    except Exception as exc:
+                        self._failed(exc, trace=True)
                 if self._stop.wait(backoff):
                     break
                 backoff = min(backoff * 2, 60.0)
+        except BaseException as exc:
+            self._failed(exc, trace=True)
+            self.last_error = f"recording stopped: {self.last_error}"
         finally:
             self.writer.close()
 

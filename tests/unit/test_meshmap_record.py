@@ -618,6 +618,110 @@ def test_a_recording_subscribes_records_and_resubscribes(tmp_path) -> None:
     assert conn.execute("SELECT count(*) FROM session").fetchone() == (1,)
 
 
+class ExitingIface(FakeIface):
+    """The meshtastic library calling sys.exit() on the recorder's thread, as its our_exit() does,
+    the moment the recorder sends."""
+
+    def _sendToRadio(self, msg) -> None:
+        raise SystemExit(1)
+
+
+def test_a_system_exit_on_the_recording_thread_is_logged_and_reconnected(tmp_path, caplog) -> None:
+    """Guards the live loop against a BaseException: a SystemExit raised on the recorder's
+    thread used to skip `except Exception`, end the thread with nothing in last_error, and,
+    since threading drops SystemExit without printing it, leave no trace. It must be counted,
+    logged with its traceback, and followed by a reconnect."""
+    ifaces: list[FakeIface] = []
+
+    @contextlib.contextmanager
+    def connect(port, timeout_s):
+        iface = ExitingIface() if not ifaces else FakeIface()
+        ifaces.append(iface)
+        yield iface
+
+    r = rec.Recording("tcp://node:4403", tmp_path / "live.db", connect=connect)
+    with caplog.at_level("WARNING", logger="meshtastic_mcp.meshmap_record"):
+        r.start()
+        try:
+            _wait(lambda: len(ifaces) == 2 and ifaces[1].sent, timeout_s=10.0)
+            assert r.running
+            assert (r.status()["connects"], r.status()["failures"]) == (2, 1)
+        finally:
+            r.stop()
+    logged = [x for x in caplog.records if "SystemExit: 1" in x.getMessage()]
+    assert logged and logged[0].exc_info and logged[0].exc_info[0] is SystemExit
+
+
+def test_a_failing_cleanup_does_not_end_the_recording(tmp_path) -> None:
+    """Guards the cleanup after a session: a commit that fails there (a locked or full disk)
+    raised out of the `finally` and ended the thread. It must count as a failure and the loop
+    must go on to reconnect."""
+    ifaces: list[FakeIface] = []
+
+    @contextlib.contextmanager
+    def connect(port, timeout_s):
+        if not ifaces:
+            ifaces.append(None)  # type: ignore[arg-type]
+            raise ConnectionError("refused")
+        iface = FakeIface()
+        ifaces.append(iface)
+        yield iface
+
+    r = rec.Recording("tcp://node:4403", tmp_path / "live.db", connect=connect)
+    commit, calls = r.writer.commit, []
+
+    def failing_once() -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("disk I/O error")
+        commit()
+
+    r.writer.commit = failing_once  # type: ignore[method-assign]
+    r.start()
+    try:
+        _wait(lambda: len(ifaces) == 2 and ifaces[1].sent, timeout_s=10.0)
+        assert r.running and r.status()["failures"] == 2
+    finally:
+        r.stop()
+
+
+def test_cli_exits_1_when_the_recording_ends_by_itself(monkeypatch, capsys) -> None:
+    """Guards `meshmap record`'s exit code: it returned 0 when the recording thread died on its
+    own, so a restart loop or service manager could not tell a dead recording from a finished
+    one. It must say why and exit 1; a --duration run that ends as asked still exits 0."""
+    from meshtastic_mcp import __main__ as cli
+
+    class Dead:
+        port, db = "tcp://node:4403", "/tmp/x.db"
+
+        def __init__(self, running: bool) -> None:
+            self.running = running
+
+        def status(self) -> dict:
+            return {
+                "connected": False,
+                "last_error": "recording stopped: SystemExit: 1",
+                "reports": 5,
+                "repeats": 0,
+                "traceroutes": 0,
+                "remote_reports": 0,
+                "route_hops": 0,
+                "positions": 0,
+                "reports_lost": 0,
+                "subscribed": None,
+            }
+
+    for running, code in ((False, 1), (True, 0)):
+        monkeypatch.setattr(rec, "start", lambda port, db, running=running: Dead(running))
+        monkeypatch.setattr(rec, "stop", lambda port=None: [])
+        args = ["meshmap", "record", "--port", "tcp://node:4403", "--interval", "0.1"]
+        with pytest.raises(SystemExit) as exit_:
+            cli.main(args + (["--duration", "0.2"] if running else []))
+        assert exit_.value.code == code
+        err = capsys.readouterr().err
+        assert ("ended by itself (recording stopped: SystemExit: 1)" in err) is (code == 1)
+
+
 def test_a_recorded_database_reads_in_the_meshmap_analyses(tmp_path, recorder, writer) -> None:
     """Guards the point of the recorder: `open_db` accepts the file and the summary and
     traceroute analyses read its frames, session and routes."""

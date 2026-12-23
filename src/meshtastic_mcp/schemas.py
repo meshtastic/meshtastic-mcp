@@ -2051,6 +2051,9 @@ class MeshmapRecording(TypedDict):
     sessions: int
     queue_dropped: int
     write_errors: int
+    failures: Annotated[
+        int, Field(description="connection attempts or sessions that ended in an error")
+    ]
     last_error: str | None
 
 

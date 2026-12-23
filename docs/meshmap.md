@@ -28,12 +28,14 @@ every `meshmap_*` tool reads.
 | Tool | CLI | Does |
 | --- | --- | --- |
 | `meshmap_record_start` | `meshmap record` | Connects to `port` (default: the one node attached), subscribes, and records into `db` (default `<MCP data dir>/meshmap/recorded-<port>.db`) in the background. The CLI records in the foreground until Ctrl-C or `--duration` seconds, printing a status line every `--interval` seconds (default 60). |
-| `meshmap_record_status` | | Each running recording: port, `db`, connection state, our node, `subscribed` (the node's answer), rows written by kind, `reports_lost`, `last_error`. |
+| `meshmap_record_status` | | Each running recording: port, `db`, connection state, our node, `subscribed` (the node's answer), rows written by kind, `reports_lost`, `failures` (connection attempts or sessions that ended in an error), `last_error`. |
 | `meshmap_record_stop` | | Stops one recording (`port`) or all of them, commits and releases the port. |
 
 - The recording holds the port. Other tools on that port get a busy error. meshtasticd serves
   one TCP client at a time, so another client that connects ends the recording's connection.
-- A dropped link is reopened with backoff (2 s, doubling to 60 s). The subscription is sent
+- A dropped link is reopened with backoff (2 s, doubling to 60 s), whatever ended it, a
+  `sys.exit()` inside the meshtastic library included; that one is logged with its
+  traceback. `meshmap record` exits 1 if the recording ends without being asked to. The subscription is sent
   again whenever the node finishes a config dump, because the node drops it on disconnect and
   at every config request.
 - `db` must be a new file or a schema v1 database. Rows are appended. A `session` row is added
