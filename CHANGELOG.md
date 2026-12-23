@@ -23,6 +23,8 @@ tool that replaces it.
 - **Smaller schemas** - optional arguments no longer carry a generated null union, default and
   title, which takes a fifth off the default list's input schemas. CI holds each to 5,000 bytes, where
   Codex starts dropping descriptions (b0rxx).
+- **Unknown arguments** - a call that misspells an argument is refused with the names the tool takes
+  (b0rxx).
 - **A shared bench** - `claim` and `release` lease a radio so other sessions' calls on it are
   refused; a lease follows the board into its bootloader and covers hub power cuts behind it. A
   stdio client on a host with a running `serve` bridges to it, so one server owns the radios.
