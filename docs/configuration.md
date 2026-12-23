@@ -28,6 +28,8 @@ reads them when it starts, so restart it after a change.
 | `MESHTASTIC_MCP_STANDALONE` | `1` makes the stdio server run on its own instead of bridging to this host's running `serve`. See [bench.md](bench.md). |
 | `MESHTASTIC_MCP_TOKEN` | The bearer token `serve` requires, at least 32 characters. |
 | `MESHTASTIC_MCP_TOKEN_FILE` | A file holding the `serve` token, read when `MESHTASTIC_MCP_TOKEN` is unset. |
+| `MESHTASTIC_MCP_TOKENS_FILE` | A `0600` JSON file of more `serve` tokens, each limited to its scopes. See [serve.md](serve.md#scoped-tokens). |
+| `MESHTASTIC_MCP_TOKENS` | The same JSON inline, read before `MESHTASTIC_MCP_TOKENS_FILE`. |
 | `MESHTASTIC_WORKSPACE` | A workspace holding a `meshtastic-mcp` checkout; `doctor` compares the running install and `serve` against it. |
 
 ## Source trees

@@ -25,7 +25,7 @@ The gate runs before the tool takes a port lock or starts a job. An answer count
 
 ### Over HTTP
 
-With `meshtastic-mcp serve`, each client declares its own capabilities. A client that says it supports elicitation gets the prompt, but nothing proves a person answered it, so over HTTP the prompt is not a human gate. The bearer token decides who can call the tools at all, and anyone holding it can run every tool the server exposes. See [serve.md](serve.md).
+With `meshtastic-mcp serve`, each client declares its own capabilities. A client that says it supports elicitation gets the prompt, but nothing proves a person answered it, so over HTTP the prompt is not a human gate. The bearer token decides who can call which tools: the bench token reaches everything the server exposes, and a [scoped token](serve.md#scoped-tokens) less. See [serve.md](serve.md).
 
 ### For agents
 

@@ -15,6 +15,7 @@ import time
 from typing import Any
 
 from fastmcp.exceptions import ToolError
+from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.middleware import Middleware
 
 log = logging.getLogger("meshtastic_mcp.calls")
@@ -53,6 +54,9 @@ def _target(args: dict[str, Any]) -> str | None:
 
 
 def _client(context: Any) -> str | None:
+    token = get_access_token()
+    if token is not None and token.scopes:
+        return token.client_id
     ctx = getattr(context, "fastmcp_context", None)
     if ctx is None:
         return None
