@@ -122,7 +122,7 @@ def render_reference(tools: list[dict[str, Any]]) -> str:
                         if name in required
                         else f"`{json.dumps(schema['default'])}`"
                         if "default" in schema
-                        else ""
+                        else "optional"
                     )
                     lines.append(
                         f"| `{name}` | {_cell(_type(schema))} | {default} | "

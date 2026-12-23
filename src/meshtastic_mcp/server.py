@@ -30,6 +30,7 @@ from . import doctor as doctor_mod
 from .call_log import CallLogMiddleware
 from .recorder import get_recorder
 from .retired_tools import RetiredToolMiddleware
+from .schema_compaction import SchemaCompactionTransform
 
 # Importing each tool module registers its tools on `app`.
 from .tools import (  # noqa: F401
@@ -232,6 +233,7 @@ class _LeaseTransform(Transform):
 
 app.add_transform(_LeaseTransform())
 app.add_transform(_AnnotationTransform())
+app.add_transform(SchemaCompactionTransform())  # last, so it covers the `lease` argument
 
 
 # ---------- MCP resources (readable context, no tool round-trip) -----------

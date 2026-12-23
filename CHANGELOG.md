@@ -20,6 +20,9 @@ tool that replaces it.
   admin over PKI.
 - **Server instructions** - a client learns where to start, how to share a bench and how to follow
   a job before it loads any tool schema.
+- **Smaller schemas** - optional arguments no longer carry a generated null union, default and
+  title, which takes a fifth off the default list's input schemas. CI holds each to 5,000 bytes, where
+  Codex starts dropping descriptions (b0rxx).
 - **A shared bench** - `claim` and `release` lease a radio so other sessions' calls on it are
   refused; a lease follows the board into its bootloader and covers hub power cuts behind it. A
   stdio client on a host with a running `serve` bridges to it, so one server owns the radios.
