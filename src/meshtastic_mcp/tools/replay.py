@@ -137,7 +137,7 @@ def replay_start(
         port: TCP port the session listens on for the app.
         speed: Multiplier on the capture's own cadence.
         rate: Steady packets per second, ignoring capture timing; wins over `speed`.
-        duration: Play the whole window in N wall-clock seconds; wins over `rate`.
+        duration: Play the window in this many seconds; wins over `rate`.
         max_gap: Cap on idle seconds between packets.
         start: Window start, ISO-8601 (UTC when no zone is given).
         end: Window end, ISO-8601.
@@ -271,7 +271,7 @@ def replay_inject(
             `position` takes `lat`, `lon`, `altitude`; `text` takes `body`; `nodeinfo`
             takes `id`, `long_name`, `short_name`, `hw_model`, `role`; `raw` takes
             `portnum`, `payload_hex`.
-        from_node: Sender node number; omit for a synthetic injector node.
+        from_node: Sender node number; omit for a synthetic one.
         to_node: Destination node number; omit to broadcast.
         channel: Channel name to send on.
         count: How many copies to send.
@@ -682,25 +682,22 @@ def inject(
 
     Args:
         session_id: Session id from `sim(action="start")`.
-        kind: What to inject: `text`, `position`, `nodeinfo`, `raw`, `packet`, `waypoint`,
-            `beacon`, `client_notification`, `fileinfo` or `traceroute`.
-        packet_kind: For `packet`: the builder's packet name, such as `traceroute` or
-            `beacon`, with its fields in `args`.
-        args: For `text`, `position`, `nodeinfo`, `raw` and `packet`: `text` takes `body`
-            (and `reply_id`, `emoji` for a tapback); `position` takes `lat`, `lon`,
-            `altitude`; `nodeinfo` takes `id`, `long_name`, `short_name`, `hw_model`,
-            `role`; `raw` takes `portnum`, `payload_hex`; `traceroute` takes `route`,
-            `snr_towards`, `route_back`, `snr_back`, `request_id`.
-        from_node: Sender node number; omit for a synthetic injector node. For `traceroute`,
-            omit to send from `destination_node`.
-        to_node: Destination node number for `text`, `position`, `nodeinfo` and `raw`; omit
-            to broadcast.
-        channel: Channel name to send on; default `LongFast`. Not for `client_notification`
-            or `fileinfo`.
+        kind: What to inject.
+        packet_kind: For `packet`: the builder's packet name, such as `traceroute` or `beacon`,
+            with its fields in `args`.
+        args: For `text`, `position`, `nodeinfo`, `raw` and `packet`: `text` takes `body` (and
+            `reply_id`, `emoji` for a tapback); `position` takes `lat`, `lon`, `altitude`;
+            `nodeinfo` takes `id`, `long_name`, `short_name`, `hw_model`, `role`; `raw` takes
+            `portnum`, `payload_hex`; `traceroute` takes `route`, `snr_towards`, `route_back`,
+            `snr_back`, `request_id`.
+        from_node: Sender node number; omit for a synthetic injector node. For `traceroute`, omit
+            to send from `destination_node`.
+        to_node: Destination node number; omit to broadcast.
+        channel: Channel name to send on; default `LongFast`. Not for `client_notification` or
+            `fileinfo`.
         count: How many copies to send; default 1. For `fileinfo`, with `count` above 1 each
             entry's `file_name` gets a distinct suffix. Not for `traceroute`.
-        fuzz: For `text`, `position`, `nodeinfo`, `raw` and `packet`: `True` runs each packet
-            through the session's fuzz mutator first.
+        fuzz: `True` runs each packet through the session's fuzz mutator first.
         lat: `waypoint` latitude in decimal degrees (required for it).
         lon: `waypoint` longitude in decimal degrees (required for it).
         name: `waypoint` name.
@@ -711,35 +708,29 @@ def inject(
         notify_on_enter: `waypoint`: notify when a node enters the geofence.
         notify_on_exit: `waypoint`: notify when a node leaves the geofence.
         notify_favorites_only: `waypoint`: notify only for favorite nodes.
-        message: `beacon` text, at most 100 bytes on firmware; or, for `client_notification`,
-            text that replaces firmware's wording (empty keeps it).
+        message: `beacon` text, at most 100 bytes on firmware; or, for `client_notification`, text
+            that replaces firmware's wording (empty keeps it).
         offer_channel_name: `beacon`: name of a channel the app can offer to switch to.
         offer_channel_psk_hex: `beacon`: that channel's PSK, in hex.
         offer_region: `beacon`: LoRa region the beaconed mesh advertises; default `US`.
-        offer_preset: `beacon`: modem preset the beaconed mesh advertises; default
-            `LONG_FAST`.
+        offer_preset: `beacon`: modem preset the beaconed mesh advertises; default `LONG_FAST`.
         variant: `client_notification` variant: `low_entropy_key` (the default),
             `duplicated_public_key`, `key_verification_number_request`,
             `key_verification_number_inform`, `key_verification_final` or `text`.
-        level: `client_notification` level: DEBUG, INFO, WARNING (the default), ERROR or
-            CRITICAL.
-        remote_longname: `client_notification`: the remote node's long name, for the
-            key-verification variants.
-        nonce: `client_notification`: key-verification nonce.
-        security_number: `client_notification`: security number, for
-            `key_verification_number_inform`.
-        verification_characters: `client_notification`: verification characters, for
-            `key_verification_final`.
-        is_sender: `client_notification`: whether this side started the verification, for
-            `key_verification_final`.
+        level: `client_notification` level: DEBUG, INFO, WARNING (the default), ERROR or CRITICAL.
+        remote_longname: The remote node's long name, for the key-verification variants.
+        nonce: Key-verification nonce.
+        security_number: Security number, for `key_verification_number_inform`.
+        verification_characters: Verification characters, for `key_verification_final`.
+        is_sender: Whether this side started the verification, for `key_verification_final`.
         file_name: `fileinfo` reported file name (required for it).
-        size_bytes: `fileinfo` reported size in bytes; negative values make a malformed entry.
+        size_bytes: `fileinfo` size in bytes; negative makes a malformed entry.
         destination_node: `traceroute` responding node's number (required for it).
-        route: `traceroute` node numbers along the path, destination last; omitted, a
-            synthetic origin, relay and destination path is used.
-        snr_towards: `traceroute` per-hop SNR towards the destination; omitted, none are sent.
+        route: `traceroute` node numbers along the path, destination last; omitted, a synthetic
+            origin, relay and destination path is used.
+        snr_towards: `traceroute` per-hop SNR towards the destination.
         route_back: `traceroute` node numbers along the return path, source last.
-        snr_back: `traceroute` per-hop SNR on the return path; omitted, none are sent.
+        snr_back: `traceroute` per-hop SNR on the return path.
     """
     given = {
         key: value
@@ -898,72 +889,60 @@ def sim(
 
     Args:
         action: `start` serves a session, `stop` ends one or all.
-        session_id: `stop` only: session to stop; omit to stop all.
-        source: `start` only: `meshcon`/`sim`, `burningman`, `defcon`, `conference-stress`
-            (generated meshes), a `*.db`/`*.db.gz` SQLite capture, a recorder `*.jsonl`, or
-            a `*.mtcap` log of the frames a radio sent a client. Default `meshcon`.
-        kind: `start` only: `auto` infers it from `source`; or `sim`, `sqlite`, `jsonl`,
-            `mtcap`. Default `auto`.
-        host: `start` only: listen address; `0.0.0.0` (the default) serves every interface.
-        port: `start` only: TCP port the session listens on for the app. Default 4403.
-        speed: `start` only: multiplier on the capture's own cadence. Default 1.0.
-        rate: `start` only: steady packets per second, ignoring capture timing; wins over
-            `speed`.
-        duration: `start` only: play the whole window in N wall-clock seconds; wins over
-            `rate`.
-        max_gap: `start` only: cap on idle seconds between packets. Default 20.
-        start: `start` only: window start, ISO-8601 (UTC when no zone is given).
-        end: `start` only: window end, ISO-8601.
-        loop: `start` only: repeat the window when it ends. Default false.
-        limit_nodes: `start` only: cap on a file source's node DB. Default 200.
-        node_delay: `start` only: seconds between NodeInfos during the node DB download.
-            Default 0.01.
-        channels: `start` only: channel list that splits a SQLite capture by OTA hash with
-            real PSKs, each `{"name", "psk", "primary", "ota_hashes", "catch_all"}`.
-        announce_interval: `start` only: seconds between "Replay Clock" progress posts to the
-            busiest channel; 0 (the default) is off.
-        stats_interval: `start` only: seconds between the connected node's LocalStats
-            updates; 0 keeps only the initial snapshot. Default 5.
-        dupe_every: `start` only: simulate a duplicate radio receive every Nth packet; 0
-            (the default) is off.
-        modem_preset: `start` only: advertised LoRa preset. Default `LONG_FAST`.
-        firmware_edition: `start` only: the app's event banner, such as `VANILLA` (the
-            default), `DEFCON`, `BURNING_MAN` or `HAMVENTION`.
-        firmware_version: `start` only: reported firmware build; omit for the edition's
-            default.
-        observer_lat: `start` only: connected node's latitude in 1e-7 degrees; omit for the
-            capture's median position.
-        observer_lon: `start` only: connected node's longitude in 1e-7 degrees; omit for the
-            capture's median position.
-        observer_num: `start` only: this session's node number; omit for the process default
-            (`MESHTASTIC_REPLAY_OBSERVER_NUM`).
-        sim_nodes: `start` only: node count of a generated mesh. Default 800.
-        sim_days: `start` only: days of traffic a generated mesh spans, ending now unless
-            `start` is set. Default 3.
-        sim_seed: `start` only: seed for a generated mesh. Default 1337.
-        sim_profile: `start` only: overrides deep-merged over a generated preset, as a dict
-            or JSON object, never a file path.
-        fuzz: `start` only: makes the stream hostile: a preset (`light`, `parser`,
-            `adversary`, `chaos`) or a dict of overrides with an optional `preset` base.
-        fuzz_seed: `start` only: fuzz seed, so a crash reproduces. Default 0.
-        mdns: `start` only: advertise the session over mDNS as `_meshtastic._tcp`; omit for
-            on unless bound to loopback only.
-        local_metrics_interval: `start` only: seconds between the connected node's
-            `DEVICE_METRICS` packets; 0 is off. Default 300.
-        clock_anchor: `start` only: epoch seconds the window's last packet is stamped as, so
-            sessions sharing it show identical times; omit to stamp each packet now.
-        hold: `start` only: play the window once per connection, then stay connected and
-            quiet; ignored with `loop`. Default false.
-        beacon_listen: `start` only: advertise the mesh beacon module as listening, so the
-            app keeps `MESH_BEACON_APP` packets. Default false.
-        serial: `start` only: serve on a serial line instead of TCP, as a radio's
-            `serial.mode PROTO` UART: `pty` creates a pseudo-terminal (its path is
-            `serial.path` in the status), any other value is an existing tty to attach to as
-            the radio. `host`, `port` and `mdns` are then unused.
-        serial_baud: `start` only: line speed set on a tty, and the pace of writes to a pty;
-            0 is unpaced. Default 38400.
-        canned_messages: `start` only: the `|`-separated canned messages handed to a client
-            that asks. Default `Hi|Bye|Yes|No|Ok`.
+        session_id: The session to `stop`; omit to stop all.
+        source: `meshcon`/`sim`, `burningman`, `defcon`, `conference-stress` (generated meshes), a
+            `*.db`/`*.db.gz` SQLite capture, a recorder `*.jsonl`, or a `*.mtcap` frame log.
+            Default `meshcon`.
+        kind: `auto` infers it from `source`; or `sim`, `sqlite`, `jsonl`, `mtcap`. Default
+            `auto`.
+        host: Listen address; default `0.0.0.0`, every interface.
+        port: TCP port to listen on. Default 4403.
+        speed: Multiplier on the capture's own cadence. Default 1.0.
+        rate: Steady packets per second, ignoring capture timing; wins over `speed`.
+        duration: Play the whole window in N wall-clock seconds; wins over `rate`.
+        max_gap: Cap on idle seconds between packets. Default 20.
+        start: Window start, ISO-8601 (UTC when no zone is given).
+        end: Window end, ISO-8601.
+        loop: Repeat the window when it ends. Default false.
+        limit_nodes: Cap on a file source's node DB. Default 200.
+        node_delay: Seconds between NodeInfos in the node DB download. Default 0.01.
+        channels: Splits a SQLite capture by OTA hash with real PSKs, each
+            `{"name", "psk", "primary", "ota_hashes", "catch_all"}`.
+        announce_interval: Seconds between "Replay Clock" posts to the busiest channel; default 0,
+            off.
+        stats_interval: Seconds between LocalStats; 0 sends only the first.
+            Default 5.
+        dupe_every: Duplicate every Nth packet, as a radio may receive it twice; default 0, off.
+        modem_preset: Advertised LoRa preset. Default `LONG_FAST`.
+        firmware_edition: The app's event banner, such as `VANILLA` (the default), `DEFCON`,
+            `BURNING_MAN` or `HAMVENTION`.
+        firmware_version: Reported firmware build; default the edition's.
+        observer_lat: Connected node's latitude in 1e-7 degrees; omit for the capture's median
+            position.
+        observer_lon: Its longitude, in the same units.
+        observer_num: This session's node number; default `MESHTASTIC_REPLAY_OBSERVER_NUM`.
+        sim_nodes: Node count of a generated mesh. Default 800.
+        sim_days: Days a generated mesh spans, ending now or from `start`. Default 3.
+        sim_seed: Seed for a generated mesh. Default 1337.
+        sim_profile: Overrides deep-merged over a generated preset, as a dict or JSON object,
+            never a file path.
+        fuzz: Makes the stream hostile: a preset (`light`, `parser`, `adversary`, `chaos`) or a
+            dict of overrides with an optional `preset` base.
+        fuzz_seed: Seed for `fuzz`, so a crash reproduces. Default 0.
+        mdns: Advertise as `_meshtastic._tcp` over mDNS; default on unless bound to loopback.
+        local_metrics_interval: Seconds between the connected node's `DEVICE_METRICS` packets; 0
+            is off. Default 300.
+        clock_anchor: Epoch seconds to stamp the window's last packet, so sessions sharing it show
+            the same times; omit to stamp each packet now.
+        hold: Play the window once, then stay connected and quiet; ignored with `loop`.
+        beacon_listen: Advertise the beacon module as listening, so the app keeps its packets.
+        serial: Serve on a serial line instead of TCP, as a radio's PROTO UART:
+            `pty` creates a pseudo-terminal (`serial.path` in the status), anything else is a tty to
+            attach to. `host`, `port` and `mdns` are then unused.
+        serial_baud: Line speed set on a tty, and the pace of writes to a pty; 0 is unpaced.
+            Default 38400.
+        canned_messages: `|`-separated canned messages for a client that asks. Default
+            `Hi|Bye|Yes|No|Ok`.
     """
     passed = {
         k: v for k, v in locals().items() if k not in ("action", "session_id") and v is not None
