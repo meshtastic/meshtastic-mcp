@@ -12,6 +12,7 @@ uv tool install meshtastic-mcp          # without the [ui] extra
 | Extra | Adds |
 | --- | --- |
 | `[ui]` | Camera and OCR for `capture_screen` and the on-device UI tests |
+| `[events]` | Experimental push events for `serve` (see [serve.md](serve.md#events)) |
 | `[tasks]` | MCP background tasks, so `build` and the flash tools run as tasks (see [safety.md](safety.md#mcp-background-tasks)) |
 | `[web]` | FleetSuite, the web control plane for a bench (`meshtastic-mcp-web`) |
 | `[sdr]` | The RF compliance oracle (see [rf-oracle.md](rf-oracle.md)) |

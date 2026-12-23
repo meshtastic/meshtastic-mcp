@@ -12,7 +12,7 @@ import pytest
 from fastmcp import Client, FastMCP
 from mcp.types import ElicitResult
 
-from meshtastic_mcp import confirm, uf2_host
+from meshtastic_mcp import confirm, nrf52_bootloader, uf2_host
 from tests.unit._tool_fns import tool_fn
 
 DRIVE_PATH = "/org/freedesktop/UDisks2/drives/Mesh_Meshtastic_UF2_7885014CB2C5B186"
@@ -156,7 +156,8 @@ def test_eject_asks_first_and_reports_a_polkit_refusal(server, monkeypatch, tmp_
 
 
 def test_mount_finds_the_device_by_the_ports_serial(server, monkeypatch, tmp_path) -> None:
-    drive = {"mount": str(tmp_path), "label": "RAK4631", "device": "/dev/sdb"}
+    (tmp_path / "INFO_UF2.TXT").write_text("UF2 Bootloader 2.6.0\n")
+    drive = nrf52_bootloader._describe_drive(tmp_path, "/dev/sdb", tmp_path)
     state = {"mounted": False}
 
     def find(port):

@@ -1069,8 +1069,23 @@ wheels = [
 ]
 
 [package.optional-dependencies]
+events = [
+    { name = "fastmcp-events" },
+]
 tasks = [
     { name = "fastmcp-tasks" },
+]
+
+[[package]]
+name = "fastmcp-events"
+version = "4.2.11"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "fastmcp-slim", extra = ["mcp"] },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/a3/09/dadcefbd94ea8bcfd4c699db9e84c37dde0975cf62012f36f983c6bb4a67/fastmcp_events-4.2.11.tar.gz", hash = "sha256:2bc66806760bcacd1c24e98ed1713d66046bf3178980544b9346e4aca8d03ee5", size = 45532, upload-time = "2026-12-22T05:11:33.28Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f5/67/145b0afbf91f9fa71bdd3ef2fe32a5f8420955356c730749438a25b2586b/fastmcp_events-4.2.11-py3-none-any.whl", hash = "sha256:b20d791038e94c84f496a55053232505ed3c4212ac3ef0d9ed0769c1558a1c66", size = 54083, upload-time = "2026-12-22T05:11:32.447Z" },
 ]
 
 [[package]]
@@ -1101,6 +1116,15 @@ client = [
     { name = "opentelemetry-api" },
     { name = "packaging" },
     { name = "py-key-value-aio", extra = ["filetree", "memory"] },
+    { name = "pyyaml" },
+    { name = "starlette" },
+    { name = "truststore", marker = "sys_platform != 'emscripten'" },
+]
+mcp = [
+    { name = "exceptiongroup" },
+    { name = "httpx2" },
+    { name = "mcp" },
+    { name = "opentelemetry-api" },
     { name = "pyyaml" },
     { name = "starlette" },
     { name = "truststore", marker = "sys_platform != 'emscripten'" },
@@ -1943,6 +1967,9 @@ dev = [
     { name = "pytest" },
     { name = "ruff" },
 ]
+events = [
+    { name = "fastmcp", extra = ["events"] },
+]
 inject = [
     { name = "cryptography" },
 ]
@@ -1963,7 +1990,7 @@ tasks = [
 ]
 test = [
     { name = "coverage" },
-    { name = "fastmcp", extra = ["tasks"] },
+    { name = "fastmcp", extra = ["events", "tasks"] },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-html" },
@@ -2009,8 +2036,9 @@ requires-dist = [
     { name = "faker", marker = "extra == 'sim'", specifier = ">=20" },
     { name = "fastapi", marker = "extra == 'web'", specifier = ">=0.110" },
     { name = "fastmcp", specifier = ">=4.2.11,<5" },
+    { name = "fastmcp", extras = ["events"], marker = "extra == 'events'", specifier = ">=4.2.11,<5" },
+    { name = "fastmcp", extras = ["events", "tasks"], marker = "extra == 'test'", specifier = ">=4.2.11,<5" },
     { name = "fastmcp", extras = ["tasks"], marker = "extra == 'tasks'", specifier = ">=4.2.11,<5" },
-    { name = "fastmcp", extras = ["tasks"], marker = "extra == 'test'", specifier = ">=4.2.11,<5" },
     { name = "mcp", specifier = ">=2.4.1" },
     { name = "meshtastic", git = "https://github.com/meshtastic/python.git?branch=master" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10" },
@@ -2044,7 +2072,7 @@ requires-dist = [
     { name = "uiautomator2", marker = "extra == 'android-fast'", specifier = ">=3.0" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'web'", specifier = ">=0.27" },
 ]
-provides-extras = ["android-fast", "dev", "inject", "menubar", "sdr", "sim", "tasks", "test", "ui", "ui-min", "web"]
+provides-extras = ["android-fast", "dev", "events", "inject", "menubar", "sdr", "sim", "tasks", "test", "ui", "ui-min", "web"]
 
 [package.metadata.requires-dev]
 tak = [{ name = "meshtastic-tak", git = "https://github.com/meshtastic/TAKPacket-SDK.git?subdirectory=python" }]

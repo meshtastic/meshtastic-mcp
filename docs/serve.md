@@ -86,6 +86,18 @@ The prompt for a `confirm`-gated tool reaches the client behind the bridge. A he
 
 A client host that cannot open LAN sockets from its interpreter (macOS blocks this per binary under some terminal hosts) can tunnel with `ssh -N -L 18765:<bench-host>:8765 <ssh-host>` and use `http://127.0.0.1:18765/mcp`.
 
+## Events
+
+Experimental, and off by default. With the `[events]` extra installed and `MESHTASTIC_MCP_EVENTS=1`, the server offers three event types over the [MCP Events extension](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3415):
+
+| Event | When | Carries |
+| --- | --- | --- |
+| `node.offline` | a node heard since the server started has been silent for two hours, firmware's own limit | `node_id`, `last_heard` |
+| `message.received` | a text message reached a connected radio | `packet_id`, `from_node`, `channel`, `port` |
+| `job.finished` | a build, flash or other job ended | `job_id`, `kind`, `status` |
+
+Events carry ids and never message text, because a client may act on one with nobody watching: read the text with `query`, as untrusted data. A token or URL that hides the `core` toolset receives none. A client bridged over stdio does not see events, so connect over HTTP. The last 1,000 of each type are kept in memory and are lost on a restart.
+
 ## One owner per bench
 
 The per-port lock and the job registry live inside one process, so one server owns a host: a second `serve` on the same host refuses to start, and stdio clients bridge to the first. Every client shares one job registry, so a `job_id` one client started can be polled from another; see [safety.md](safety.md#jobs-and-long-running-work). Leases and device names are files in the data dir, so they also bind a client that runs standalone.

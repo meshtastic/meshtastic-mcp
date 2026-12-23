@@ -669,7 +669,7 @@
   "destructive": false,
   "idempotent": true,
   "open_world": true,
-  "port": "device",
+  "port": "named",
   "read_only": true,
   "title": "nRF52 Back Up Firmware",
   "toolset": "hardware"
@@ -678,7 +678,7 @@
   "destructive": false,
   "idempotent": true,
   "open_world": true,
-  "port": "device",
+  "port": "named",
   "read_only": true,
   "title": "nRF52 Bootloader Info",
   "toolset": "hardware"
@@ -786,7 +786,7 @@
   "destructive": false,
   "idempotent": true,
   "open_world": true,
-  "port": "device",
+  "port": "named",
   "read_only": true,
   "title": "Picotool Info",
   "toolset": "legacy"
@@ -822,7 +822,7 @@
   "destructive": true,
   "idempotent": false,
   "open_world": true,
-  "port": "device",
+  "port": "named",
   "read_only": false,
   "title": "Push Fake Nodedb",
   "toolset": "firmware"

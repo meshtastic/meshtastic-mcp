@@ -5,15 +5,19 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, cast
 
 import anyio
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
+from fastmcp.tools import ToolResult
+from fastmcp.utilities.types import Image
+from mcp.types import TextContent
 
 from .. import confirm as confirm_mod
 from .. import hw_tools, jobs
@@ -166,3 +170,10 @@ def _capture_dir(out_dir: str) -> Path:
             f"out_dir must be inside {base} (set MESHTASTIC_MCP_CAPTURE_DIR to change it)"
         )
     return target
+
+
+def _with_image(png: bytes, result: Mapping[str, Any]) -> ToolResult:
+    """`result` as the structured content, beside the picture itself for the model to see."""
+    image = Image(data=png, format="png").to_image_content()
+    text = TextContent(type="text", text=json.dumps(result))
+    return ToolResult(content=[text, image], structured_content=dict(result))

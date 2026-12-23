@@ -12,6 +12,7 @@ reads them when it starts, so restart it after a change.
 | `MESHTASTIC_MCP_TOOLSETS` | Comma-separated tool groups to expose. Unset exposes the default groups; `all` adds every group but `legacy`, which comes only when named; `-group` drops one. See [toolsets.md](toolsets.md). |
 | `MESHTASTIC_MCP_READ_ONLY` | `1` hides every tool that can change state. |
 | `MESHTASTIC_MCP_CONFIRM` | `human` (default): irreversible tools always ask a person, whatever `confirm` says. `agent` lets an agent's `confirm=True` run them, for an unattended bench. See [safety.md](safety.md). |
+| `MESHTASTIC_MCP_EVENTS` | Experimental: `1` offers node, message and job events to clients that subscribe. Needs the `[events]` extra. See [serve.md](serve.md#events). |
 | `MESHTASTIC_MCP_BACKEND` | `sdk` runs device tools through the Kotlin SDK CLI instead of meshtastic-python. `ble:` targets use meshtastic-python unless this is set. |
 | `MESHTASTIC_MCP_SDK_CLI` | Path to the SDK CLI the SDK backend runs: its executable jar, or a launcher script. |
 | `MESHTASTIC_MCP_DATA_DIR` | Where leases, device names, snapshots and job state live. Defaults to the platform's user data dir. |

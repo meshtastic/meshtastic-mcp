@@ -45,14 +45,19 @@ from ..schemas import (
     DoctorReport,
     EventsWindow,
     FactoryResetResult,
+    InjectFrameResult,
     InspectResult,
     JobResult,
     LeaseInfo,
     LogsWindow,
+    MarkEventResult,
     NodeEntry,
     PacketsWindow,
     QueryResult,
     RebootResult,
+    RecorderExportResult,
+    RecorderStatus,
+    RecorderSwitchResult,
     SendInputEventResult,
     SendResult,
     SendTextResult,
@@ -60,11 +65,12 @@ from ..schemas import (
     SetConfigResult,
     SetOwnerResult,
     ShutdownResult,
+    SnapshotEntry,
     WaitForResult,
 )
 from ..tool_meta import meta
 from ._app import app
-from ._shared import _capture_dir, _off_loop, _to_markdown_table
+from ._shared import _capture_dir, _off_loop, _to_markdown_table, _with_image
 
 # ---------- Discovery & metadata ------------------------------------------
 
@@ -484,12 +490,12 @@ def config_snapshot(name: str, port: str | None = None) -> ConfigSnapshotResult:
 
 @app.tool()
 @meta("read")
-def config_snapshots_list() -> list[dict[str, Any]]:
+def config_snapshots_list() -> list[SnapshotEntry]:
     """List saved config snapshots with capture time and source port.
 
     Returns `[{name, captured_at, port, path}]`, with `captured_at` in epoch seconds.
     """
-    return config_snapshot_mod.list_snapshots()
+    return cast(list[SnapshotEntry], config_snapshot_mod.list_snapshots())
 
 
 @app.tool()
@@ -773,7 +779,7 @@ async def inject_frame(
     fuzz_seed: int = 1,
     confirm: bool = False,
     port: str | None = None,
-) -> dict[str, Any]:
+) -> InjectFrameResult:
     """Inject a packet into a connected board as if it arrived off the LoRa radio.
 
     Destructive: it forges over-the-air traffic, admin included. Requires confirm=True,
@@ -818,7 +824,7 @@ async def inject_frame(
         ctx, f"inject a forged {mode} frame into {port or 'the default port'}", confirm
     )
     if pending is not None:
-        return cast(dict[str, Any], pending)
+        return cast(InjectFrameResult, pending)
     return await _off_loop(
         lambda: inject_mod.inject_frame(
             mode=mode,
@@ -1159,8 +1165,9 @@ def capture_display(
     always means the panel had timed out (`screen_on_secs` is reported): capture again with
     `wake`. Screens can show mesh-sourced text. See docs/display-mirror.md.
 
-    Returns `{path, bytes, width, height, panel_width, panel_height, scale, format, blank,
-    colorized, screen_on_secs, panel_class, frames, rects}`.
+    Returns the screen as an image, with `{path, bytes, width, height, panel_width,
+    panel_height, scale, format, blank, colorized, screen_on_secs, panel_class, frames, rects}`;
+    `path` is on the server's host.
 
     Args:
         port: Serial port or `tcp://host[:port]`; omit to auto-select the one likely
@@ -1183,7 +1190,8 @@ def capture_display(
     else:
         target = _DISPLAY_CAPTURE_DIR / f"display-{Path(port).name if port else 'default'}.png"
     target.write_bytes(png)
-    return cast(CaptureDisplayResult, {"path": str(target), "bytes": len(png), **result})
+    shown = {"path": str(target), "bytes": len(png), **result}
+    return cast(CaptureDisplayResult, _with_image(png, shown))
 
 
 @app.tool()
@@ -1610,7 +1618,7 @@ def mark_event(
     label: str,
     note: str | None = None,
     data: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+) -> MarkEventResult:
     """Drop a named marker into events.jsonl AND logs.jsonl.
 
     Useful for aligning a timeline around a known stimulus: call before and after a stress
@@ -1625,23 +1633,23 @@ def mark_event(
         note: Optional free text.
         data: Optional JSON object stored with the marker in events.jsonl.
     """
-    return get_recorder().mark_event(label=label, note=note, data=data)
+    return cast(MarkEventResult, get_recorder().mark_event(label=label, note=note, data=data))
 
 
 @app.tool()
 @meta("read")
-def recorder_status() -> dict[str, Any]:
+def recorder_status() -> RecorderStatus:
     """Return recorder runtime info: running, paused, file sizes, last_ts per stream.
 
     Use this to sanity-check that capture is working before you trust a
     `query` or `wait_for` result.
     """
-    return get_recorder().status()
+    return cast(RecorderStatus, get_recorder().status())
 
 
 @app.tool()
 @meta("destructive")
-def recorder_pause(reason: str | None = None) -> dict[str, Any]:
+def recorder_pause(reason: str | None = None) -> RecorderSwitchResult:
     """Pause writes to all four streams; resume with `recorder_resume`.
 
     Pubsub subscriptions stay active, and events are dropped while paused. Use when
@@ -1659,7 +1667,7 @@ def recorder_pause(reason: str | None = None) -> dict[str, Any]:
 
 @app.tool()
 @meta("destructive")
-def recorder_resume() -> dict[str, Any]:
+def recorder_resume() -> RecorderSwitchResult:
     """Resume writes after `recorder_pause`. No-op if already running."""
     get_recorder().resume()
     return {"ok": True, "paused": False}
@@ -1672,7 +1680,7 @@ def recorder_export(
     end: str,
     dest_dir: str,
     streams: list[str] | None = None,
-) -> dict[str, Any]:
+) -> RecorderExportResult:
     """Bundle a slice of the recorder's streams into `dest_dir`.
 
     Writes one uncompressed JSONL per requested stream. Useful for attaching to a bug
@@ -1687,9 +1695,12 @@ def recorder_export(
         dest_dir: The directory to write into; created if missing.
         streams: Any of logs, telemetry, packets, events; omit for all four.
     """
-    return log_query.export(
-        start=start,
-        end=end,
-        dest_dir=dest_dir,
-        streams=streams,
+    return cast(
+        RecorderExportResult,
+        log_query.export(
+            start=start,
+            end=end,
+            dest_dir=dest_dir,
+            streams=streams,
+        ),
     )

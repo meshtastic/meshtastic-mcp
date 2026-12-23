@@ -241,8 +241,13 @@ def test_uhubctl_power_on_never_asks_but_off_does(monkeypatch, server) -> None:
     from meshtastic_mcp import uhubctl
 
     seen_calls: list[str] = []
-    monkeypatch.setattr(uhubctl, "power_on", lambda loc, p: seen_calls.append("on") or {"ok": 1})
-    monkeypatch.setattr(uhubctl, "power_off", lambda loc, p: seen_calls.append("off") or {"ok": 1})
+
+    def switch(action, location, port, **_):
+        seen_calls.append(action)
+        at = {"location": location, "port": port}
+        return {"action": action, **at, "delay_s": None, "duration_s": 0.1}
+
+    monkeypatch.setattr(uhubctl, "_action", switch)
     handler, seen = _answer()
     app = _app_with(server, "uhubctl_power")
     on = {"action": "on", "location": "1-1", "port": 2}

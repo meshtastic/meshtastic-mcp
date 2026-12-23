@@ -45,6 +45,9 @@ LOCK = threading.Lock()
 
 _ctx = threading.local()
 
+on_finish: list[Callable[[str, str, str], None]] = []
+"""Called with `(job_id, kind, status)` on a job's own thread once it has ended."""
+
 PROGRESS_INTERVAL_S = 1.0
 """The least time between two progress notifications to one caller, however chatty the tool."""
 
@@ -231,6 +234,12 @@ def start(
                 if state.get("cancel_requested") and state["status"] == "failed":
                     state["status"] = "cancelled"
                 state["settled"] = True
+                status = state["status"]
+            for listener in list(on_finish):
+                try:
+                    listener(job_id, kind, status)
+                except Exception:
+                    log.exception("a listener for job %s", job_id)
 
     # The job runs in the caller's context, so the lease it was started under goes with it,
     # and that lease is renewed until the job ends: a flash must not outlive its lease.
