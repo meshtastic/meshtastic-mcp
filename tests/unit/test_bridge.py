@@ -225,6 +225,13 @@ def test_the_default_stdio_entry_bridges_to_the_hosts_server(served) -> None:
             skills = {s.frontmatter.name for s in await client.list_skills()}
             assert "meshtastic-device-ops" in skills  # the proxy drops skills by default
 
+            # What a direct client gets: the server's own identity, its instructions, and the
+            # replacement for a retired name.
+            assert client.server_info.name == "meshtastic-mcp"
+            assert "`devices`" in (client.instructions or "")
+            retired = await client.call_tool("device_info", {}, raise_on_error=False)
+            assert retired.is_error and "inspect(" in retired.content[0].text
+
         async with _stdio(served.env, {bridge.STANDALONE_ENV: "1"}) as client:
             assert "replay_start" in {t.name for t in await client.list_tools()}
 

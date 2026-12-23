@@ -14,9 +14,12 @@ tool that replaces it.
   (`<model>-<last four hex>`). `inspect` reads a radio. `configure` writes config, owner and
   channels, reads every change back and keeps a snapshot to restore. `send` sends text,
   positions, waypoints and requests and reports what delivery means. `admin` restarts, powers
-  off, resets, edits the node DB, sets the time and adds contacts. Each takes `node` as a port,
-  a name, `tcp://host` or `ble:<address>`, and `configure` and `admin` take `dest` for remote
+  off, edits the node DB, sets the time and adds contacts, and `reset` wipes settings, the node
+  DB or everything. Each takes `node` as a port,
+  a name, `tcp://host` or `ble:<address>`, and `configure`, `admin` and `reset` take `dest` for remote
   admin over PKI.
+- **Server instructions** - a client learns where to start, how to share a bench and how to follow
+  a job before it loads any tool schema.
 - **A shared bench** - `claim` and `release` lease a radio so other sessions' calls on it are
   refused; a lease follows the board into its bootloader and covers hub power cuts behind it. A
   stdio client on a host with a running `serve` bridges to it, so one server owns the radios.

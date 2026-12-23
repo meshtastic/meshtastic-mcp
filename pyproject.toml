@@ -21,8 +21,8 @@ classifiers = [
 
 # Portable core: works against any connected device (serial or TCP), no firmware checkout.
 dependencies = [
-  "fastmcp>=4.2,<5",
-  "mcp>=2",
+  "fastmcp>=4.2.11,<5",
+  "mcp>=2.4.1",
   "pyserial>=3.5",
   "meshtastic>=2.7.10",
   "platformdirs>=4.0",
@@ -45,10 +45,10 @@ inject = ["cryptography>=42.0"]
 # without it every driving helper falls back to plain adb.
 android-fast = ["uiautomator2>=3.0"]
 # Background MCP tasks (`task=True` tools such as `build`). Without it those tools run inline.
-tasks = ["fastmcp[tasks]>=4.2,<5"]
+tasks = ["fastmcp[tasks]>=4.2.11,<5"]
 # Hardware test harness (pytest + live TUI).
 test = [
-  "fastmcp[tasks]>=4.2,<5",
+  "fastmcp[tasks]>=4.2.11,<5",
   "pytest>=8",
   "pytest-html>=4",
   "pytest-reportlog>=0.4",

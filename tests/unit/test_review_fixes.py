@@ -289,7 +289,7 @@ def test_a_flash_tool_logs_its_job_id_to_the_client(server, monkeypatch) -> None
 
     result = asyncio.run(run())
     job_id = result.structured_content["job_id"]
-    assert any(job_id in m and "flash_poll" in m for m in messages), messages
+    assert any(job_id in m and "job(job_id=" in m for m in messages), messages
 
 
 @pytest.mark.parametrize(

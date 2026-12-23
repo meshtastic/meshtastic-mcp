@@ -29,7 +29,7 @@ REPLACED_BY: dict[str, str] = {
     "send_text": "send(node=..., text=...)",
     "reboot": 'admin(action="reboot")',
     "shutdown": 'admin(action="shutdown")',
-    "factory_reset": 'admin(action="factory_reset") or admin(action="factory_reset_full")',
+    "factory_reset": 'reset(action="factory_reset") or reset(action="factory_reset_full")',
     "esptool_raw": 'vendor(tool="esptool", args=[...])',
     "nrfutil_raw": 'vendor(tool="nrfutil", args=[...])',
     "picotool_raw": 'vendor(tool="picotool", args=[...])',

@@ -257,6 +257,22 @@ def test_a_hardware_tool_reports_esptool_v4_progress(server, scripted, monkeypat
     assert _strictly_rising(seen)
 
 
+def test_a_flash_names_its_job_before_it_waits(
+    server, scripted, firmware_tree, monkeypatch
+) -> None:
+    # A flash outlives a canceled call, so the caller needs the id while the write still runs.
+    monkeypatch.setattr(jobs, "PROGRESS_INTERVAL_S", 0.2, raising=False)
+    scripted(*ESPTOOL_V5_UPLOAD)
+
+    result, seen = _call_with_progress(
+        _app(server, "pio_flash"), "pio_flash", {"env": "heltec-v3", "port": PORT, "confirm": True}
+    )
+
+    job_id = result.structured_content["job_id"]
+    assert f"job(job_id='{job_id}')" in (seen[0][2] or ""), seen
+    assert len(seen) > 1 and _strictly_rising(seen)
+
+
 def test_a_client_without_a_progress_token_gets_a_clean_result(
     server, scripted, firmware_tree, monkeypatch
 ) -> None:

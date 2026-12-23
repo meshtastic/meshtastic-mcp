@@ -846,27 +846,29 @@ async def inject_frame(
 
 
 _ADMIN_GATED = {
-    "reboot": ("restart the radio on {node}", False),
-    "shutdown": (
-        "power off the radio on {node}; it stays off until a button press or power cycle",
-        False,
-    ),
-    "factory_reset": ("reset every setting on {node} to its default", True),
-    "factory_reset_full": ("wipe {node}: settings, node DB, keys and identity", True),
-    "reset_nodedb": ("clear the node DB on {node}", True),
+    "reboot": "restart the radio on {node}",
+    "shutdown": "power off the radio on {node}; it stays off until a button press or power cycle",
+}
+
+_RESETS = {
+    "factory_reset": "reset every setting on {node} to its default",
+    "factory_reset_full": "wipe {node}: settings, node DB, keys and identity",
+    "reset_nodedb": "clear the node DB on {node}",
 }
 
 
+def _admin_target(node: str | None, dest: str | None) -> str:
+    local = node or "the default radio"
+    return f"{dest} via {local}" if dest else local
+
+
 @app.tool()
-@meta("destructive", idempotent=True)
+@meta("destructive", open_world=True)
 async def admin(
     ctx: Context,
     action: Literal[
         "reboot",
         "shutdown",
-        "factory_reset",
-        "factory_reset_full",
-        "reset_nodedb",
         "favorite",
         "unfavorite",
         "ignore",
@@ -885,15 +887,14 @@ async def admin(
     time_s: int | None = None,
     contact_url: str | None = None,
 ) -> AdminResult:
-    """Restart, power off or reset a radio, or edit its node DB.
+    """Restart or power off a radio, or edit its node DB.
 
-    `reboot`, `shutdown`, `factory_reset`, `factory_reset_full` and `reset_nodedb` need
-    `confirm=True` or the user's answer; the three resets are irreversible. `favorite`,
-    `unfavorite`, `ignore`, `unignore` and `remove_node` act on `node_id` in the radio's node
-    DB and need no confirmation. After a restart, `wait_back` waits until the radio answers
-    again: `back` says it did, and `restarted` is read from its uptime. `factory_reset` keeps
-    the identity and keys; `factory_reset_full` replaces them. `set_time` sets the radio's
-    clock; `add_contact` adds a node from its contact URL (`inspect(what="contact_url")`).
+    `reboot` and `shutdown` need `confirm=True` or the user's answer. `favorite`, `unfavorite`,
+    `ignore`, `unignore` and `remove_node` act on `node_id` in the radio's node DB and need no
+    confirmation. After a `reboot`, `wait_back` waits until the radio answers again: `back`
+    says it did, and `restarted` is read from its uptime. `set_time` sets the radio's clock;
+    `add_contact` adds a node from its contact URL (`inspect(what="contact_url")`). `reset`
+    wipes settings or the node DB.
 
     Returns `{target, action, ok, dest?, node_id?, time?, back?, restarted?, uptime_s?, error?}`.
 
@@ -912,19 +913,9 @@ async def admin(
         time_s: For `set_time`, Unix seconds; omit for this host's clock.
         contact_url: For `add_contact`, the contact URL (`https://meshtastic.org/v/#...`).
     """
-    gated = _ADMIN_GATED.get(action)
-    if gated is not None:
-        what, irreversible = gated
-        pending = await confirm_mod.gate(
-            ctx,
-            what.format(
-                node=f"{dest} via {node or 'the default radio'}"
-                if dest
-                else node or "the default radio"
-            ),
-            confirm,
-            irreversible=irreversible,
-        )
+    if action in _ADMIN_GATED:
+        what = _ADMIN_GATED[action].format(node=_admin_target(node, dest))
+        pending = await confirm_mod.gate(ctx, what, confirm)
         if pending is not None:
             return cast(AdminResult, pending)
     try:
@@ -939,6 +930,54 @@ async def admin(
                 min(timeout_s, 55.0),
                 dest,
                 contact_url if action == "add_contact" else time_s,
+            )
+        )
+    except (backends.BackendError, connection.ConnectionError) as exc:
+        raise ToolError(str(exc)) from exc
+    return cast(AdminResult, result)
+
+
+@app.tool()
+@meta("destructive", open_world=True)
+async def reset(
+    ctx: Context,
+    action: Literal["factory_reset", "factory_reset_full", "reset_nodedb"],
+    node: str | None = None,
+    wait_back: bool = True,
+    confirm: bool = False,
+    timeout_s: float = 45.0,
+    dest: str | None = None,
+) -> AdminResult:
+    """Wipe a radio's settings, its node DB, or everything on it. This cannot be undone.
+
+    `factory_reset` returns every setting to its default and keeps the identity and keys;
+    `factory_reset_full` replaces those too; `reset_nodedb` clears the node DB. Always asks
+    the user, unless `MESHTASTIC_MCP_CONFIRM=agent`. Take a `config_snapshot` first. The radio
+    restarts, and `wait_back` waits until it answers again: `back` says it did, and
+    `restarted` is read from its uptime.
+
+    Returns `{target, action, ok, dest?, back?, restarted?, uptime_s?, error?}`.
+
+    Args:
+        action: What to wipe.
+        node: The radio: a device name from `devices`, a serial port or `tcp://host[:port]`;
+            omit for the one attached radio.
+        wait_back: Wait until the radio answers again.
+        confirm: `True` once the user agreed; the server still asks them itself unless
+            `MESHTASTIC_MCP_CONFIRM=agent`.
+        timeout_s: Seconds the whole call may take, the wait included.
+        dest: Another node's id (`!c2c91376`) to act on over the mesh; it must list this
+            radio's public key in its `security.admin_key`. A remote restart is not watched.
+    """
+    what = _RESETS[action].format(node=_admin_target(node, dest))
+    pending = await confirm_mod.gate(ctx, what, confirm, irreversible=True)
+    if pending is not None:
+        return cast(AdminResult, pending)
+    try:
+        backend = backends.for_target(node)
+        result = await _off_loop(
+            lambda: backend.admin(
+                node, action, None, 0, wait_back, min(timeout_s, 55.0), dest, None
             )
         )
     except (backends.BackendError, connection.ConnectionError) as exc:

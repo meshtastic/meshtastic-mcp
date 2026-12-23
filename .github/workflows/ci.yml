@@ -144,7 +144,9 @@ jobs:
       - name: Validate server.json (MCP registry schema)
         run: uvx check-jsonschema --schemafile "$(jq -r '."$schema"' server.json)" server.json
       - name: Validate bundled skills (Agent Skills spec)
-        run: python3 scripts/validate_skills.py
+        run: |
+          uv run --script scripts/validate_skills.py --self-test
+          uv run --script scripts/validate_skills.py
 
   # ---------------------------------------------------------------------------
   # Hardware-free end-to-end tier. Heavy (firmware build + KVM emulator), so it runs on

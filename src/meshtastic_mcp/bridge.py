@@ -27,6 +27,7 @@ from fastmcp.tools import Tool
 from fastmcp.utilities.versions import VersionSpec
 
 from . import toolsets
+from .retired_tools import RetiredToolMiddleware
 
 STANDALONE_ENV = "MESHTASTIC_MCP_STANDALONE"
 
@@ -234,9 +235,14 @@ def run(url: str, token: str, env: Mapping[str, str]) -> int:
     ours = getattr(_version, "__version__", "")
     if theirs and ours and theirs != ours:
         _note(f"bridging to a {theirs} server from a {ours} client; the tools are the server's")
+    # A fastmcp proxy cannot carry the Tasks extension, so `build` and `install` run inline here.
     proxy = create_proxy(
-        StreamableHttpTransport(url, headers=headers), name="meshtastic", skills=True
+        StreamableHttpTransport(url, headers=headers),
+        name="meshtastic",
+        skills=True,
+        identity="upstream",
     )
     proxy.add_transform(ClientFilter(env))
+    proxy.add_middleware(RetiredToolMiddleware())
     proxy.run(show_banner=False)
     return 0

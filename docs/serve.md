@@ -53,7 +53,7 @@ claude mcp add --transport http meshtastic http://<bench-host>:8765/mcp \
 
 ## A client that only speaks stdio
 
-On the bench host, the plain stdio entry finds the running server and bridges to it, so a client registered as `meshtastic-mcp` needs no change. `serve` holds a lock on `serve.lock` in the data dir for its whole life and writes its URL and token-file path to `serve.json` beside it; the stdio entry bridges while the lock is held. It does not bridge when the server took its token from `MESHTASTIC_MCP_TOKEN` rather than a file, since the client could not read it, and says so on stderr. `MESHTASTIC_MCP_STANDALONE=1` makes a client run its own server anyway, which then races the bench's for the radios. Nothing starts a server for you.
+On the bench host, the plain stdio entry finds the running server and bridges to it, so a client registered as `meshtastic-mcp` needs no change. MCP background tasks do not cross the bridge: `build` and `install` run inline there, so add the server over HTTP to use them. `serve` holds a lock on `serve.lock` in the data dir for its whole life and writes its URL and token-file path to `serve.json` beside it; the stdio entry bridges while the lock is held. It does not bridge when the server took its token from `MESHTASTIC_MCP_TOKEN` rather than a file, since the client could not read it, and says so on stderr. `MESHTASTIC_MCP_STANDALONE=1` makes a client run its own server anyway, which then races the bench's for the radios. Nothing starts a server for you.
 
 From another host, bridge explicitly:
 

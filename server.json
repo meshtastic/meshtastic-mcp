@@ -37,7 +37,7 @@
         },
         {
           "name": "MESHTASTIC_MCP_CONFIRM",
-          "description": "Confirmation policy for destructive tools. 'agent' runs a tool called with confirm=True; 'human' asks the user through elicitation before an irreversible tool (factory_reset, erase_and_flash, nrf52_factory_erase, vanity_apply, destructive esptool/nrfutil/picotool calls) even when confirm=True is passed.",
+          "description": "Confirmation policy for destructive tools. 'agent' runs a tool called with confirm=True; 'human' asks the user through elicitation before an irreversible tool (reset, install with erase, nrf52_factory_erase, vanity_apply, destructive vendor calls) even when confirm=True is passed.",
           "isRequired": false,
           "default": "agent",
           "choices": ["agent", "human"]

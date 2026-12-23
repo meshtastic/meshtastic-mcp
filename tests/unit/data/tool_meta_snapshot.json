@@ -1,8 +1,8 @@
 {
  "admin": {
   "destructive": true,
-  "idempotent": true,
-  "open_world": false,
+  "idempotent": false,
+  "open_world": true,
   "port": "device",
   "read_only": false,
   "title": "Admin",
@@ -979,6 +979,15 @@
   "read_only": false,
   "title": "Replay Stop",
   "toolset": "legacy"
+ },
+ "reset": {
+  "destructive": true,
+  "idempotent": false,
+  "open_world": true,
+  "port": "device",
+  "read_only": false,
+  "title": "Reset",
+  "toolset": "core"
  },
  "rf_confirm_tx": {
   "destructive": true,

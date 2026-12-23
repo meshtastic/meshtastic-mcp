@@ -33,6 +33,7 @@ _CORE = frozenset(
         "query",
         "recorder_export",
         "release",
+        "reset",
         "recorder_pause",
         "recorder_resume",
         "recorder_status",

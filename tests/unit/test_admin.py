@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
-"""`admin`: per-action confirmation, node-DB actions, and the wait for a restarted radio."""
+"""`admin` and `reset`: per-action confirmation, node-DB actions, and the wait for a restarted radio."""
 
 from __future__ import annotations
 
@@ -69,8 +69,8 @@ def radio(monkeypatch):
     return r
 
 
-def _run(**kwargs):
-    return asyncio.run(core.admin(None, **kwargs))
+def _run(tool=core.admin, **kwargs):
+    return asyncio.run(tool(None, **kwargs))
 
 
 def test_a_restart_waits_for_the_radio_and_sees_the_new_uptime(radio) -> None:
@@ -93,7 +93,7 @@ def test_a_restarting_action_needs_confirmation(radio, monkeypatch) -> None:
         return {"ok": False, "needs_confirmation": what}
 
     monkeypatch.setattr(confirm, "gate", refuse)
-    result = _run(action="factory_reset_full")
+    result = _run(core.reset, action="factory_reset_full")
     assert result["ok"] is False and radio.calls == []
     assert seen == [("wipe the default radio: settings, node DB, keys and identity", True)]
 
@@ -143,5 +143,14 @@ def test_a_reset_waits_out_the_firmware_restart_timer_before_reconnecting(
 ) -> None:
     slept: list[float] = []
     monkeypatch.setattr(python_admin.time, "sleep", slept.append)
-    _run(action=action, confirm=True, timeout_s=60)
+    _run(core.reset, action=action, confirm=True, timeout_s=60)
     assert sum(slept) >= python_admin.REBOOT_DELAY_S + python_admin.BOOT_S
+
+
+def test_no_client_may_repeat_a_reboot_by_itself() -> None:
+    # A client may resend an idempotent call after a dropped connection.
+    from meshtastic_mcp import tool_meta
+
+    for name in ("admin", "reset"):
+        hints = tool_meta.hints(name)
+        assert hints.idempotent_hint is False and hints.open_world_hint is True, name
