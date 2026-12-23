@@ -238,6 +238,8 @@ def test_the_default_stdio_entry_bridges_to_the_hosts_server(served) -> None:
         async with _stdio(served.env, {"MESHTASTIC_MCP_READ_ONLY": "1"}) as client:
             names = {t.name for t in await client.list_tools()}
             assert "inspect" in names and "claim" not in names and "admin" not in names
+            told = client.instructions or ""
+            assert "`devices`" in told and "`claim`" not in told
 
     asyncio.run(run())
 
