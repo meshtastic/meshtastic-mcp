@@ -45,6 +45,7 @@ from .tools import (  # noqa: F401
     sdk,
 )
 from .tools._app import CAPS, GATED, app
+from .unknown_arguments import UnknownArgumentMiddleware
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +53,7 @@ log = logging.getLogger(__name__)
 app.add_transform(toolsets.ToolsetTransform(os.environ, tool_meta.read_only_names))
 app.add_middleware(CallLogMiddleware())
 app.add_middleware(RetiredToolMiddleware())
+app.add_middleware(UnknownArgumentMiddleware())
 app.add_provider(SkillsDirectoryProvider(Path(__file__).parent / "skills"))
 
 
