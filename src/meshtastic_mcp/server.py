@@ -15,11 +15,13 @@ import itertools
 import logging
 import os
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import anyio
 from fastmcp.exceptions import ToolError
 from fastmcp.server.transforms import GetToolNext, Transform
+from fastmcp.skills.provider import SkillsDirectoryProvider
 from fastmcp.tools import Tool
 from fastmcp.utilities.versions import VersionSpec
 
@@ -49,6 +51,7 @@ log = logging.getLogger(__name__)
 app.add_transform(toolsets.ToolsetTransform(os.environ, tool_meta.read_only_names))
 app.add_middleware(CallLogMiddleware())
 app.add_middleware(RetiredToolMiddleware())
+app.add_provider(SkillsDirectoryProvider(Path(__file__).parent / "skills"))
 
 
 def _start_recorder() -> None:

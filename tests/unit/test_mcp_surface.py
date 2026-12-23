@@ -303,3 +303,22 @@ def test_android_boot_creates_nothing_for_a_name_no_avd_has(server, monkeypatch)
     with pytest.raises(ToolError, match=r"no AVD name contains 'tv'.*medium_phone"):
         asyncio.run(tools_android.android_boot(name_contains="tv"))
     assert started == []
+
+
+def test_every_bundled_skill_is_listed_and_readable(server) -> None:
+    from pathlib import Path
+
+    from fastmcp import Client
+    from fastmcp.skills import SkillsClientExtension
+
+    root = Path(server.__file__).parent / "skills"
+
+    async def fetch() -> tuple[set[str], str]:
+        async with Client(server.app, extensions=[SkillsClientExtension()]) as client:
+            listed = {skill.frontmatter.name for skill in await client.list_skills()}
+            doc = await client.read_resource("skill://meshtastic-e2e/references/harness.md")
+            return listed, doc[0].text
+
+    listed, harness = asyncio.run(fetch())
+    assert listed == {path.parent.name for path in root.glob("*/SKILL.md")}
+    assert harness == (root / "meshtastic-e2e/references/harness.md").read_text(encoding="utf-8")
