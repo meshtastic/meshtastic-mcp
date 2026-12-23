@@ -28,6 +28,7 @@ from fastmcp.utilities.versions import VersionSpec
 from . import backends, capabilities, connection, leases, recorder_query, tool_meta, toolsets
 from . import doctor as doctor_mod
 from .call_log import CallLogMiddleware
+from .instructions import InstructionsMiddleware
 from .recorder import get_recorder
 from .retired_tools import RetiredToolMiddleware
 from .schema_compaction import SchemaCompactionTransform
@@ -52,6 +53,7 @@ log = logging.getLogger(__name__)
 
 app.add_transform(toolsets.ToolsetTransform(os.environ, tool_meta.read_only_names))
 app.add_middleware(CallLogMiddleware())
+app.add_middleware(InstructionsMiddleware())
 app.add_middleware(RetiredToolMiddleware())
 app.add_middleware(UnknownArgumentMiddleware())
 app.add_provider(SkillsDirectoryProvider(Path(__file__).parent / "skills"))

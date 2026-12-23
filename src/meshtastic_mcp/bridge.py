@@ -27,6 +27,7 @@ from fastmcp.tools import Tool
 from fastmcp.utilities.versions import VersionSpec
 
 from . import toolsets
+from .instructions import InstructionsMiddleware
 from .retired_tools import RetiredToolMiddleware
 
 STANDALONE_ENV = "MESHTASTIC_MCP_STANDALONE"
@@ -244,5 +245,6 @@ def run(url: str, token: str, env: Mapping[str, str]) -> int:
     )
     proxy.add_transform(ClientFilter(env))
     proxy.add_middleware(RetiredToolMiddleware())
+    proxy.add_middleware(InstructionsMiddleware())
     proxy.run(show_banner=False)
     return 0

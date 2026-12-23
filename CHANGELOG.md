@@ -19,7 +19,7 @@ tool that replaces it.
   a name, `tcp://host` or `ble:<address>`, and `configure`, `admin` and `reset` take `dest` for remote
   admin over PKI.
 - **Server instructions** - a client learns where to start, how to share a bench and how to follow
-  a job before it loads any tool schema.
+  a job before it loads any tool schema. They name only the tools that caller can see (b0rxx).
 - **Smaller schemas** - optional arguments no longer carry a generated null union, default and
   title, which takes a fifth off the default list's input schemas. CI holds each to 5,000 bytes, where
   Codex starts dropping descriptions (b0rxx).
