@@ -974,11 +974,11 @@ def main(argv=None) -> None:
         from meshtastic_mcp import serve as serve_mod
 
         try:
-            token = serve_mod.load_token()
+            tokens = serve_mod.load_tokens()
         except serve_mod.TokenConfigError as exc:
             raise SystemExit(f"meshtastic-mcp serve: {exc}") from exc
         try:
-            serve_mod.serve(args.host, args.port, token)
+            serve_mod.serve(args.host, args.port, tokens)
         except serve_mod.ServerAlreadyRunning as exc:
             raise SystemExit(f"meshtastic-mcp serve: {exc}") from exc
         raise SystemExit(0)

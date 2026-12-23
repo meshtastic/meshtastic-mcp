@@ -7,8 +7,10 @@ Every tool schema a client loads costs context. `MESHTASTIC_MCP_TOOLSETS` names 
 expose. Unset exposes the device, app, hardware and replay groups; `all` adds the specialist
 groups (firmware, android, apple, rf, sdk, display, tak), and `legacy`, the pre-1.0 names,
 comes only when named. A `-group` entry drops one.
-`MESHTASTIC_MCP_READ_ONLY=1` hides every tool that can change state. A hidden tool is not
-listed and cannot be called.
+`MESHTASTIC_MCP_READ_ONLY=1` hides every tool that can change state. Those two set what the
+server exposes. Over HTTP a caller sees less when its bearer token has scopes, or when it asks
+with `?toolsets=` or `?read_only=1` on the URL; neither shows more. A hidden tool is not listed
+and cannot be called.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Collection, Mapping, Sequence
 
+from fastmcp.server.dependencies import get_access_token, get_http_request
 from fastmcp.server.transforms import GetToolNext, Transform
 from fastmcp.tools import Tool
 from fastmcp.utilities.versions import VersionSpec
@@ -259,7 +262,55 @@ def is_visible(
 
 
 def read_only_requested(env: Mapping[str, str]) -> bool:
-    return env.get(READ_ONLY_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+    return _truthy(env.get(READ_ONLY_ENV))
+
+
+def _truthy(value: str | None) -> bool:
+    return (value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+READ_ONLY_SCOPE = "read_only"
+
+
+def scope_ceiling(scopes: Sequence[str]) -> tuple[frozenset[str], bool]:
+    """The groups a token's scopes allow, and whether they make it read-only.
+
+    `toolset:<name>` allows a group and `toolset:all` every group; with neither, `read_only`
+    alone allows every group. No scopes means no limit. Raises `ToolsetError` for any other
+    scope, so a typo never widens a token.
+    """
+    names = {s.strip().lower() for s in scopes}
+    groups = {s.removeprefix("toolset:") for s in names if s.startswith("toolset:")}
+    other = {s for s in names if not s.startswith("toolset:")} - {READ_ONLY_SCOPE}
+    unknown = groups - known_toolsets() - {"all"}
+    if other or unknown:
+        bad = sorted(other | {f"toolset:{g}" for g in unknown})
+        raise ToolsetError(
+            f"unknown scope(s) {bad}; use '{READ_ONLY_SCOPE}', 'toolset:all' or 'toolset:<name>'"
+            f" with a name from {sorted(known_toolsets())}"
+        )
+    allowed = known_toolsets() if "all" in groups or not groups else frozenset(groups)
+    return allowed, READ_ONLY_SCOPE in names
+
+
+def _token_ceiling() -> tuple[frozenset[str], bool]:
+    token = get_access_token()  # None over stdio
+    return scope_ceiling(token.scopes if token is not None else ())
+
+
+def _url_ceiling() -> tuple[frozenset[str], bool]:
+    """What the client asked to see with `?toolsets=` and `?read_only=1` on the URL."""
+    try:
+        params = get_http_request().query_params
+    except RuntimeError:  # not an HTTP request
+        return known_toolsets(), False
+    asked = params.get("toolsets")
+    try:
+        groups = parse_toolsets(asked) if asked else known_toolsets()
+    except ToolsetError as exc:
+        log.warning("a client's ?toolsets= hides every tool: %s", exc)
+        groups = frozenset()
+    return groups, _truthy(params.get("read_only"))
 
 
 class ToolsetTransform(Transform):
@@ -278,15 +329,21 @@ class ToolsetTransform(Transform):
     def active(self) -> bool:
         return self._toolsets != known_toolsets() or self._read_only
 
-    def _visible(self, name: str) -> bool:
-        return is_visible(name, self._toolsets, self._read_only, self._read_only_names())
+    def scope(self) -> tuple[frozenset[str], bool]:
+        """`(groups, read_only)` for the current caller: the server's, narrowed twice."""
+        groups, read_only = self._toolsets, self._read_only
+        for allowed, only_reads in (_token_ceiling(), _url_ceiling()):
+            groups, read_only = groups & allowed, read_only or only_reads
+        return groups, read_only
 
     async def list_tools(self, tools: Sequence[Tool]) -> Sequence[Tool]:
-        return [t for t in tools if self._visible(t.name)]
+        groups, read_only = self.scope()
+        reads = self._read_only_names()
+        return [t for t in tools if is_visible(t.name, groups, read_only, reads)]
 
     async def get_tool(
         self, name: str, call_next: GetToolNext, *, version: VersionSpec | None = None
     ) -> Tool | None:
-        if not self._visible(name):
+        if not is_visible(name, *self.scope(), self._read_only_names()):
             return None
         return await call_next(name, version=version)

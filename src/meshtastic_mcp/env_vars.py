@@ -111,6 +111,17 @@ ENV_VARS: tuple[EnvVar, ...] = (
         "A file holding the `serve` token, read when `MESHTASTIC_MCP_TOKEN` is unset.",
     ),
     EnvVar(
+        "MESHTASTIC_MCP_TOKENS_FILE",
+        "Shared bench",
+        "A `0600` JSON file of more `serve` tokens, each limited to its scopes."
+        " See [serve.md](serve.md#scoped-tokens).",
+    ),
+    EnvVar(
+        "MESHTASTIC_MCP_TOKENS",
+        "Shared bench",
+        "The same JSON inline, read before `MESHTASTIC_MCP_TOKENS_FILE`.",
+    ),
+    EnvVar(
         "MESHTASTIC_WORKSPACE",
         "Shared bench",
         "A workspace holding a `meshtastic-mcp` checkout; `doctor` compares the running"

@@ -233,3 +233,61 @@ def test_a_retired_group_warns_instead_of_stopping_the_server(name, caplog) -> N
 
 def test_naming_only_a_retired_group_exposes_nothing() -> None:
     assert toolsets.parse_toolsets("discord") == frozenset()
+
+
+@pytest.fixture
+def as_caller(monkeypatch):
+    """Make the transform see an HTTP request with these token scopes and URL parameters."""
+    from types import SimpleNamespace
+
+    def _as(scopes=(), **params) -> None:
+        monkeypatch.setattr(
+            toolsets, "get_access_token", lambda: SimpleNamespace(scopes=list(scopes))
+        )
+        monkeypatch.setattr(
+            toolsets, "get_http_request", lambda: SimpleNamespace(query_params=params)
+        )
+
+    return _as
+
+
+@pytest.mark.parametrize(
+    ("scopes", "params", "want"),
+    [
+        ([], {}, ({"core", "app"}, False)),
+        (["read_only"], {}, ({"core", "app"}, True)),
+        (["toolset:core"], {}, ({"core"}, False)),
+        (["toolset:all"], {}, ({"core", "app"}, False)),
+        # Neither a scope nor the URL shows a group the server does not expose.
+        (["toolset:core", "toolset:hardware"], {}, ({"core"}, False)),
+        ([], {"toolsets": "all"}, ({"core", "app"}, False)),
+        # Nor does the URL undo a scope.
+        (["read_only", "toolset:core"], {"toolsets": "all", "read_only": "0"}, ({"core"}, True)),
+        ([], {"toolsets": "app", "read_only": "1"}, ({"app"}, True)),
+        ([], {"toolsets": "nonsense"}, (set(), False)),
+    ],
+)
+def test_a_callers_scopes_and_url_only_ever_narrow(as_caller, scopes, params, want) -> None:
+    as_caller(scopes, **params)
+    transform = toolsets.ToolsetTransform({toolsets.TOOLSETS_ENV: "core,app"}, lambda: ())
+    assert transform.scope() == want
+
+
+def test_a_scoped_caller_cannot_call_what_it_cannot_list(server, as_caller) -> None:
+    from fastmcp import Client
+
+    as_caller(["read_only", "toolset:core"])
+
+    async def run():
+        async with Client(server.app) as client:
+            names = {t.name for t in await client.list_tools()}
+            refused = [
+                await client.call_tool(name, args, raise_on_error=False)
+                for name, args in (("admin", {"action": "reboot"}), ("sim_status", {}))
+            ]
+            return names, refused, client.instructions or ""
+
+    names, refused, told = asyncio.run(run())
+    assert names and names <= _CORE & server.tool_meta.read_only_names()
+    assert all(r.is_error and "Unknown tool" in r.content[0].text for r in refused)
+    assert "`devices`" in told and "`admin`" not in told

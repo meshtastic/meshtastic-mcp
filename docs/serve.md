@@ -11,6 +11,25 @@ Every request needs `Authorization: Bearer <token>`. There is no anonymous mode:
 
 The token is a shared secret over plain HTTP, so bind to a trusted LAN or a VPN interface. `--host` takes one address (default `127.0.0.1`) and the server listens only there, so a client on the same machine uses that address too.
 
+## Scoped tokens
+
+`MESHTASTIC_MCP_TOKENS_FILE` names a `0600` JSON file of further tokens, each limited to the tools its scopes allow:
+
+```json
+[
+  { "token": "<32+ characters>", "client_id": "observer", "scopes": ["read_only"] },
+  { "token": "<32+ characters>", "client_id": "app-tests", "scopes": ["toolset:core", "toolset:app"] }
+]
+```
+
+- `toolset:<name>` allows one [toolset](toolsets.md) and `toolset:all` every one the server exposes. `read_only` leaves only the tools that change nothing; alone, it covers every toolset.
+- Scopes only narrow. A token never reaches a tool that the server's own `MESHTASTIC_MCP_TOOLSETS` or `MESHTASTIC_MCP_READ_ONLY` hides.
+- A tool outside a token's scopes is neither listed nor callable, and the server's instructions leave it out. Scopes cover tools only: resources and prompts, which change nothing, stay readable.
+- `client_id` is the name the call log shows. An entry without one, without scopes, or with a scope the server does not know stops the server from starting.
+- Keep `MESHTASTIC_MCP_TOKEN_FILE` set beside it. That token has no limit, and it is the one stdio clients on the bench host bridge with; without it they start their own server.
+
+A client can narrow its own view further with `?toolsets=core,app` or `?read_only=1` on the URL.
+
 ## Running it as a service
 
 A systemd user unit keeps the server up across reboots. It needs the environment a stdio client would have set, because capability gates read it at startup: the firmware and Android roots, `ANDROID_HOME`, and a `PATH` that finds `pio`, `adb` and `uhubctl` (include `/usr/sbin`). Save it as `~/.config/systemd/user/meshtastic-mcp.service`.
@@ -42,7 +61,7 @@ Capabilities are detected once, at startup. A server that starts before a prereq
 
 ## Confirmations over HTTP
 
-Each HTTP client declares its own capabilities, so a client that supports elicitation gets the confirmation prompt wherever it chooses to show it. Nothing proves a person answered, so over HTTP the prompt is not a human gate, and anyone holding the token can run every tool the server exposes. See [safety.md](safety.md#the-confirmation-gate).
+Each HTTP client declares its own capabilities, so a client that supports elicitation gets the confirmation prompt wherever it chooses to show it. Nothing proves a person answered, so over HTTP the prompt is not a human gate, and anyone holding a token can run every tool it reaches; give a client that needs less a [scoped token](#scoped-tokens). See [safety.md](safety.md#the-confirmation-gate).
 
 ## Pointing a client at it
 

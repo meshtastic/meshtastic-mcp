@@ -25,6 +25,8 @@ tool that replaces it.
   Codex starts dropping descriptions (b0rxx).
 - **Unknown arguments** - a call that misspells an argument is refused with the names the tool takes
   (b0rxx).
+- **Scoped tokens** - `MESHTASTIC_MCP_TOKENS_FILE` gives `serve` more tokens, each limited to some
+  toolsets or to read-only tools, and `?toolsets=` or `?read_only=1` narrows one client (b0rxx).
 - **A shared bench** - `claim` and `release` lease a radio so other sessions' calls on it are
   refused; a lease follows the board into its bootloader and covers hub power cuts behind it. A
   stdio client on a host with a running `serve` bridges to it, so one server owns the radios.

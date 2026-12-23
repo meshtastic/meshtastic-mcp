@@ -1,6 +1,6 @@
 # Trimming the tool list
 
-Every tool a client loads costs context. Two environment variables shrink what the server advertises. A hidden tool is not listed and cannot be called.
+Every tool a client loads costs context. Two environment variables shrink what the server advertises, and over HTTP a [scoped token](serve.md#scoped-tokens) or `?toolsets=` and `?read_only=1` on the URL shrink it for one client. A hidden tool is not listed and cannot be called.
 
 | Variable | Effect |
 | --- | --- |
