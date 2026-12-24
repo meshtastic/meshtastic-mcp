@@ -18,11 +18,11 @@ A failed step becomes an observation, never a silent abort: the report is writte
 ```bash
 gh auth login                       # the report posts via your gh keyring auth
 ./scripts/install-launchd.sh        # LaunchAgent: KeepAlive + RunAtLoad + supervisor
-./scripts/install-menubar.sh        # optional menu-bar start/stop/status ([menubar] extra)
-open http://127.0.0.1:8765          # Nightly tab: enable, set time, set report repo
+./scripts/install-menubar.sh        # optional menu-bar start/stop/status (the menubar group)
+open http://127.0.0.1:8766          # Nightly tab: enable, set time, set report repo
 ```
 
-The menu-bar controller (`meshtastic-mcp-menubar`) drives the same `com.meshtastic.fleetsuite` agent. Stop unloads the agent, since a plain kill would be respawned by `KeepAlive`.
+The menu-bar controller (`python -m meshtastic_mcp.menubar`) drives the same `com.meshtastic.fleetsuite` agent. Stop unloads the agent, since a plain kill would be respawned by `KeepAlive`.
 
 The LaunchAgent runs `scripts/fleetsuite-supervisor.sh`, which wraps `fleetsuite.sh --browser` with crash-loop rollback: three consecutive starts dying within 60 s roll the checkout back to the last sha that ran 120 s or more, and reinstall it. `--browser` mode is required under launchd because the desktop window cannot be restarted by signal.
 
@@ -32,11 +32,16 @@ The plist sets:
 |---|---|---|
 | `MESHTASTIC_MCP_NIGHTLY_FW_DIR` | `~/.meshtastic_mcp/nightly-firmware` | the checkout the nightly may hard-reset |
 | `MESHTASTIC_FIRMWARE_ROOT` | same path | builds and bakes compile what the nightly pulled |
-| `FLEETSUITE_EXTRAS` | `web,ui,test` | camera and OCR deps for soak snapshots, and pytest for the bench runner |
-| `FLEETSUITE_HOST` | `127.0.0.1` | web bind address; `0.0.0.0` exposes the UI on the LAN with no auth (`FLEETSUITE_HOST=0.0.0.0 ./scripts/install-launchd.sh`) |
+| `FLEETSUITE_EXTRAS` | `web,ui,test` | the `web` group, camera and OCR deps for soak snapshots, and pytest for the bench runner |
+| `FLEETSUITE_HOST` | `127.0.0.1` | web bind address; `0.0.0.0` exposes the UI on the LAN, behind the token below |
+| `MESHTASTIC_MCP_TOKEN_FILE` | empty | the bench token, required when `FLEETSUITE_HOST` is not loopback; set both when running `install-launchd.sh` |
 | `PATH` | homebrew and platformio | launchd jobs get a bare PATH |
 
 Optional: `MESHTASTIC_MCP_SOURCE_ROOT` (mcp checkout, default this repo) and `MESHTASTIC_MCP_ARTIFACT_DIR` (build cache). See [configuration.md](configuration.md).
+
+A deployment uses the pip venv `scripts/fleetsuite.sh` creates: the nightly's self-update runs `pip`, which a `uv sync` venv does not have.
+
+An install from before 1.0 that set `FLEETSUITE_HOST` serves on `127.0.0.1` until you rerun `install-launchd.sh` with a token file.
 
 ## Prerequisites
 

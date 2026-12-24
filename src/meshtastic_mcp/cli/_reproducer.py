@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Reproducer bundle builder for ``meshtastic-mcp-test-tui``.
+"""Reproducer bundle builder for ``python -m meshtastic_mcp.cli.test_tui``.
 
 When the operator presses ``x`` on a failed test leaf, we package the
 minimum viable failure context into a tarball under
@@ -106,7 +106,7 @@ def _readme(ctx: ReproContext) -> str:
     t = time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime())
     return f"""# Reproducer bundle
 
-Exported by `meshtastic-mcp-test-tui` on {t}.
+Exported by `python -m meshtastic_mcp.cli.test_tui` on {t}.
 
 ## Failing test
 

@@ -10,6 +10,7 @@ names, calls `device_info` and would otherwise get only `Unknown tool`. The name
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from fastmcp.exceptions import NotFoundError, ToolError
@@ -118,9 +119,10 @@ def pointer(name: str) -> str | None:
         )
     group = toolsets.toolset_of(name)
     if group in toolsets.OPT_IN and group != toolsets.LEGACY:
+        value = toolsets.setting_with(group, os.environ)
         return (
             f"{name} is in the {group!r} toolset, which this server leaves out by default. "
-            f"Set {toolsets.TOOLSETS_ENV}=all (or add {group}) on the server and restart it."
+            f"Set {toolsets.TOOLSETS_ENV}={value} on the server and restart it."
         )
     if name.startswith("discord_"):
         return (

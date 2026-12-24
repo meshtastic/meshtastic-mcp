@@ -4,8 +4,8 @@
 """Trim the advertised tool list to the groups a session needs.
 
 Every tool schema a client loads costs context. `MESHTASTIC_MCP_TOOLSETS` names the groups to
-expose. Unset exposes the device, app, hardware and replay groups; `all` adds the specialist
-groups (firmware, android, apple, rf, sdk, display, tak), and `legacy`, the pre-1.0 names,
+expose. Unset exposes the device, app and replay groups; `all` adds the specialist
+groups (hardware, firmware, android, apple, rf, sdk, display, tak), and `legacy`, the pre-1.0 names,
 comes only when named. A `-group` entry drops one.
 `MESHTASTIC_MCP_READ_ONLY=1` hides every tool that can change a device or write a
 file, and keeps `claim` and `release`. Those two set what the
@@ -168,7 +168,9 @@ _PREFIXES: dict[str, tuple[str, ...]] = {
 
 # Groups the default leaves out. `all` adds every one but `legacy`, which only naming it adds.
 LEGACY = "legacy"
-OPT_IN = frozenset({LEGACY, "firmware", "android", "apple", "rf", "sdk", "display", "tak"})
+OPT_IN = frozenset(
+    {LEGACY, "hardware", "firmware", "android", "apple", "rf", "sdk", "display", "tak"}
+)
 
 
 log = logging.getLogger(__name__)
@@ -222,6 +224,11 @@ def known_toolsets() -> frozenset[str]:
 
 def default_toolsets() -> frozenset[str]:
     return known_toolsets() - OPT_IN
+
+
+def setting_with(group: str, env: Mapping[str, str]) -> str:
+    """The `MESHTASTIC_MCP_TOOLSETS` value that keeps what `env` exposes and adds `group`."""
+    return ",".join(sorted(parse_toolsets(env.get(TOOLSETS_ENV)) | {group}))
 
 
 def parse_toolsets(value: str | None) -> frozenset[str]:

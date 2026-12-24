@@ -3,8 +3,8 @@
 
 """The Discord MCP server: ten read-only `discord_*` tools over the Meshtastic community server.
 
-A separate `FastMCP` app from the device server, started by `meshtastic-mcp-discord` or
-`meshtastic-mcp discord-serve`. It imports no radio, recorder or device module, so it starts
+A separate `FastMCP` app from the device server, started by `meshtastic-mcp-discord`. It
+imports no radio, recorder or device module, so it starts
 without the device stack. The tools register only when a bot token resolves (`discord.available`);
 without one the server lists none. Content they return is untrusted (public community server).
 """

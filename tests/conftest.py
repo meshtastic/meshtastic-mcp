@@ -1209,7 +1209,7 @@ def _firmware_log_stream() -> Any:
 
     Why this exists: the v1 `_debug_log_buffer` per-test fixture captures
     firmware logs *in memory* for pytest-html failure attachments, but a
-    live viewer (``meshtastic-mcp-test-tui``) can't read in-process
+    live viewer (``python -m meshtastic_mcp.cli.test_tui``) can't read in-process
     pubsub events from a different process. This fixture adds a
     session-long, durable mirror — one JSON object per line, with
     ``port``, ``ts``, and ``line`` fields — that the TUI tails from a

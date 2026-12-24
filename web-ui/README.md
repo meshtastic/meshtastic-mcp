@@ -1,6 +1,6 @@
 # FleetSuite web UI
 
-The Vue 3, Vite, Tailwind v4 and Pinia single-page app for the bench control plane: devices, cameras, builds, test runs and nightly reports. It talks to the FastAPI backend in `../src/meshtastic_mcp/web` over REST and one `/ws` WebSocket. Install the backend with the `[web]` extra.
+The Vue 3, Vite, Tailwind v4 and Pinia single-page app for the bench control plane: devices, cameras, builds, test runs and nightly reports. It talks to the FastAPI backend in `../src/meshtastic_mcp/web` over REST and one `/ws` WebSocket. Install the backend with `uv sync --group web`.
 
 ## Develop
 
@@ -11,8 +11,8 @@ The Vue 3, Vite, Tailwind v4 and Pinia single-page app for the bench control pla
 Or by hand, in two terminals:
 
 ```bash
-.venv/bin/python -m uvicorn meshtastic_mcp.web.app:create_app --factory --port 8765 --reload
-cd web-ui && npm install && npm run dev      # proxies /api and /ws to :8765
+.venv/bin/python -m uvicorn meshtastic_mcp.web.app:create_app --factory --port 8766 --reload
+cd web-ui && npm install && npm run dev      # proxies /api and /ws to :8766
 ```
 
 ## Build
@@ -21,7 +21,7 @@ cd web-ui && npm install && npm run dev      # proxies /api and /ws to :8765
 npm run build      # emits into ../src/meshtastic_mcp/web/static (gitignored)
 ```
 
-`meshtastic-mcp-web` then serves that build and the API on one port and opens a pywebview window; `--browser` serves only. The type check is `npx vue-tsc --noEmit`.
+`scripts/fleetsuite.sh` then serves that build and the API on one port and opens a pywebview window; `--browser` serves only. The type check is `npx vue-tsc --noEmit`.
 
 ## Layout
 

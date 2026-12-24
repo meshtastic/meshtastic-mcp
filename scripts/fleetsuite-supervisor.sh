@@ -48,7 +48,8 @@ if [[ $failures -ge $MAX_CRASHES && -n $last_good && -n $sha && $last_good != "$
 		if git -C "$ROOT" reset --hard "$last_good"; then
 			PY="$ROOT/.venv/bin/python"
 			if [[ -x $PY ]]; then
-				"$PY" -m pip install --quiet -e "${ROOT}[web]" || true
+				"$PY" -m pip install --quiet -e "$ROOT" --group "$ROOT/pyproject.toml:web" ||
+					"$PY" -m pip install --quiet -e "$ROOT" || true
 			fi
 			echo 0 >"$FAIL_FILE"
 			sha="$last_good"
@@ -58,18 +59,27 @@ if [[ $failures -ge $MAX_CRASHES && -n $last_good && -n $sha && $last_good != "$
 	fi
 fi
 
-# Sweep orphans from a previous incarnation BEFORE spawning ours. The console
-# script is a wrapper (Python.app shim on macOS): a SIGTERM delivered to the
+# Sweep orphans from a previous incarnation BEFORE spawning ours. The venv's
+# python is a wrapper (Python.app shim on macOS): a SIGTERM delivered to the
 # wrapper does not always reach the real server process, which then survives a
 # launchctl kickstart/bootout as a PPID-1 orphan STILL HOLDING the serial
 # ports. Two readers on one tty split the byte stream and corrupt every
 # meshtastic handshake ("multiple access on port", protobuf 'Wire format was
 # corrupt', soak-preflight connect timeouts). Kill by full path so only THIS
 # deployment's server matches — never a dev copy running elsewhere.
-if pkill -f "$ROOT/.venv/bin/meshtastic-mcp-web" 2>/dev/null; then
+# The second name is how a checkout from before 1.0 started it.
+SERVER="$ROOT/(scripts/fleetsuite-web.py|\.venv/bin/meshtastic-mcp-web)"
+if pkill -f "$SERVER" 2>/dev/null; then
 	note "swept lingering server process(es) from a previous incarnation"
 	sleep 2
-	pkill -9 -f "$ROOT/.venv/bin/meshtastic-mcp-web" 2>/dev/null || true
+	pkill -9 -f "$SERVER" 2>/dev/null || true
+fi
+
+# A menu-bar agent installed before 1.0 names a command the package no longer has.
+MENUBAR="$HOME/Library/LaunchAgents/com.meshtastic.fleetsuite.menubar.plist"
+if grep -q "bin/meshtastic-mcp-menubar" "$MENUBAR" 2>/dev/null; then
+	note "reinstalling the menu-bar agent"
+	"$ROOT/scripts/install-menubar.sh" || note "could not; run scripts/install-menubar.sh"
 fi
 
 start=$(date +%s)

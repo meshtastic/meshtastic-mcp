@@ -33,10 +33,10 @@ if [[ ! -x "$PY" ]]; then
 	exit 1
 fi
 
-# Ensure the entry point + rumps are present in the venv.
-if [[ ! -x "$ROOT/.venv/bin/meshtastic-mcp-menubar" ]]; then
-	echo "installing the [menubar] extra (rumps)…"
-	"$PY" -m pip install --quiet -e "$ROOT[menubar]"
+if ! "$PY" -c "import rumps, meshtastic_mcp" >/dev/null 2>&1; then
+	echo "installing the menubar dependency group (rumps)…"
+	"$PY" -m pip install --quiet --upgrade pip
+	"$PY" -m pip install --quiet -e "$ROOT" --group "$ROOT/pyproject.toml:menubar"
 fi
 
 mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"

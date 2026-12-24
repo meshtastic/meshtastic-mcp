@@ -1973,9 +1973,6 @@ events = [
 inject = [
     { name = "cryptography" },
 ]
-menubar = [
-    { name = "rumps", marker = "sys_platform == 'darwin'" },
-]
 sdr = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -2013,6 +2010,14 @@ ui-min = [
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "opencv-python-headless" },
 ]
+
+[package.dev-dependencies]
+menubar = [
+    { name = "rumps", marker = "sys_platform == 'darwin'" },
+]
+tak = [
+    { name = "meshtastic-tak" },
+]
 web = [
     { name = "aiosqlite" },
     { name = "fastapi" },
@@ -2021,20 +2026,13 @@ web = [
     { name = "uvicorn", extra = ["standard"] },
 ]
 
-[package.dev-dependencies]
-tak = [
-    { name = "meshtastic-tak" },
-]
-
 [package.metadata]
 requires-dist = [
-    { name = "aiosqlite", marker = "extra == 'web'", specifier = ">=0.19" },
     { name = "coverage", extras = ["toml"], marker = "extra == 'test'", specifier = ">=7" },
     { name = "cryptography", marker = "extra == 'inject'", specifier = ">=42.0" },
     { name = "duckdb", specifier = ">=1.4" },
     { name = "easyocr", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'ui'", specifier = ">=1.7" },
     { name = "faker", marker = "extra == 'sim'", specifier = ">=20" },
-    { name = "fastapi", marker = "extra == 'web'", specifier = ">=0.110" },
     { name = "fastmcp", specifier = ">=4.2.11,<5" },
     { name = "fastmcp", extras = ["events"], marker = "extra == 'events'", specifier = ">=4.2.11,<5" },
     { name = "fastmcp", extras = ["events", "tasks"], marker = "extra == 'test'", specifier = ">=4.2.11,<5" },
@@ -2061,21 +2059,25 @@ requires-dist = [
     { name = "pytest-reportlog", marker = "extra == 'test'", specifier = ">=0.4" },
     { name = "pytest-timeout", marker = "extra == 'test'", specifier = ">=2.3" },
     { name = "pytz" },
-    { name = "pywebview", marker = "extra == 'web'", specifier = ">=5.0" },
     { name = "pyyaml", marker = "extra == 'test'", specifier = ">=6" },
-    { name = "requests", marker = "extra == 'web'", specifier = ">=2.31" },
     { name = "rich-pixels", marker = "extra == 'ui'", specifier = ">=3.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
-    { name = "rumps", marker = "sys_platform == 'darwin' and extra == 'menubar'", specifier = ">=0.4" },
     { name = "textual", marker = "extra == 'test'", specifier = ">=0.50" },
     { name = "typing-extensions", marker = "python_full_version < '3.12'", specifier = ">=4.12" },
     { name = "uiautomator2", marker = "extra == 'android-fast'", specifier = ">=3.0" },
-    { name = "uvicorn", extras = ["standard"], marker = "extra == 'web'", specifier = ">=0.27" },
 ]
-provides-extras = ["android-fast", "dev", "events", "inject", "menubar", "sdr", "sim", "tasks", "test", "ui", "ui-min", "web"]
+provides-extras = ["android-fast", "dev", "events", "inject", "sdr", "sim", "tasks", "test", "ui", "ui-min"]
 
 [package.metadata.requires-dev]
+menubar = [{ name = "rumps", marker = "sys_platform == 'darwin'", specifier = ">=0.4" }]
 tak = [{ name = "meshtastic-tak", git = "https://github.com/meshtastic/TAKPacket-SDK.git?subdirectory=python" }]
+web = [
+    { name = "aiosqlite", specifier = ">=0.19" },
+    { name = "fastapi", specifier = ">=0.110" },
+    { name = "pywebview", specifier = ">=5.0" },
+    { name = "requests", specifier = ">=2.31" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.27" },
+]
 
 [[package]]
 name = "meshtastic-tak"

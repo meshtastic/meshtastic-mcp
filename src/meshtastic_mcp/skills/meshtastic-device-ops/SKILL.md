@@ -12,7 +12,7 @@ Each tool's own description and schema list its parameters and results (the full
 
 - `doctor` (or the `meshtastic://doctor` resource) reports what is installed, what is missing and the command to fix it. Call it when a tool fails on a missing prerequisite.
 - `meshtastic://capabilities` lists the active capability groups.
-- `MESHTASTIC_MCP_TOOLSETS` and `MESHTASTIC_MCP_READ_ONLY` decide which tools exist ([docs/toolsets.md](https://github.com/meshtastic/meshtastic-mcp/blob/master/docs/toolsets.md)). A tool that is not listed cannot be called: ask the user to widen the setting instead of working around it. `build`, `push_fake_nodedb` and `userprefs_*` are in `firmware`; `capture_display`, `drive_display_start` and `send_input_event` in `display`; `vanity_*` in `rf`; `android_docs_*` in `android`. Each of those groups is opt-in.
+- `MESHTASTIC_MCP_TOOLSETS` and `MESHTASTIC_MCP_READ_ONLY` decide which tools exist ([docs/toolsets.md](https://github.com/meshtastic/meshtastic-mcp/blob/master/docs/toolsets.md)). A tool that is not listed cannot be called: ask the user to widen the setting instead of working around it. `install`, `vendor`, `nrf52_*`, `serial_open` and `uhubctl_*` are in `hardware`; `build`, `push_fake_nodedb` and `userprefs_*` are in `firmware`; `capture_display`, `drive_display_start` and `send_input_event` in `display`; `vanity_*` in `rf`; `android_docs_*` in `android`. Each of those groups is opt-in.
 
 ## Connect
 

@@ -396,11 +396,16 @@ def self_update(
     rc, out, _err = runner([git, "rev-parse", "HEAD"], root, 10.0)
     sha_after = out.strip() if rc == 0 else None
 
-    rc, _out, err = runner([py, "-m", "pip", "install", "-e", f"{root}[web]"], root, PIP_TIMEOUT)
+    # `--group` needs pip 25.1.
+    runner([py, "-m", "pip", "install", "--upgrade", "pip"], root, PIP_TIMEOUT)
+    install = [py, "-m", "pip", "install", "-e", str(root), "--group", f"{root}/pyproject.toml:web"]
+    rc, _out, err = runner(install, root, PIP_TIMEOUT)
     if rc != 0:
         # Roll back so the running (old) code and the checkout agree again.
         runner([git, "reset", "--hard", sha_before], root, RESET_TIMEOUT)
-        runner([py, "-m", "pip", "install", "-e", f"{root}[web]"], root, PIP_TIMEOUT)
+        rc, _out, _err = runner(install, root, PIP_TIMEOUT)
+        if rc != 0:  # a checkout older than the `web` group
+            runner([py, "-m", "pip", "install", "-e", str(root)], root, PIP_TIMEOUT)
         return SelfUpdateResult(
             ok=False,
             sha_before=sha_before,

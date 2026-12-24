@@ -21,6 +21,7 @@ Exposed as the `doctor` MCP tool (`server.py`) and the `meshtastic-mcp doctor` C
 from __future__ import annotations
 
 import functools
+import importlib.util
 import json
 import os
 import platform
@@ -1471,8 +1472,8 @@ def run() -> DoctorReport:
             "meshtastic-org-knowledge skill — repo/issue/PR/release queries via gh CLI",
             _pkg("brew install gh", "apt install gh  # or: https://cli.github.com"),
         ),
-        # nightly-report (FleetSuite nightly bake → GitHub issue delivery)
-        _gh_auth_check(),
+        # nightly-report (FleetSuite nightly bake → GitHub issue delivery); not in the wheel
+        *([_gh_auth_check()] if importlib.util.find_spec("meshtastic_mcp.web") else []),
         # sdr capability (RF compliance oracle)
         _sdr_check(),
         # power_meter capability (ImmersionRC PA-calibration bench)

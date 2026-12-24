@@ -63,8 +63,8 @@ export MESHTASTIC_FIRMWARE_ROOT=~/meshtastic/firmware
 pytest tests/ --hub-profile=my-bench.yaml --html=report.html   # first run bakes (flashes); slow
 pytest tests/ --hub-profile=my-bench.yaml --assume-baked       # skip the bake once provisioned
 
-meshtastic-mcp-web --browser        # FleetSuite, Tests tab
-meshtastic-mcp-test-tui
+./scripts/fleetsuite.sh --browser   # FleetSuite, Tests tab
+uv run --extra test python -m meshtastic_mcp.cli.test_tui
 ```
 
 `run-tests.sh` needs no profile. It handshakes each board to resolve its `hw_model` and env, which is safe on any bench, but only a profile's hub-slot pinning enables per-slot power-cycle recovery.
@@ -86,12 +86,11 @@ meshtastic-mcp-test-tui
 FleetSuite is a local web UI for a multi-board bench: a live device registry (discovery plus firmware, hardware model and region enrichment), a build queue with flashing, an escalating recovery ladder (reboot, USB power-cycle, bootloader, reflash), per-device camera streams for screen assertions, the tiered test runner, serial monitors and optional Datadog log and metric shipping. Its unattended overnight pipeline is in [nightly.md](nightly.md).
 
 ```bash
-uv tool install 'meshtastic-mcp[web]'
-meshtastic-mcp-web              # desktop window at http://127.0.0.1:8765
-meshtastic-mcp-web --browser    # serve only, headless or to open yourself
+./scripts/fleetsuite.sh              # desktop window at http://127.0.0.1:8766
+./scripts/fleetsuite.sh --browser    # serve only, headless or to open yourself
 ```
 
-It binds to `127.0.0.1` by default, and its destructive actions (reflash, factory reset) ask for confirmation. While it runs, FleetSuite owns the bench's serial ports through its monitors and enrichment; pause it or use its own controls rather than pointing a second tool at the same ports. Its test runner suspends the monitors for the length of a run. From a source checkout, `./scripts/fleetsuite.sh` bootstraps the venv, the npm packages and the SPA build, and `./scripts/web-dev.sh` runs the backend with the Vite dev server. Set `MESHTASTIC_FIRMWARE_ROOT` to enable builds, reflash recovery and exact env resolution; without it FleetSuite still discovers, enriches and drives devices.
+It runs from a checkout and is not in the published package; the script bootstraps the venv, the npm packages and the SPA build. It binds to `127.0.0.1` by default, where any user of the host can drive it, and its destructive actions (reflash, factory reset) ask for confirmation. `FLEETSUITE_HOST=0.0.0.0` with `MESHTASTIC_MCP_TOKEN_FILE` set opens it to the LAN: a browser asks for a password, which is the bench token, and any user name works. Without a token it refuses to start there. The token crosses the network unencrypted, as it does with `serve`. A page from another site can never drive it. While it runs, FleetSuite owns the bench's serial ports through its monitors and enrichment; pause it or use its own controls rather than pointing a second tool at the same ports. Its test runner suspends the monitors for the length of a run. `./scripts/web-dev.sh` runs the backend with the Vite dev server. Set `MESHTASTIC_FIRMWARE_ROOT` to enable builds, reflash recovery and exact env resolution; without it FleetSuite still discovers, enriches and drives devices.
 
 ## The hardware test suite
 

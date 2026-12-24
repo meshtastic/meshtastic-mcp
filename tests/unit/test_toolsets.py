@@ -89,7 +89,7 @@ def test_core_is_exactly_the_portable_device_set() -> None:
 
 
 def test_unset_is_the_focused_default_and_all_adds_the_specialist_groups() -> None:
-    assert toolsets.parse_toolsets(None) == {"core", "app", "hardware", "replay"}
+    assert toolsets.parse_toolsets(None) == {"core", "app", "replay"}
     assert toolsets.parse_toolsets("") == toolsets.parse_toolsets(None)
     assert toolsets.parse_toolsets("ALL") == toolsets.known_toolsets() - {"legacy"}
 
@@ -106,7 +106,7 @@ def test_legacy_comes_only_when_named() -> None:
 
 
 def test_a_minus_entry_drops_a_group() -> None:
-    assert toolsets.parse_toolsets("-hardware") == toolsets.default_toolsets() - {"hardware"}
+    assert toolsets.parse_toolsets("-replay") == toolsets.default_toolsets() - {"replay"}
     assert toolsets.parse_toolsets("all,-android") == toolsets.known_toolsets() - {
         "legacy",
         "android",
