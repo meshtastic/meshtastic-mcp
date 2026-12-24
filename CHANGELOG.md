@@ -34,6 +34,8 @@ tool that replaces it.
   identified it.
 - **Pictures** - `capture_screen` and `capture_display` return the screen as an image the model can
   see. `capture_screen` no longer returns `image_base64`, and with no camera it returns no image.
+- **Discord attachments** - `discord_attachments` shows the pictures on a message and the text of
+  its log files.
 - **Result schemas** - every tool in the default list names the fields it returns.
 - **Events (experimental)** - with the `[events]` extra, `MESHTASTIC_MCP_EVENTS=1` pushes
   `node.offline`, `message.received` and `job.finished` to clients that subscribe over HTTP.

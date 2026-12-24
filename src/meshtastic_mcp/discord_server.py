@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""The Discord MCP server: ten read-only `discord_*` tools over the Meshtastic community server.
+"""The Discord MCP server: eleven read-only `discord_*` tools over the Meshtastic community server.
 
 A separate `FastMCP` app from the device server, started by `meshtastic-mcp-discord`. It
 imports no radio, recorder or device module, so it starts
@@ -12,10 +12,13 @@ without one the server lists none. Content they return is untrusted (public comm
 from __future__ import annotations
 
 import inspect
+import json
 from typing import Any
 
 from fastmcp import FastMCP
-from mcp.types import ToolAnnotations
+from fastmcp.tools import ToolResult
+from fastmcp.utilities.types import Image
+from mcp.types import TextContent, ToolAnnotations
 
 from . import __version__ as _pkg_version
 from . import discord as discord_mod
@@ -62,6 +65,16 @@ def _discord() -> discord_mod.Client:
 
 
 _DISCORD_CLIENT: discord_mod.Client | None = None
+
+
+def _message_ref(message: str, channel: str | None) -> tuple[str, str]:
+    """`(channel, message id)` from a jump link, or from a bare id and its channel."""
+    if "/channels/" in message:
+        _, cid, mid = discord_mod.parse_jump_link(message)
+        return cid, mid
+    if not channel:
+        raise ValueError("channel is required when `message` is a bare id")
+    return channel, message
 
 
 def _trust_doc(fn):
@@ -227,13 +240,34 @@ def discord_context(
         before: Messages to include before the anchor.
         after: Messages to include after the anchor.
     """
-    if "/channels/" in message:
-        _, cid, mid = discord_mod.parse_jump_link(message)
-    else:
-        if not channel:
-            raise ValueError("channel is required when `message` is a bare id")
-        cid, mid = channel, message
+    cid, mid = _message_ref(message, channel)
     return _discord().context(cid, mid, before=before, after=after)
+
+
+@_tool()
+@_trust_doc
+def discord_attachments(message: str, channel: str | None = None) -> ToolResult:
+    """See the files on one message: pictures as images, text files and logs as text.
+
+    The other tools give only file names, so call this when a message has `attachments` that
+    matter, such as a screenshot of a bug. Videos and other files are described, not fetched.
+
+    Returns the message with `attachments: [{filename, content_type, size, description}]`, each
+    with `image` (its position among the pictures), `text` and `truncated`, or `skipped`.
+
+    Args:
+        message: A jump link (`https://discord.com/channels/g/c/m`), or a message id with
+            `channel`.
+        channel: Channel name or id; required when `message` is a bare id.
+    """
+    cid, mid = _message_ref(message, channel)
+    result, images = _discord().attachments(cid, mid)
+    pictures = [
+        Image(data=data, format=mime.removeprefix("image/")).to_image_content()
+        for mime, data in images
+    ]
+    text = TextContent(type="text", text=json.dumps(result, ensure_ascii=False))
+    return ToolResult(content=[text, *pictures], structured_content=result)
 
 
 @_tool()

@@ -55,6 +55,11 @@ PAGE_MAX = 100  # GET /channels/{id}/messages hard cap
 SEARCH_MAX = 25  # GET /guilds/{id}/messages/search hard cap
 SEARCH_OFFSET_MAX = 9975
 _DISCORD_EPOCH_MS = 1420070400000
+ATTACHMENT_HOSTS = frozenset({"cdn.discordapp.com", "media.discordapp.net"})
+IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
+IMAGE_EDGE_MAX = 1568  # longest side requested from Discord's image proxy
+IMAGE_BYTES_MAX = 5_000_000
+TEXT_BYTES_MAX = 50_000
 # Channel types we surface. GUILD_FORUM/GUILD_MEDIA hold only threads (posts).
 _KINDS = {
     0: "text",
@@ -273,6 +278,30 @@ def _http(method: str, path: str, query: dict[str, Any] | None = None) -> Any:
     raise DiscordError(f"discord {method} {path}: still rate-limited / indexing after retries")
 
 
+def _fetch_file(url: str, cap: int) -> bytes:
+    """Up to ``cap + 1`` bytes of an attachment. The CDN link is signed, so no bot token is sent."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or parts.hostname not in ATTACHMENT_HOSTS:
+        raise DiscordError(f"attachment is not on a Discord host: {parts.hostname}")
+    req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.read(cap + 1)
+    except urllib.error.URLError as exc:
+        raise DiscordError(f"discord attachment unavailable: {exc.reason}") from exc
+
+
+def _scaled_url(a: dict[str, Any]) -> str:
+    """The proxy link for an image, asking Discord to shrink one larger than ``IMAGE_EDGE_MAX``."""
+    w, h = int(a.get("width") or 0), int(a.get("height") or 0)
+    url = a.get("proxy_url") or a.get("url", "")
+    if max(w, h) <= IMAGE_EDGE_MAX:
+        return url
+    k = IMAGE_EDGE_MAX / max(w, h)
+    size = urllib.parse.urlencode({"width": max(1, round(w * k)), "height": max(1, round(h * k))})
+    return url.rstrip("&") + ("&" if "?" in url else "?") + size
+
+
 def _retry_after(body: str) -> float:
     try:
         return float(json.loads(body).get("retry_after", 1.0))
@@ -332,8 +361,14 @@ def _record_bucket(path: str, headers: Any) -> None:
 class Client:
     """Thin read-only REST client. ``transport`` is injectable for tests."""
 
-    def __init__(self, transport: Transport | None = None, guild_id: str | None = None):
+    def __init__(
+        self,
+        transport: Transport | None = None,
+        guild_id: str | None = None,
+        fetch: Callable[[str, int], bytes] | None = None,
+    ):
         self._t: Transport = transport or _http
+        self._fetch: Callable[[str, int], bytes] = fetch or _fetch_file
         self._guild = guild_id or os.environ.get(GUILD_ENV, "").strip() or None
         self._channels: list[dict[str, Any]] | None = None
         self._roles: dict[str, dict[str, Any]] | None = None
@@ -733,6 +768,44 @@ class Client:
             "anchor_id": message_id,
             "messages": page,
         }
+
+    def attachments(
+        self, channel: str, message_id: str
+    ) -> tuple[dict[str, Any], list[tuple[str, bytes]]]:
+        """A message with its files: ``(message, [(mime type, image bytes)])``.
+
+        Images come back as bytes and text files as ``text`` on their entry; any other file, or one
+        over the size cap, is described with a ``skipped`` reason.
+        """
+        cid = self.resolve_channel(channel)
+        raw = self._t("GET", f"/channels/{cid}/messages/{message_id}", None) or {}
+        files: list[dict[str, Any]] = []
+        images: list[tuple[str, bytes]] = []
+        for a in raw.get("attachments") or []:
+            mime = (a.get("content_type") or "").split(";")[0].strip().lower()
+            entry = {
+                "filename": a.get("filename", ""),
+                "content_type": mime,
+                "size": int(a.get("size") or 0),
+                "description": a.get("description") or "",
+            }
+            files.append(entry)
+            is_image = mime in IMAGE_TYPES
+            if not is_image and not mime.startswith("text/"):
+                entry["skipped"] = "not an image or text file"
+                continue
+            cap = IMAGE_BYTES_MAX if is_image else TEXT_BYTES_MAX
+            data = self._fetch(_scaled_url(a) if is_image else a.get("url", ""), cap)
+            if not is_image:
+                entry["text"] = data[:cap].decode("utf-8", "replace")
+                entry["truncated"] = len(data) > cap
+            elif len(data) > cap:
+                entry["skipped"] = f"image over {cap} bytes"
+            else:
+                entry["image"] = len(images)
+                images.append((mime, data))
+        msg = self._enrich([self._slim(raw, cid)])[0]
+        return {**msg, "attachments": files}, images
 
     def pins(self, channel: str, limit: int = 50) -> list[dict[str, Any]]:
         cid = self.resolve_channel(channel)
