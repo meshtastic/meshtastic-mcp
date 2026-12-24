@@ -5,12 +5,11 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from pathlib import Path
 from typing import Any
 
 import pytest
-from fastmcp.exceptions import ToolError
+from fastmcp.exceptions import ResourceError, ToolError
 
 from meshtastic_mcp import leases
 
@@ -140,5 +139,6 @@ def test_the_device_resources_refuse_a_leased_radio(server, monkeypatch) -> None
     )
     leases.claim(MINE, holder="eval run")
     for resource in (server._resource_device_info, server._resource_device_nodes):
-        assert "leased to eval run" in json.loads(resource())["error"]
+        with pytest.raises(ResourceError, match="leased to eval run"):
+            resource()
     assert reads == []

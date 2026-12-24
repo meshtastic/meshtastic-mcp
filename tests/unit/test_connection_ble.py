@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -98,4 +99,6 @@ def test_wait_for_finds_a_row_recorded_over_ble(ble, tmp_path, monkeypatch) -> N
         row = {"ts": time.time(), "port": interface_label(iface)["port"], "id": 7}
     (recorder.base_dir / "packets.jsonl").write_text(json.dumps(row) + "\n")
     for node in ("ble:Meshtastic_18c5", f"ble:{ADDRESS}", "ble:heltec-v3-aa13"):
-        assert core.wait_for("packets", node=node, since="-1m", timeout_s=1)["matched"], node
+        assert asyncio.run(core.wait_for("packets", node=node, since="-1m", timeout_s=1))[
+            "matched"
+        ], node

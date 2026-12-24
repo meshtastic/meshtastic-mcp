@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import fnmatch
+import json
 import os
 import re
 import tempfile
@@ -15,6 +16,8 @@ from typing import Any, Literal, cast
 
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
+from fastmcp.tools import ToolResult
+from mcp.types import TextContent
 
 from .. import (
     backends,
@@ -184,7 +187,7 @@ def serial_close(session_id: str) -> SerialCloseResult:
 
 @app.tool()
 @meta("read", open_world=True)
-def capture_screen(role: str | None = None, ocr: bool = True) -> CaptureScreenResult:
+def capture_screen(role: str | None = None, ocr: bool = True) -> ToolResult:
     """Grab a frame from the USB webcam pointed at the device screen.
 
     Returns the frame as an image, with `{backend, bytes, ocr_backend?, ocr_text?}`. Requires
@@ -206,14 +209,15 @@ def capture_screen(role: str | None = None, ocr: bool = True) -> CaptureScreenRe
         cam.close()
 
     if isinstance(cam, camera_mod.NullBackend):
-        return {"backend": cam.name, "bytes": 0}
+        text = json.dumps({"backend": cam.name, "bytes": 0})
+        return ToolResult(content=[TextContent(type="text", text=text)])
     result: CaptureScreenResult = {"backend": cam.name, "bytes": len(png)}
     if ocr:
         from .. import ocr as ocr_mod
 
         result["ocr_backend"] = ocr_mod.backend_name()
         result["ocr_text"] = ocr_mod.ocr_text(png)
-    return cast(CaptureScreenResult, _with_image(png, result))
+    return _with_image(png, result)
 
 
 # ---------- USB power control (uhubctl) -----------------------------------

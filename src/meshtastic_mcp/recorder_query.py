@@ -12,6 +12,7 @@ directory, no COPY, ATTACH, INSTALL or settings changes.
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -160,6 +161,36 @@ def _jsonable(value: Any) -> Any:
     return str(value)
 
 
+class Cancel:
+    """Set from the event loop when a caller gives up; stops the query or wait on its thread."""
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+        self._lock = threading.Lock()
+        self._hook: Callable[[], None] | None = None
+
+    def set(self) -> None:
+        with self._lock:
+            self._event.set()
+            hook = self._hook
+        if hook is not None:
+            hook()
+
+    def is_set(self) -> bool:
+        return self._event.is_set()
+
+    def wait(self, timeout: float) -> bool:
+        return self._event.wait(timeout)
+
+    def attach(self, hook: Callable[[], None] | None) -> None:
+        """Call `hook` on `set`, at once if that already happened; `None` detaches."""
+        with self._lock:
+            self._hook = hook
+            fire = hook is not None and self._event.is_set()
+        if fire and hook is not None:
+            hook()
+
+
 def run(
     sql: str,
     *,
@@ -167,6 +198,7 @@ def run(
     max_rows: int = DEFAULT_MAX_ROWS,
     timeout_s: float = DEFAULT_TIMEOUT_S,
     since: float | None = None,
+    cancel: Cancel | None = None,
 ) -> dict[str, Any]:
     """Run one read-only SELECT over the recorder views at `base`.
 
@@ -205,9 +237,13 @@ def run(
         timer = threading.Timer(timeout_s, con.interrupt)
         timer.start()
         try:
+            if cancel is not None:
+                cancel.attach(con.interrupt)
             cur = con.execute(sql)
             fetched = cur.fetchmany(max_rows + 1)
         except duckdb.InterruptException as exc:
+            if cancel is not None and cancel.is_set():
+                raise QueryError("the query was canceled") from exc
             msg = f"query exceeded {timeout_s:g}s; narrow it with a WHERE on ts"
             raise QueryError(msg) from exc
         except duckdb.Error as exc:
@@ -218,6 +254,8 @@ def run(
             raise QueryError(f"{exc}{hint}") from exc
         finally:
             timer.cancel()
+            if cancel is not None:
+                cancel.attach(None)
         columns = [d[0] for d in cur.description or []]
     finally:
         con.close()
@@ -240,6 +278,7 @@ def wait_for(
     timeout_s: float = 30.0,
     max_rows: int = 20,
     poll_s: float = 0.5,
+    cancel: Cancel | None = None,
 ) -> dict[str, Any]:
     """Poll `stream` until a row at or after `since` matches `where`, or `timeout_s` passes.
 
@@ -257,7 +296,7 @@ def wait_for(
     sql = f"SELECT * FROM {stream} WHERE {' AND '.join(clauses)} ORDER BY ts"
     start = time.monotonic()
     while True:
-        out = run(sql, base=base, max_rows=max_rows, since=since)
+        out = run(sql, base=base, max_rows=max_rows, since=since, cancel=cancel)
         waited = round(time.monotonic() - start, 2)
         if out["rows"] or waited >= timeout_s:
             return {
@@ -266,4 +305,8 @@ def wait_for(
                 "columns": out["columns"],
                 "waited_s": waited,
             }
-        time.sleep(min(poll_s, max(0.0, timeout_s - waited)))
+        pause = min(poll_s, max(0.0, timeout_s - waited))
+        if cancel is None:
+            time.sleep(pause)
+        elif cancel.wait(pause):
+            raise QueryError("the wait was canceled")

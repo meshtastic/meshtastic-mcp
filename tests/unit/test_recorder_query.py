@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import json
 from pathlib import Path
@@ -164,6 +165,6 @@ def test_tool_raises_tool_error_on_a_rejected_statement(base: Path, monkeypatch)
     from meshtastic_mcp.tools import core
 
     monkeypatch.setattr(core, "get_recorder", lambda: type("R", (), {"base_dir": base})())
-    assert core.query("SELECT count(*) FROM telemetry")["rows"] == [[3]]
+    assert asyncio.run(core.query("SELECT count(*) FROM telemetry"))["rows"] == [[3]]
     with pytest.raises(ToolError, match="SELECT"):
-        core.query("DELETE FROM telemetry")
+        asyncio.run(core.query("DELETE FROM telemetry"))

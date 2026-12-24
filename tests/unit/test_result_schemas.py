@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -131,8 +132,8 @@ def test_a_camera_frame_is_a_picture_not_text(server, monkeypatch) -> None:
     monkeypatch.setenv("MESHTASTIC_MCP_TOOLSETS", "all")
     result = asyncio.run(server.app.local_provider.get_tool("capture_screen")).fn(ocr=False)
     assert _pictures(result) == [frame]
-    assert result.structured_content["backend"] == "webcam"
-    assert "image_base64" not in result.structured_content
+    assert result.structured_content is None
+    assert json.loads(result.content[0].text) == {"backend": "webcam", "bytes": len(frame)}
 
 
 def test_no_camera_means_no_picture_and_no_ocr(server, monkeypatch) -> None:
@@ -143,4 +144,4 @@ def test_no_camera_means_no_picture_and_no_ocr(server, monkeypatch) -> None:
     monkeypatch.setattr(ocr, "ocr_text", lambda png: pytest.fail("ran OCR on no frame"))
     result = _call(server, "capture_screen")
     assert _pictures(result) == []
-    assert result.structured_content["backend"] == "null"
+    assert json.loads(result.content[0].text)["backend"] == "null"

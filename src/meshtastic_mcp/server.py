@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import anyio
-from fastmcp.exceptions import ToolError
+from fastmcp.exceptions import NotFoundError, ResourceError, ToolError
 from fastmcp.server.dependencies import get_context
 from fastmcp.server.transforms import GetToolNext, Transform
 from fastmcp.skills.provider import SkillsDirectoryProvider
@@ -342,7 +342,7 @@ def _resource_device_info() -> str:
         read = backends.for_target(None).read(None, ["summary"], None, "brief", 8.0)
         return json.dumps(read.get("summary") or read, indent=2, default=str)
     except Exception as exc:
-        return json.dumps({"error": str(exc)}, indent=2)
+        raise ResourceError(str(exc)) from exc
 
 
 @app.resource(
@@ -359,7 +359,7 @@ def _resource_device_nodes() -> str:
         read = backends.for_target(None).read(None, ["nodes"], None, "brief", 8.0)
         return json.dumps(read.get("nodes") or read, indent=2, default=str)
     except Exception as exc:
-        return json.dumps({"error": str(exc)}, indent=2)
+        raise ResourceError(str(exc)) from exc
 
 
 @app.resource(
@@ -376,7 +376,7 @@ def _resource_e2e_loop(loop: str) -> str:
     path = (base / name).resolve()
     if not path.is_file() or base.resolve() not in path.parents:
         avail = sorted(p.stem for p in base.glob("*.md"))
-        return f"unknown loop {loop!r}. available: {', '.join(avail)}"
+        raise NotFoundError(f"unknown loop {loop!r}. available: {', '.join(avail)}")
     return path.read_text(encoding="utf-8")
 
 
