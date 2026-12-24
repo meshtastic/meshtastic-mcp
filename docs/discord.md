@@ -9,6 +9,7 @@ The device server (`meshtastic-mcp`) lists no `discord_*` tool, and the Discord 
 | `discord_search` | What the community said about X: Discord's server-side index over full history, filtered by channel, author, mentions, `has`, date, pinned; `offset` pages |
 | `discord_mentions` | Messages @-mentioning the operator |
 | `discord_context` | The conversation around one message (a search hit or a jump link), oldest first |
+| `discord_attachments` | The files on one message: pictures as images, text files and logs as text; videos and other files are only described |
 | `discord_read` | Chronological history of a channel or thread; `after=<ISO>` for "since Monday" |
 | `discord_thread` | A whole thread or forum post, bounded by `limit` with a `truncated` flag |
 | `discord_forum_posts` | Posts in a forum channel (active and archived) with their tags |
@@ -24,6 +25,7 @@ discord_search("OTAFIX", since="2026-08-01")  # whole server
 discord_search(channel="#android", author="me", has="link")  # my posts with links
 discord_mentions(since="2026-08-20")  # what is waiting on me
 discord_context("https://discord.com/channels/g/c/m", 5, 10)  # around a hit
+discord_attachments("https://discord.com/channels/g/c/m")  # see its screenshots
 discord_read("#firmware", after="2026-08-18T00:00:00Z")  # since Monday
 discord_forum_posts("help-forum", tag="Android", limit=20)  # open tickets
 discord_thread("<post id>")  # one in full, bounded

@@ -632,6 +632,80 @@ def test_http_retries_a_real_429_and_logs_it(monkeypatch, caplog) -> None:
     assert "/channels/10/messages" in caplog.text
 
 
+# -- attachments -------------------------------------------------------------
+
+
+def _attachment(name: str, mime: str, **extra: Any) -> dict[str, Any]:
+    url = f"https://cdn.discordapp.com/attachments/1/2/{name}?ex=1&hm=2&"
+    proxy = url.replace("cdn.discordapp.com", "media.discordapp.net")
+    base = {"filename": name, "content_type": mime, "size": 9, "url": url, "proxy_url": proxy}
+    return {**base, **extra}
+
+
+def _client_with_files(files: list[dict[str, Any]], bodies: dict[str, bytes]):
+    fake, fetched = FakeTransport(), []
+
+    def transport(method: str, path: str, query: dict[str, Any] | None) -> Any:
+        if path == "/channels/10/messages/1000":
+            return {**_msg(0, "cut off"), "attachments": files}
+        return fake(method, path, query)
+
+    def fetch(url: str, cap: int) -> bytes:
+        fetched.append(url)
+        return next(body for name, body in bodies.items() if name in url)[: cap + 1]
+
+    return discord.Client(transport, GUILD, fetch), fetched
+
+
+def test_attachments_returns_images_and_log_text_and_only_describes_a_video() -> None:
+    client, fetched = _client_with_files(
+        [
+            _attachment("clip.mp4", "video/mp4"),
+            _attachment("shot.png", "image/png", width=1080, height=1400),
+            _attachment("app.log", "text/plain; charset=utf-8"),
+        ],
+        {"shot.png": b"PNG", "app.log": b"boom"},
+    )
+    msg, images = client.attachments("10", "1000")
+    clip, shot, log = msg["attachments"]
+    assert images == [("image/png", b"PNG")] and shot["image"] == 0
+    assert log["text"] == "boom" and log["truncated"] is False
+    assert "skipped" in clip and not any("clip.mp4" in u for u in fetched)
+    assert msg["content"] == "cut off" and msg["trust"] == "community"
+
+
+def test_attachments_asks_discord_to_shrink_a_large_image() -> None:
+    client, fetched = _client_with_files(
+        [_attachment("tall.png", "image/png", width=1080, height=3136)], {"tall.png": b"PNG"}
+    )
+    client.attachments("10", "1000")
+    assert fetched[0].startswith("https://media.discordapp.net/")
+    assert fetched[0].endswith("?ex=1&hm=2&width=540&height=1568")
+
+
+def test_attachments_leaves_out_an_image_over_the_cap(monkeypatch) -> None:
+    monkeypatch.setattr(discord, "IMAGE_BYTES_MAX", 4)
+    client, _ = _client_with_files([_attachment("big.png", "image/png")], {"big.png": b"12345"})
+    msg, images = client.attachments("10", "1000")
+    assert images == [] and "skipped" in msg["attachments"][0]
+
+
+def test_fetching_a_file_sends_no_bot_token_and_stays_on_discord_hosts(monkeypatch) -> None:
+    seen = []
+
+    def fake_urlopen(req, timeout):
+        seen.append(req)
+        return io.BytesIO(b"data")
+
+    monkeypatch.setenv(discord.TOKEN_ENV, "secret")
+    monkeypatch.setattr(discord.urllib.request, "urlopen", fake_urlopen)
+    assert discord._fetch_file("https://cdn.discordapp.com/a.png", 10) == b"data"
+    assert not seen[0].has_header("Authorization")
+    with pytest.raises(discord.DiscordError):
+        discord._fetch_file("https://example.com/a.png", 10)
+    assert len(seen) == 1
+
+
 # -- server surface ----------------------------------------------------------
 
 TOOLS = {
@@ -641,6 +715,7 @@ TOOLS = {
     "discord_mentions",
     "discord_read",
     "discord_context",
+    "discord_attachments",
     "discord_thread",
     "discord_forum_posts",
     "discord_pins",
