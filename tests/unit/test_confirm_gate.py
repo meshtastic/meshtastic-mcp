@@ -97,6 +97,19 @@ def test_answering_false_refuses_and_does_not_reboot(reboots) -> None:
     assert calls == []
 
 
+def test_an_answer_that_leaves_the_box_out_refuses(reboots) -> None:
+    calls, server = reboots
+    forms: list[dict] = []
+
+    async def handler(message, response_type, params, context):
+        forms.append(params.requested_schema)
+        return ElicitResult(action="accept", content={})
+
+    assert _call(server, {}, handler).is_error is True
+    assert calls == []
+    assert "confirm" in forms[0]["properties"] and "confirm" not in forms[0].get("required", [])
+
+
 @pytest.mark.parametrize(
     ("action", "value", "rebooted"), [("accept", True, True), ("decline", True, False)]
 )

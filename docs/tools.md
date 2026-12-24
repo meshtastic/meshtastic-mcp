@@ -10,24 +10,23 @@ named.
 
 ### `admin`
 
-Destructive, idempotent.
+Destructive, open world.
 
-Restart, power off or reset a radio, or edit its node DB.
+Restart or power off a radio, or edit its node DB.
 
-`reboot`, `shutdown`, `factory_reset`, `factory_reset_full` and `reset_nodedb` need
-`confirm=True` or the user's answer; the three resets are irreversible. `favorite`,
-`unfavorite`, `ignore`, `unignore` and `remove_node` act on `node_id` in the radio's node
-DB and need no confirmation. After a restart, `wait_back` waits until the radio answers
-again: `back` says it did, and `restarted` is read from its uptime. `factory_reset` keeps
-the identity and keys; `factory_reset_full` replaces them. `set_time` sets the radio's
-clock; `add_contact` adds a node from its contact URL (`inspect(what="contact_url")`).
+`reboot` and `shutdown` need `confirm=True` or the user's answer. `favorite`, `unfavorite`,
+`ignore`, `unignore` and `remove_node` act on `node_id` in the radio's node DB and need no
+confirmation. After a `reboot`, `wait_back` waits until the radio answers again: `back`
+says it did, and `restarted` is read from its uptime. `set_time` sets the radio's clock;
+`add_contact` adds a node from its contact URL (`inspect(what="contact_url")`). `reset`
+wipes settings or the node DB.
 
 Returns `{target, action, ok, dest?, node_id?, time?, back?, restarted?, uptime_s?, error?}`.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
 | `lease` | string | `null` | The handle from `claim` while you hold this device; omit for a device nobody has claimed. |
-| `action` | `reboot` \| `shutdown` \| `factory_reset` \| `factory_reset_full` \| `reset_nodedb` \| `favorite` \| `unfavorite` \| `ignore` \| `unignore` \| `remove_node` \| `set_time` \| `add_contact` | required | What to do. |
+| `action` | `reboot` \| `shutdown` \| `favorite` \| `unfavorite` \| `ignore` \| `unignore` \| `remove_node` \| `set_time` \| `add_contact` | required | What to do. |
 | `node` | string | `null` | The radio: a device name from `devices`, a serial port or `tcp://host[:port]`; omit for the one attached radio. |
 | `node_id` | string \| integer | `null` | The node in this radio's DB that a node-DB action names (`!c2c91376`). |
 | `seconds` | integer | `3` | Delay before a `reboot` or `shutdown`. |
@@ -337,6 +336,30 @@ Give back a device taken with `claim`. Returns the lease that ended, without its
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
 | `lease` | string | required | The handle `claim` returned. |
+
+### `reset`
+
+Destructive, open world.
+
+Wipe a radio's settings, its node DB, or everything on it. This cannot be undone.
+
+`factory_reset` returns every setting to its default and keeps the identity and keys;
+`factory_reset_full` replaces those too; `reset_nodedb` clears the node DB. Always asks
+the user, unless `MESHTASTIC_MCP_CONFIRM=agent`. Take a `config_snapshot` first. The radio
+restarts, and `wait_back` waits until it answers again: `back` says it did, and
+`restarted` is read from its uptime.
+
+Returns `{target, action, ok, dest?, back?, restarted?, uptime_s?, error?}`.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `lease` | string | `null` | The handle from `claim` while you hold this device; omit for a device nobody has claimed. |
+| `action` | `factory_reset` \| `factory_reset_full` \| `reset_nodedb` | required | What to wipe. |
+| `node` | string | `null` | The radio: a device name from `devices`, a serial port or `tcp://host[:port]`; omit for the one attached radio. |
+| `wait_back` | boolean | `true` | Wait until the radio answers again. |
+| `confirm` | boolean | `false` | `True` once the user agreed; the server still asks them itself unless `MESHTASTIC_MCP_CONFIRM=agent`. |
+| `timeout_s` | number | `45.0` | Seconds the whole call may take, the wait included. |
+| `dest` | string | `null` | Another node's id (`!c2c91376`) to act on over the mesh; it must list this radio's public key in its `security.admin_key`. A remote restart is not watched. |
 
 ### `send`
 

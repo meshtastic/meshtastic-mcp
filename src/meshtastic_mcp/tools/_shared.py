@@ -125,24 +125,25 @@ async def _run_job(
     kind: str,
     label: str,
     fn: Callable[[], dict[str, Any]],
-    poll_tool: str | None = "flash_poll",
 ) -> dict[str, Any]:
     """Run a blocking flash function as a tracked job, surfacing its failure as a tool error.
 
-    The job id goes to the client as a log message before the wait: a flash cannot be canceled,
-    so a caller whose task is canceled needs the id to follow the write with `poll_tool`. The
+    The job id goes to the client in a progress message before the wait: a flash cannot be
+    canceled, so a caller whose task is canceled needs the id to follow the write with `job`.
+    The log message says the same to a client that asked for logs but not for progress. The
     job's progress goes to the client while it waits.
     """
 
     async def _announce(job_id: str) -> None:
-        follow = f", and {poll_tool}(job_id='{job_id}') follows it" if poll_tool else ""
-        try:
-            await ctx.info(
-                f"{kind} job {job_id} started for {label}; it keeps running if this call is "
-                f"canceled{follow}"
-            )
-        except Exception as exc:  # a client or task with no log channel still gets the result
-            log.debug("could not announce job %s: %s", job_id, exc)
+        message = (
+            f"{kind} job {job_id} started for {label}; it keeps running if this call is "
+            f"canceled, and job(job_id='{job_id}') follows it"
+        )
+        for send in (lambda: ctx.report_progress(0, None, message), lambda: ctx.info(message)):
+            try:
+                await send()
+            except Exception as exc:  # a client or task with no such channel gets the result
+                log.debug("could not announce job %s: %s", job_id, exc)
 
     try:
         result = await jobs.run_sync(

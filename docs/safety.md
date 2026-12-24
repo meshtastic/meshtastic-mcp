@@ -18,8 +18,8 @@ The gate runs before the tool takes a port lock or starts a job. An answer count
 
 ### Which actions are gated
 
-- Asks for: `admin` reboot, shutdown and resets, `install`, `inject_frame`, `pa_sweep`, `uhubctl_power` (`off` only), `uhubctl_cycle`, `push_fake_nodedb` (`target="hardware"` only), `nrf52_enter_uf2`, `nrf52_eject_uf2`.
-- Irreversible, so the human is asked even with `confirm=True`: the `admin` factory resets, `install` with `erase=True`, a bootloader update, a `.zip` or a `.bin`, `vanity_apply`, `atak_fleet_down` with `delete_clones=True`, `nrf52_factory_erase`, and every `vendor` call outside the read-only list.
+- Asks for: `admin` reboot and shutdown, `install`, `inject_frame`, `pa_sweep`, `uhubctl_power` (`off` only), `uhubctl_cycle`, `push_fake_nodedb` (`target="hardware"` only), `nrf52_enter_uf2`, `nrf52_eject_uf2`.
+- Irreversible, so the human is asked even with `confirm=True`: `reset`, `install` with `erase=True`, a bootloader update, a `.zip` or a `.bin`, `vanity_apply`, `atak_fleet_down` with `delete_clones=True`, `nrf52_factory_erase`, and every `vendor` call outside the read-only list.
 
 `vendor` looks at its subcommand first. `vendor(tool="esptool", args=["flash_id"])` never asks; `vendor(tool="esptool", args=["erase_flash"])` does. Only a short list of read-only subcommands runs without asking (esptool `chip_id`, `flash_id`, `read_mac` and the like, nrfutil `version` and `device list`, picotool `info`); any subcommand the list does not name asks, and counts as irreversible.
 
@@ -71,7 +71,7 @@ Tools that start long work return a `job_id` at once: `build` and `install` when
 
 `build` and `install` start a job and wait for it in the same call. Their result carries the `job_id`, and a failure is a tool error with the tail of the output.
 
-Before it waits, each flash tool logs a line to the client naming its job, for example `flashes job 3f2a... started for heltec-v3`. A flash keeps writing after its call is canceled or times out. Follow that job with `job` to the end before you reset, unplug or reflash the board.
+Before it waits, each flash tool sends the client a progress message naming its job, for example `flashes job 3f2a... started for heltec-v3`. A flash keeps writing after its call is canceled or times out. Follow that job with `job` to the end before you reset, unplug or reflash the board.
 
 ### Progress
 
@@ -93,7 +93,7 @@ Install the `[tasks]` extra to let `build` and `install` run as MCP background t
 uv tool install 'meshtastic-mcp[tasks]'
 ```
 
-A client that supports tasks gets a task handle back at once and collects the result later. Other clients, and servers without the extra, run the tools inline: the call blocks until the job ends or the client gives up, and the job keeps running either way.
+A client that supports tasks gets a task handle back at once and collects the result later. Other clients, servers without the extra, and a stdio client bridged to a `serve`, run the tools inline: the call blocks until the job ends or the client gives up, and the job keeps running either way.
 
 Canceling a `build` task stops the build and its whole process group. Canceling a flash task leaves the write running; follow it with `job`. An inline `build` that a client abandons on a timeout keeps building, and only an explicit task cancel stops it. A build that runs past its 15 minute limit is killed with every process it started.
 
@@ -102,8 +102,8 @@ A gated tool inside a task still asks for confirmation, through the task's `inpu
 ### Choosing
 
 - The client runs tasks: call `build` or `install` and wait for the task.
-- It does not: call them anyway, and if the call times out, follow the logged `job_id` with `job`.
-- A call failed or was canceled after it started a job: find the job id in the log line or the result, and follow it with `job`.
+- It does not: call them anyway, and if the call times out, follow its `job_id` with `job`; `job()` with no id lists it.
+- A call failed or was canceled after it started a job: find the job id in the progress message, the result or `job()`, and follow it with `job`.
 
 ## Untrusted input
 

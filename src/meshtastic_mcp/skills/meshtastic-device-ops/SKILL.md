@@ -45,12 +45,12 @@ set_channel_url(url=U, port=P)                        # replaces the channel set
 
 ## Destructive tools and confirmation
 
-`admin` reboot, shutdown and resets, `install`, `vendor`, `inject_frame`, `uhubctl_power` (off), `uhubctl_cycle`, the `nrf52_*` writers and `vanity_apply` take `confirm`. The full table is in [docs/safety.md](https://github.com/meshtastic/meshtastic-mcp/blob/master/docs/safety.md).
+`admin` reboot and shutdown, `reset`, `install`, `vendor`, `inject_frame`, `uhubctl_power` (off), `uhubctl_cycle`, the `nrf52_*` writers and `vanity_apply` take `confirm`. The full table is in [docs/safety.md](https://github.com/meshtastic/meshtastic-mcp/blob/master/docs/safety.md).
 
 - Call without `confirm` first. A client that can ask shows the user `Allow: <action>?`.
 - A refusal naming `confirm=True` means this client cannot ask. Tell the user what will happen and pass `confirm=True` only after they agree. Never retry with it on your own.
-- Irreversible calls (`admin` resets, `install(erase=True)`, a `.zip` or `.bin` install, `nrf52_factory_erase`, `vanity_apply`, non-read-only `vendor`) always ask a person. A `Stopped:` refusal is final: report what it would destroy and stop.
-- `admin(action="factory_reset_full")` replaces the identity key and BLE bonds; `action="factory_reset"` keeps them.
+- Irreversible calls (`reset`, `install(erase=True)`, a `.zip` or `.bin` install, `nrf52_factory_erase`, `vanity_apply`, non-read-only `vendor`) always ask a person. A `Stopped:` refusal is final: report what it would destroy and stop.
+- `reset(action="factory_reset_full")` replaces the identity key and BLE bonds; `action="factory_reset"` keeps them.
 
 ## Send and observe
 

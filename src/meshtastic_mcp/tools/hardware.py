@@ -851,8 +851,6 @@ async def nrf52_flash_uf2(
         "flashes",
         str(drive.get("label")),
         lambda: _uf2_result(nrf52_bootloader.flash_uf2(drive, uf2_path, timeout_s=60)),
-        # A UF2 copy finishes in seconds, and flash_poll exists only with a firmware tree.
-        poll_tool=None,
     )
     return {**result, "image": image, "bootloader_update": bootloader}
 
@@ -887,7 +885,7 @@ async def nrf52_factory_erase(
         version = (drive.get("info") or {}).get("bootloader_version")
         raise ToolError(
             f"bootloader {version} on {drive.get('label')} does not accept the factory-erase "
-            "file; reset or power-cycle the board back into its app and use factory_reset"
+            "file; reset or power-cycle the board back into its app and use reset"
         )
     pending = await confirm_mod.gate(
         ctx,
@@ -970,7 +968,7 @@ def _install(
             if erase:
                 raise ToolError(
                     "erase applies to an ESP32 build; wipe an nRF52 with "
-                    "admin(action='factory_reset_full') or nrf52_factory_erase"
+                    "reset(action='factory_reset_full') or nrf52_factory_erase"
                 )
             method = "pio upload"
             res = flash.flash(
@@ -1107,6 +1105,5 @@ async def install(
         "flashes",
         str(label),
         lambda: _install(port, source, erase, userprefs, build_flags),
-        poll_tool=None,
     )
     return cast(InstallResult, result)
