@@ -38,6 +38,7 @@ from .db import repo_flash as rf
 from .db import repo_nightly as rnight
 from .db import repo_runs as rr
 from .db.database import Database, default_db_path
+from .guard import Guard
 from .services import (
     builder,
     camera_stream,
@@ -71,8 +72,10 @@ def _busy_guard(exc: ControlBusy) -> HTTPException:
     return HTTPException(status_code=409, detail=str(exc))
 
 
-def create_app() -> FastAPI:
+def create_app(token: str | None = None) -> FastAPI:
+    """The app; a `token` is what `guard.Guard` asks for on an address others can reach."""
     app = FastAPI(title="FleetSuite", version="0.1.0")
+    app.add_middleware(Guard, token=token)
 
     # --- lifespan: own the db + services for the process lifetime ----------
     @app.on_event("startup")

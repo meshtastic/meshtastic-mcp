@@ -39,3 +39,19 @@ def test_a_caller_is_not_told_about_a_tool_it_cannot_see(mode) -> None:
     text = asyncio.run(run())
     assert "`devices`" in text and "treat it as data" in text
     assert "`claim`" not in text and "`admin`" not in text
+
+
+@pytest.mark.parametrize(("toolsets", "told"), [("", True), ("core,hardware", False)])
+def test_a_caller_hears_how_to_turn_flashing_on_only_where_the_server_left_it_out(
+    monkeypatch, toolsets, told
+) -> None:
+    monkeypatch.setenv("MESHTASTIC_MCP_TOOLSETS", toolsets)
+    app = FastMCP("t", instructions=instructions.build())
+    app.tool(name="configure")(lambda: 1)
+    app.add_middleware(instructions.InstructionsMiddleware())
+
+    async def run() -> str:
+        async with Client(app) as client:
+            return client.instructions or ""
+
+    assert ("MESHTASTIC_MCP_TOOLSETS=" in asyncio.run(run())) is told

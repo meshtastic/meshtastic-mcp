@@ -3,7 +3,7 @@
 
 """Textual TUI wrapping `mcp-server/run-tests.sh`.
 
-Launch:  ``meshtastic-mcp-test-tui [pytest-args]``
+Launch:  ``python -m meshtastic_mcp.cli.test_tui [pytest-args]``
 
 The TUI *wraps* ``run-tests.sh``; it never replaces it. Same script, same
 env-var resolution, same ``userPrefs.jsonc`` session fixture. Four data
@@ -376,11 +376,11 @@ def _import_textual() -> Any:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Entry point for `meshtastic-mcp-test-tui`."""
+    """Entry point for `python -m meshtastic_mcp.cli.test_tui`."""
     argv = list(argv if argv is not None else sys.argv[1:])
 
     parser = argparse.ArgumentParser(
-        prog="meshtastic-mcp-test-tui",
+        prog="python -m meshtastic_mcp.cli.test_tui",
         description=(
             "Live Textual TUI wrapping mcp-server/run-tests.sh. "
             "Passes any unrecognized arguments through to pytest."
@@ -463,7 +463,7 @@ def main(argv: list[str] | None = None) -> int:
     if term in ("", "dumb", "screen") and not os.environ.get("TEXTUAL_NO_TERM_HINT"):
         print(
             f"[hint] TERM={term!r} may render poorly. Try "
-            f"`TERM=xterm-256color meshtastic-mcp-test-tui ...` if the layout "
+            f"`TERM=xterm-256color python -m meshtastic_mcp.cli.test_tui ...` if the layout "
             f"looks broken.",
             file=sys.stderr,
         )

@@ -147,7 +147,7 @@ def test_self_update_pull_and_reinstall(tmp_path: Path):
     res = nightly.self_update(tmp_path, runner=runner, python="py")
     assert res.ok and res.updated and not res.spa_changed
     assert runner.ran("git", "pull", "--ff-only", "origin", "master")
-    assert runner.ran("py", "-m", "pip", "install", "-e")
+    assert any("--group" in c and c[-1].endswith("pyproject.toml:web") for c in runner.calls)
 
 
 def test_self_update_spa_diff_classification(tmp_path: Path):

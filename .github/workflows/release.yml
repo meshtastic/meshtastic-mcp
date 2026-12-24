@@ -15,17 +15,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0 # hatch-vcs derives the version from the tag
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: "26"
-      # Build the FleetSuite SPA first — the wheel ships it (hatch `artifacts`).
-      - run: npm ci && npm run build
-        working-directory: web-ui
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv build
-      # Smoke: the wheel must contain the built SPA and import cleanly with no extras.
+      # Smoke: the wheel holds no checkout-only tool and imports cleanly with no extras.
       - run: |
-          python -m zipfile -l dist/*.whl | grep -q "web/static/index.html"
+          if python -m zipfile -l dist/*.whl | grep -E "meshtastic_mcp/(web/|menubar|cli/test_tui)"; then
+            echo "the wheel ships checkout-only tools" >&2; exit 1
+          fi
           python -m venv /tmp/smoke && /tmp/smoke/bin/pip install -q dist/*.whl
           /tmp/smoke/bin/python -c "import meshtastic_mcp.server"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

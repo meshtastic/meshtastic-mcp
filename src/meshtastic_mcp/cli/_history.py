@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Cross-run history for ``meshtastic-mcp-test-tui``.
+"""Cross-run history for ``python -m meshtastic_mcp.cli.test_tui``.
 
 Persists one JSON object per pytest run to
 ``tests/.history/runs.jsonl``. The TUI reads the last N

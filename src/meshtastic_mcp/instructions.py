@@ -11,11 +11,14 @@ visible: a toolset, a read-only mode or a token's scopes may hide any of them.
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections.abc import Collection
 from typing import Any
 
 from fastmcp.server.middleware import Middleware
+
+from . import toolsets
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +38,10 @@ _SENTENCES = (
     " unplugging the board.",
     "`doctor` says what this host is missing and how to install it.",
 )
+_FLASHING_IS_OFF = (
+    "Flashing is off on this server: `install` and the bootloader tools need its owner to set"
+    " MESHTASTIC_MCP_TOOLSETS={} and restart it."
+)
 _ARGUMENTS = frozenset({"confirm", "node", "wait_s="})
 
 
@@ -42,9 +49,14 @@ def _tools_named(sentence: str) -> set[str]:
     return set(re.findall(r"`([^`]+)`", sentence)) - _ARGUMENTS
 
 
-def build(visible: Collection[str] | None = None) -> str:
-    """Every sentence, or only those whose tools are all in `visible`."""
-    return " ".join(s for s in _SENTENCES if visible is None or _tools_named(s) <= set(visible))
+def build(visible: Collection[str] | None = None, *, add_flashing: str | None = None) -> str:
+    """Every sentence, or only those whose tools are all in `visible`. `add_flashing`
+    is the toolset setting that adds flashing to a server that leaves it out, for a caller who
+    can `configure`."""
+    said = [s for s in _SENTENCES if visible is None or _tools_named(s) <= set(visible)]
+    if add_flashing and visible is not None and "configure" in visible:
+        said.append(_FLASHING_IS_OFF.format(add_flashing))
+    return " ".join(said)
 
 
 class InstructionsMiddleware(Middleware):
@@ -55,7 +67,11 @@ class InstructionsMiddleware(Middleware):
         if ctx is None or result is None:
             return result
         try:
-            text = build({t.name for t in await ctx.fastmcp.list_tools()})
+            off = "hardware" not in toolsets.parse_toolsets(os.environ.get(toolsets.TOOLSETS_ENV))
+            text = build(
+                {t.name for t in await ctx.fastmcp.list_tools()},
+                add_flashing=toolsets.setting_with("hardware", os.environ) if off else None,
+            )
         except Exception as exc:  # the full text is better than no session
             log.warning("could not cut the instructions to this caller: %s", exc)
             return result

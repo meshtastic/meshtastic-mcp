@@ -50,7 +50,7 @@ def every_tool() -> list[Any]:
             fn = getattr(module, name)
             if getattr(fn, "__module__", None) == module.__name__:  # not `app`, the server
                 found[name] = Tool.from_function(fn)
-    # The hidden pre-1.0 names go in 1.1.
+    # The hidden pre-1.0 names go in 2.0.
     ordered = [found[n] for n in sorted(found) if toolsets.toolset_of(n) != toolsets.LEGACY]
     return list(asyncio.run(SchemaCompactionTransform().list_tools(ordered)))
 

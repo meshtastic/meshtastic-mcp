@@ -8,8 +8,6 @@ Subcommands:
   install [--client C] [--local] [--discord] [--print]   register this server in an MCP client's
                                 config (default client: claude-code, user scope) + install skills;
                                 --discord also registers the Discord server
-  discord-serve                 run the read-only Discord MCP server over stdio
-                                (same as the `meshtastic-mcp-discord` script)
   uninstall [--client C] [--purge-skills]    remove the server registration (and optionally skills)
   doctor [--json]               probe external deps and print how to acquire any missing ones
   skills install/uninstall [--dest DIR]      copy/remove the bundled agent skills
@@ -667,7 +665,7 @@ def _cmd_completion(args) -> int:
     """Print a shell completion script for bash or zsh."""
     cmds = (
         "install uninstall doctor skills provision devices boards info nodes "
-        "watch replay capture-stats serve discord-serve completion"
+        "watch replay capture-stats serve completion"
     )
     if args.shell == "bash":
         print(f"""# meshtastic-mcp bash completion
@@ -956,11 +954,6 @@ def main(argv=None) -> None:
     srv.add_argument("--host", default="127.0.0.1", help="bind address (default: loopback)")
     srv.add_argument("--port", type=int, default=8765)
 
-    sub.add_parser(
-        "discord-serve",
-        help="run the read-only Discord MCP server over stdio (tools need a bot token)",
-    )
-
     brg = sub.add_parser(
         "bridge",
         help="serve stdio here and forward to a meshtastic-mcp server (default: this host's)",
@@ -981,12 +974,6 @@ def main(argv=None) -> None:
             serve_mod.serve(args.host, args.port, tokens)
         except serve_mod.ServerAlreadyRunning as exc:
             raise SystemExit(f"meshtastic-mcp serve: {exc}") from exc
-        raise SystemExit(0)
-
-    if args.cmd == "discord-serve":
-        from meshtastic_mcp.discord_server import app as discord_app
-
-        discord_app.run()
         raise SystemExit(0)
 
     if args.cmd == "doctor":

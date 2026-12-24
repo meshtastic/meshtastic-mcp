@@ -6,7 +6,7 @@ All notable changes are documented here. Format loosely follows
 ## [Unreleased]
 
 1.0 replaces 0.4's 132 tools with intent tools for a radio, a shared bench and the app under
-test. The pre-1.0 tools are hidden in a `legacy` toolset until 1.1, and a call to one names the
+test. The pre-1.0 tools are hidden in a `legacy` toolset until 2.0, and a call to one names the
 tool that replaces it.
 
 ### Added
@@ -96,8 +96,8 @@ tool that replaces it.
   `vanity_apply` and destructive `vendor` calls do not run on an agent's own `confirm=True`; a
   client that cannot ask is refused. `MESHTASTIC_MCP_CONFIRM=agent` lets an unattended bench
   confirm for itself.
-- **The default tool list is about 40 tools** - unset `MESHTASTIC_MCP_TOOLSETS` exposes `core`,
-  `app`, `hardware` and `replay`; `all` adds the specialist groups, and `all,legacy` the pre-1.0
+- **The default tool list is 27 tools** - unset `MESHTASTIC_MCP_TOOLSETS` exposes `core`, `app` and
+  `replay`. Flashing is opt-in: name `hardware` as well. `all` adds the specialist groups, and `all,legacy` the pre-1.0
   tools. Calling a tool from a group left out says which setting adds it.
 - **Discord is its own server** - the `discord_*` tools are served by `meshtastic-mcp-discord`.
   `MESHTASTIC_MCP_TOOLSETS` naming `discord` or `local-model` logs where they went.
@@ -107,7 +107,15 @@ tool that replaces it.
   the module that defines them.
 - **Dependencies** - `duckdb` is a core dependency, and `meshtastic>=2.7.10` is required.
 
+- **FleetSuite listens on 8766 and checks who calls** - 8765 is `serve`'s. A page from another
+  site can no longer drive it, and a `--host` other machines can reach needs the bench token. A LAN deployment serves only its own
+  machine until `install-launchd.sh` is rerun with `MESHTASTIC_MCP_TOKEN_FILE`.
+
 ### Removed
+- **FleetSuite, its menu-bar app and the test TUI from the package** - they run from a checkout:
+  `scripts/fleetsuite.sh`, `scripts/install-menubar.sh` and
+  `python -m meshtastic_mcp.cli.test_tui`. The `meshtastic-mcp-web`, `-menubar` and `-test-tui`
+  commands and the `[web]` and `[menubar]` extras are gone.
 - **The local-model tools** - `summarize_window`, `vision_oracle`, `triage_window` and the
   `local_model_*` tools.
 

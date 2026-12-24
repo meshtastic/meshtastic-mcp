@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Flash progress log tailer for ``meshtastic-mcp-test-tui``.
+"""Flash progress log tailer for ``python -m meshtastic_mcp.cli.test_tui``.
 
 ``pio.py`` / ``hw_tools.py`` tee subprocess output (``pio run -t upload``,
 ``esptool erase_flash``, ``nrfutil dfu``, etc.) to ``tests/flash.log``

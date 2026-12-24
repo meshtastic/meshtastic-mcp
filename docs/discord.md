@@ -87,7 +87,7 @@ meshtastic-mcp install --discord        # registers 'meshtastic' and 'meshtastic
 claude mcp add meshtastic-discord -- uvx --from meshtastic-mcp meshtastic-mcp-discord   # or only this one
 ```
 
-`meshtastic-mcp-discord` and `meshtastic-mcp discord-serve` run the same stdio server. With `--local`, `install` registers the current interpreter (`python -m meshtastic_mcp.discord_server`) instead of `uvx`. `meshtastic-mcp uninstall` removes both entries. The token is read at startup and the `discord_*` tools are listed only when one resolves, so restart the client after storing it.
+With `--local`, `install` registers the current interpreter (`python -m meshtastic_mcp.discord_server`) instead of `uvx`. `meshtastic-mcp uninstall` removes both entries. The token is read at startup and the `discord_*` tools are listed only when one resolves, so restart the client after storing it.
 
 ### 4. Restricted channels
 

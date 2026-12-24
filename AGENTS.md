@@ -18,7 +18,7 @@ An MCP server and bundled skills for discovering, driving, observing and testing
 - **Confirmation.** `confirm.py` is the gate every destructive tool calls, and `picker.py` asks which radio a call means before it. A tool whose omitted `port` does not mean the one attached radio declares `@meta(port="named")`. See [docs/safety.md](docs/safety.md).
 - **Provisioning.** `doctor.py` checks every dependency and prints the install command for this host. It is the one place install hints live.
 - **Docs generator.** `docs_gen.py` writes `docs/tools.md`, `docs/configuration.md`, the toolset tables in `README.md` and `docs/toolsets.md`, and `llms.txt`. `env_vars.py` lists every environment variable the code reads.
-- **Outside the MCP server.** `discord_server.py` is the separate `meshtastic-mcp-discord` server. `web/` and `web-ui/` are FleetSuite, the bench web control plane (`[web]` extra). `cli/` holds standalone CLIs.
+- **Outside the MCP server.** `discord_server.py` is the separate `meshtastic-mcp-discord` server. `web/` and `web-ui/` are FleetSuite, the bench web control plane (the `web` dependency group). FleetSuite, `menubar.py` and `cli/test_tui.py` run from a checkout and are excluded from the wheel.
 
 ## Adding or changing a tool
 

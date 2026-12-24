@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from fastmcp import Client, FastMCP
 
 from meshtastic_mcp import retired_tools, toolsets
@@ -60,9 +61,15 @@ def test_every_legacy_tool_has_a_replacement() -> None:
     assert set(retired_tools.REPLACED_BY) == set(toolsets._GROUPS["legacy"])
 
 
-def test_a_tool_in_a_specialist_group_names_the_setting_that_adds_it() -> None:
-    hint = retired_tools.pointer("rf_scan")
-    assert hint is not None and "'rf'" in hint and "MESHTASTIC_MCP_TOOLSETS=all" in hint
+@pytest.mark.parametrize(
+    ("now", "advice"),
+    [("", "app,core,replay,rf"), ("-replay", "app,core,rf"), ("core,display", "core,display,rf")],
+)
+def test_a_tool_left_out_names_the_setting_that_adds_it_and_keeps_the_rest(
+    monkeypatch, now: str, advice: str
+) -> None:
+    monkeypatch.setenv("MESHTASTIC_MCP_TOOLSETS", now)
+    assert f"MESHTASTIC_MCP_TOOLSETS={advice} on" in (retired_tools.pointer("rf_scan") or "")
 
 
 def test_the_replaced_window_and_flasher_tools_point_at_query_and_install() -> None:

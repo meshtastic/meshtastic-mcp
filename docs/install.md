@@ -14,9 +14,8 @@ uv tool install meshtastic-mcp          # without the [ui] extra
 | `[ui]` | Camera and OCR for `capture_screen` and the on-device UI tests |
 | `[events]` | Experimental push events for `serve` (see [serve.md](serve.md#events)) |
 | `[tasks]` | MCP background tasks, so `build` and the flash tools run as tasks (see [safety.md](safety.md#mcp-background-tasks)) |
-| `[web]` | FleetSuite, the web control plane for a bench (`meshtastic-mcp-web`) |
 | `[sdr]` | The RF compliance oracle (see [rf-oracle.md](rf-oracle.md)) |
-| `[test]` | The pytest harness and its terminal UI |
+| `[test]` | The pytest harness and its terminal UI, which run from a checkout |
 | `[inject]` | Channel encryption for `inject_frame` |
 | `[sim]` | Richer synthetic node names for the replay simulator |
 | `[android-fast]` | A resident uiautomator2 server for faster Android UI driving |
@@ -58,7 +57,7 @@ Install or remove only the skills with `meshtastic-mcp skills install` and `mesh
 
 ```bash
 claude mcp add meshtastic -s user -- meshtastic-mcp
-claude mcp add meshtastic -s user -e MESHTASTIC_FIRMWARE_ROOT=$HOME/firmware -e MESHTASTIC_MCP_TOOLSETS=core,app,hardware,replay,firmware -- meshtastic-mcp
+claude mcp add meshtastic -s user -e MESHTASTIC_FIRMWARE_ROOT=$HOME/firmware -e MESHTASTIC_MCP_TOOLSETS=core,app,replay,hardware,firmware -- meshtastic-mcp
 ```
 
 `-s project` writes `.mcp.json` in the current project instead. Restart Claude Code, then call `devices()`.
