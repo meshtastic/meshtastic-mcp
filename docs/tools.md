@@ -1742,7 +1742,7 @@ A large APK over USB can outrun a call, so it installs as a job. Returns `{ok, j
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `apk` | string | required | Path to the APK on this host, such as `androidApp/build/outputs/apk/fdroid/debug/androidApp-fdroid-universal-debug.apk`. |
+| `apk` | string | required | Path to the APK on this host, such as `build/tasks/_android-foss_buildAndroidDebug/gradle-project-debug.apk`. |
 | `serial` | string | optional | adb serial of a physical device; omit to target the emulator. |
 
 ### `android_key`

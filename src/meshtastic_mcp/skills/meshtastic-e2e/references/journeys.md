@@ -25,7 +25,7 @@ For Android, hand the journey to Artemis (`google/artemis`, MCP server `artemis`
 mobile_run_task(
   task_desc          = <the journey's <action> list, one numbered line each, plus the token>,
   model              = "Flash",
-  locked_app_package = "com.geeksville.mesh.fdroid.debug",
+  locked_app_package = "com.geeksville.mesh.foss.debug",
   device_serial      = "<phone serial>",
 )
 ```

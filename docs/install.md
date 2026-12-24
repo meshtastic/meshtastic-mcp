@@ -180,7 +180,7 @@ The build scripts under `scripts/` clone fresh when given no source directory, a
 | Script | Builds | Source override |
 | --- | --- | --- |
 | `scripts/build_meshtasticd.sh` | The native `meshtasticd` daemon (`--env native` or `native-macos`) | `--firmware-dir` or `MESHTASTIC_FIRMWARE_ROOT` |
-| `scripts/build_android_apk.sh` | The Meshtastic-Android APK (`--variant`) | `--source-dir` or `MESHTASTIC_ANDROID_ROOT` |
+| `scripts/build_android_apk.sh` | The Meshtastic-Android debug APK (`--flavor foss` or `google`), before or after its move to the Kotlin Toolchain | `--source-dir` or `MESHTASTIC_ANDROID_ROOT` |
 | `scripts/build_apple.sh` | The Meshtastic iOS Simulator `.app` (`--sim`) | `--source-dir` or `MESHTASTIC_APPLE_ROOT` |
 
 ## Bundled skills

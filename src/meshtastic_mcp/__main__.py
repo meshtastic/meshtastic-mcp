@@ -247,7 +247,7 @@ _REPOS = [
         "MESHTASTIC_ANDROID_ROOT",
         "Meshtastic-Android",
         "https://github.com/meshtastic/Meshtastic-Android",
-        "gradlew",
+        "androidApp",
     ),
     (
         "MESHTASTIC_APPLE_ROOT",

@@ -64,7 +64,7 @@
         },
         {
           "name": "MESHTASTIC_ANDROID_ROOT",
-          "description": "Path to a Meshtastic-Android source checkout (directory containing gradlew). Optional — enables building the APK from source via scripts/build_android_apk.sh. If unset, scripts default to cloning fresh or using a release APK.",
+          "description": "Path to a Meshtastic-Android source checkout (directory containing androidApp). Optional — enables building the APK from source via scripts/build_android_apk.sh. If unset, scripts default to cloning fresh or using a release APK.",
           "isRequired": false
         },
         {
