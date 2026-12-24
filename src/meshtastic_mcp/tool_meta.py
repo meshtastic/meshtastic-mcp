@@ -6,8 +6,9 @@
 `kind` is `read` (observes only), `write` (changes host state another call undoes, no device)
 or `destructive` (changes a device or can't be undone; most are confirm-gated too).
 `open_world` marks a tool that reaches outside hardware or returns content a remote node
-authored. `port` says what a `port`/`node` argument means for leases: `device` by default,
-`not_device` for a listen port or filter, `finds_own` for a tool that picks a board when none
+authored. `port` says what a `port`/`node` argument means for leases: `device` by default, where
+omitting it means the one attached radio, `named` for a device whose omission means something
+else, `not_device` for a listen port or filter, `finds_own` for a tool that picks a board when none
 is named, `hub` for a hub port tool, which takes a `lease` and checks the boards behind the
 port itself.
 """
@@ -21,7 +22,7 @@ from typing import Any, Literal, TypeVar
 from mcp.types import ToolAnnotations
 
 Kind = Literal["read", "write", "destructive"]
-PortMode = Literal["device", "not_device", "finds_own", "hub"]
+PortMode = Literal["device", "named", "not_device", "finds_own", "hub"]
 
 F = TypeVar("F", bound=Callable[..., Any])
 

@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
@@ -270,6 +270,25 @@ def _remember(port: str, iface: Any) -> None:
         log.debug("could not record %s in the device registry", port, exc_info=True)
 
 
+def radio_choices() -> dict[str, str]:
+    """Each attached likely-Meshtastic port, with a title a person can tell it by."""
+    ports = [d["port"] for d in devices.list_devices() if d["likely_meshtastic"]]
+    if len(ports) < 2:
+        return {port: port for port in ports}
+    rows = {r["port"]: r for r in device_names.listing(ports) if r["attached"]}
+    titles = {}
+    for port in ports:
+        row = rows.get(port, {})
+        known = row.get("name") or row.get("long_name")
+        held = f", claimed by {row['leased_to']}" if row.get("leased_to") else ""
+        titles[port] = f"{known} ({port}){held}" if known else f"{port}{held}"
+    return titles
+
+
+def several_radios(ports: Iterable[str]) -> str:
+    return f"Multiple Meshtastic devices detected ({', '.join(ports)}). Specify `port` explicitly."
+
+
 def resolve_port(port: str | None) -> str:
     """Pick a port: explicit > sole likely_meshtastic candidate > error.
 
@@ -295,7 +314,7 @@ def resolve_port(port: str | None) -> str:
             if named is not None:
                 return named
         return port
-    candidates = [d for d in devices.list_devices() if d["likely_meshtastic"]]
+    candidates = radio_choices()
     if not candidates:
         raise ConnectionError(
             "No Meshtastic devices detected. Plug one in, set "
@@ -304,11 +323,8 @@ def resolve_port(port: str | None) -> str:
             "include_unknown=True to see all serial ports."
         )
     if len(candidates) > 1:
-        ports = ", ".join(c["port"] for c in candidates)
-        raise ConnectionError(
-            f"Multiple Meshtastic devices detected ({ports}). Specify `port` explicitly."
-        )
-    return candidates[0]["port"]
+        raise ConnectionError(several_radios(candidates))
+    return next(iter(candidates))
 
 
 # Radios this process holds over BLE, by registry key. A serial open turns a radio's BLE off,

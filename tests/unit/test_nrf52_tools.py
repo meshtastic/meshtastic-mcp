@@ -186,7 +186,8 @@ def test_factory_erase_asks_then_writes_the_erase_file(server, monkeypatch, tmp_
 
     def fake_erase(d, path):
         written.append(path.read_bytes())
-        return {"ok": True, "outcome": "detached"}
+        base = {"drive": d["mount"], "file": str(path), "bootloader_version": "2.6.0"}
+        return {**base, "ok": True, "outcome": "detached"}
 
     monkeypatch.setattr(nrf52_bootloader, "factory_erase", fake_erase)
     handler, seen = _accept()

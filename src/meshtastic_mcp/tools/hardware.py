@@ -29,15 +29,30 @@ from .. import (
 )
 from .. import confirm as confirm_mod
 from .. import tasks as tasks_mod
-from ..schemas import InstallResult, SerialCloseResult, VendorResult
+from ..schemas import (
+    Bootloader1200Result,
+    CaptureScreenResult,
+    HubEntry,
+    HubPowerResult,
+    InstallResult,
+    SerialCloseResult,
+    SerialOpenResult,
+    Uf2BackupResult,
+    Uf2DrivesResult,
+    Uf2EjectResult,
+    Uf2EnterResult,
+    Uf2EraseResult,
+    Uf2MountResult,
+    VendorResult,
+)
 from ..tool_meta import meta
 from ._app import app
-from ._shared import _confirmed_hw_call, _off_loop, _run_job
+from ._shared import _confirmed_hw_call, _off_loop, _run_job, _with_image
 
 
 @app.tool()
 @meta("destructive", open_world=True)
-def touch_1200bps(port: str, settle_ms: int = 250) -> dict[str, Any]:
+def touch_1200bps(port: str, settle_ms: int = 250) -> Bootloader1200Result:
     """Open `port` at 1200 baud and close it, rebooting an nRF52840, native-USB ESP32-S3,
     RP2040 or similar into its USB bootloader; on an nRF52 it also drops DTR, which its
     Adafruit core needs.
@@ -52,7 +67,7 @@ def touch_1200bps(port: str, settle_ms: int = 250) -> dict[str, Any]:
         port: The board's serial port.
         settle_ms: Milliseconds to hold the port open at 1200 baud before closing it.
     """
-    return flash.touch_1200bps(port, settle_ms=settle_ms)
+    return cast(Bootloader1200Result, flash.touch_1200bps(port, settle_ms=settle_ms))
 
 
 # ---------- Serial log sessions -------------------------------------------
@@ -65,7 +80,7 @@ def serial_open(
     baud: int = 115200,
     env: str | None = None,
     filters: list[str] | None = None,
-) -> dict[str, Any]:
+) -> SerialOpenResult:
     """Open a `pio device monitor` session reading from `port`.
 
     Needs PlatformIO and `MESHTASTIC_FIRMWARE_ROOT`, except on Windows, where pio's monitor
@@ -169,12 +184,11 @@ def serial_close(session_id: str) -> SerialCloseResult:
 
 @app.tool()
 @meta("read", open_world=True)
-def capture_screen(role: str | None = None, ocr: bool = True) -> dict[str, Any]:
+def capture_screen(role: str | None = None, ocr: bool = True) -> CaptureScreenResult:
     """Grab a frame from the USB webcam pointed at the device screen.
 
-    Returns `{backend, bytes, image_base64, ocr_backend?, ocr_text?}`: PNG bytes (base64),
-    optional OCR text, and backend metadata. Requires the `[ui]` extras
-    (opencv-python-headless) and a camera configured via
+    Returns the frame as an image, with `{backend, bytes, ocr_backend?, ocr_text?}`. Requires
+    the `[ui]` extras (opencv-python-headless) and a camera configured via
     `MESHTASTIC_UI_CAMERA_DEVICE[_<ROLE>]`. Falls back to a 1×1 black PNG from the null
     backend when no camera is configured. The screen can show mesh-sourced text.
 
@@ -183,8 +197,6 @@ def capture_screen(role: str | None = None, ocr: bool = True) -> dict[str, Any]:
             default one.
         ocr: Also run OCR on the frame.
     """
-    import base64
-
     from .. import camera as camera_mod
 
     cam = camera_mod.get_camera(role)
@@ -193,17 +205,13 @@ def capture_screen(role: str | None = None, ocr: bool = True) -> dict[str, Any]:
     finally:
         cam.close()
 
-    result: dict[str, Any] = {
-        "backend": cam.name,
-        "bytes": len(png),
-        "image_base64": base64.b64encode(png).decode("ascii"),
-    }
+    result: CaptureScreenResult = {"backend": cam.name, "bytes": len(png)}
     if ocr:
         from .. import ocr as ocr_mod
 
         result["ocr_backend"] = ocr_mod.backend_name()
         result["ocr_text"] = ocr_mod.ocr_text(png)
-    return result
+    return cast(CaptureScreenResult, _with_image(png, result))
 
 
 # ---------- USB power control (uhubctl) -----------------------------------
@@ -211,7 +219,7 @@ def capture_screen(role: str | None = None, ocr: bool = True) -> dict[str, Any]:
 
 @app.tool()
 @meta("read", open_world=True, title="USB Hub List")
-def uhubctl_list() -> list[dict[str, Any]]:
+def uhubctl_list() -> list[HubEntry]:
     """List every USB hub + per-port device attachment as seen by `uhubctl`. Read-only.
 
     Each hub has its location, descriptor, whether it supports per-port power switching,
@@ -223,7 +231,7 @@ def uhubctl_list() -> list[dict[str, Any]]:
     """
     from .. import uhubctl as uhubctl_mod
 
-    return uhubctl_mod.list_hubs()
+    return cast(list[HubEntry], uhubctl_mod.list_hubs())
 
 
 @app.tool()
@@ -235,7 +243,7 @@ async def uhubctl_power(
     port: int | None = None,
     role: str | None = None,
     confirm: bool = False,
-) -> dict[str, Any]:
+) -> HubPowerResult:
     """Power a USB hub port on or off (`uhubctl -a on|off`, or `vhfilter
     --switch-port` on Windows).
 
@@ -268,10 +276,10 @@ async def uhubctl_power(
         await _off_loop(lambda: _check_hub_leases(loc, p))
         pending = await confirm_mod.gate(ctx, f"cut power to the USB hub port {loc}:{p}", confirm)
         if pending is not None:
-            return cast(dict[str, Any], pending)
+            return cast(HubPowerResult, pending)
     if action_lower == "on":
-        return cast(dict[str, Any], await _off_loop(lambda: uhubctl_mod.power_on(loc, p)))
-    return cast(dict[str, Any], await _off_loop(lambda: uhubctl_mod.power_off(loc, p)))
+        return cast(HubPowerResult, await _off_loop(lambda: uhubctl_mod.power_on(loc, p)))
+    return cast(HubPowerResult, await _off_loop(lambda: uhubctl_mod.power_off(loc, p)))
 
 
 @app.tool()
@@ -283,7 +291,7 @@ async def uhubctl_cycle(
     role: str | None = None,
     delay_s: int = 2,
     confirm: bool = False,
-) -> dict[str, Any]:
+) -> HubPowerResult:
     """Power a USB hub port off, wait `delay_s` seconds, then on.
 
     The hard reset for a board whose USB serial has wedged (calls to it fail with
@@ -310,8 +318,8 @@ async def uhubctl_cycle(
     await _off_loop(lambda: _check_hub_leases(loc, p))
     pending = await confirm_mod.gate(ctx, f"power-cycle the USB hub port {loc}:{p}", confirm)
     if pending is not None:
-        return cast(dict[str, Any], pending)
-    return cast(dict[str, Any], await _off_loop(lambda: uhubctl_mod.cycle(loc, p, delay_s=delay_s)))
+        return cast(HubPowerResult, pending)
+    return cast(HubPowerResult, await _off_loop(lambda: uhubctl_mod.cycle(loc, p, delay_s=delay_s)))
 
 
 def _check_hub_leases(location: str, port: int) -> None:
@@ -512,7 +520,7 @@ async def vendor(
 
 
 @app.tool()
-@meta("read", open_world=True)
+@meta("read", open_world=True, port="named")
 def picotool_info(port: str | None = None) -> dict[str, Any]:
     """Run `picotool info -a`.
 
@@ -627,8 +635,8 @@ def _wait_for_uf2_drive(port: str, timeout_s: float = 15.0) -> dict[str, Any]:
 
 
 @app.tool()
-@meta("read", open_world=True, title="nRF52 Bootloader Info")
-def nrf52_bootloader_info(port: str | None = None) -> dict[str, Any]:
+@meta("read", open_world=True, title="nRF52 Bootloader Info", port="named")
+def nrf52_bootloader_info(port: str | None = None) -> Uf2DrivesResult:
     """Read the mounted nRF52 bootloader UF2 drive(s): bootloader version, board, SoftDevice,
     whether it accepts the factory-erase file, and any recorded fault (`Last-Fault`).
 
@@ -641,15 +649,15 @@ def nrf52_bootloader_info(port: str | None = None) -> dict[str, Any]:
             link is gone in UF2 mode. Without it, lists every mounted UF2 drive.
     """
     if port is not None:
-        return {"drive": _uf2_drive(port)}
-    return nrf52_bootloader.find_uf2_drives()
+        return cast(Uf2DrivesResult, {"drive": _uf2_drive(port)})
+    return cast(Uf2DrivesResult, nrf52_bootloader.find_uf2_drives())
 
 
 @app.tool()
 @meta("destructive", open_world=True, title="nRF52 Enter UF2 Mode")
 async def nrf52_enter_uf2(
     ctx: Context, port: str | None = None, confirm: bool = False
-) -> dict[str, Any]:
+) -> Uf2EnterResult:
     """Reboot an nRF52 node into its bootloader's UF2 drive and return the drive's info.
 
     Sends `enter_dfu_mode_request` over the phone API, so the app must be running; for a hung
@@ -670,19 +678,19 @@ async def nrf52_enter_uf2(
         ctx, f"reboot the node on {port or 'the default port'} into its UF2 bootloader", confirm
     )
     if pending is not None:
-        return cast(dict[str, Any], pending)
+        return cast(Uf2EnterResult, pending)
     resolved = connection.resolve_port(port)
 
     def _enter() -> dict[str, Any]:
         _enter_uf2(resolved)
         return {"ok": True, "requested": "uf2", "drive": _wait_for_uf2_drive(resolved)}
 
-    return cast(dict[str, Any], await _off_loop(_enter))
+    return cast(Uf2EnterResult, await _off_loop(_enter))
 
 
 @app.tool()
-@meta("read", open_world=True, title="nRF52 Back Up Firmware")
-async def nrf52_backup_firmware(port: str | None = None) -> dict[str, Any]:
+@meta("read", open_world=True, title="nRF52 Back Up Firmware", port="named")
+async def nrf52_backup_firmware(port: str | None = None) -> Uf2BackupResult:
     """Copy CURRENT.UF2 (the installed application) off a board's UF2 drive into the data dir.
 
     The dump restores byte-for-byte with `install`; take one before flashing. Reads
@@ -697,7 +705,7 @@ async def nrf52_backup_firmware(port: str | None = None) -> dict[str, Any]:
     result = await _off_loop(lambda: nrf52_bootloader.backup_current_uf2(drive, dest))
     if not result.get("ok"):
         raise ToolError(f"backup of {drive.get('label')} failed: {result.get('error') or result}")
-    return cast(dict[str, Any], result)
+    return cast(Uf2BackupResult, result)
 
 
 def _board_serial(port: str | None) -> str | None:
@@ -716,7 +724,7 @@ def _host_drive_error(exc: uf2_host.HostDriveError) -> ToolError:
 
 @app.tool()
 @meta("write", open_world=True, title="nRF52 Mount UF2 Drive", port="finds_own")
-async def nrf52_mount_uf2(port: str | None = None, device: str | None = None) -> dict[str, Any]:
+async def nrf52_mount_uf2(port: str | None = None, device: str | None = None) -> Uf2MountResult:
     """Mount a board's UF2 drive on a host that does not automount it, and return its info.
 
     Flashing never needs it. Linux uses udisks2 (over SSH a refusal prints the one-shot polkit
@@ -750,14 +758,14 @@ async def nrf52_mount_uf2(port: str | None = None, device: str | None = None) ->
             raise _host_drive_error(exc) from None
         return {"mounted": True, "drive": _wait_for_uf2_drive(port) if port else _uf2_drive(None)}
 
-    return cast(dict[str, Any], await _off_loop(_mount))
+    return cast(Uf2MountResult, await _off_loop(_mount))
 
 
 @app.tool()
 @meta("destructive", open_world=True, title="nRF52 Eject UF2 Drive", port="finds_own")
 async def nrf52_eject_uf2(
     ctx: Context, port: str | None = None, confirm: bool = False
-) -> dict[str, Any]:
+) -> Uf2EjectResult:
     """Unmount and eject a board's UF2 drive, the way a desktop's eject does.
 
     For testing how the bootloader handles an eject; flashing never needs it. Linux sends udisks2
@@ -776,7 +784,7 @@ async def nrf52_eject_uf2(
         ctx, f"eject the UF2 drive {drive.get('label')} at {drive.get('mount')}", confirm
     )
     if pending is not None:
-        return cast(dict[str, Any], pending)
+        return cast(Uf2EjectResult, pending)
 
     def _eject() -> dict[str, Any]:
         try:
@@ -790,7 +798,7 @@ async def nrf52_eject_uf2(
             "steps": steps,
         }
 
-    return cast(dict[str, Any], await _off_loop(_eject))
+    return cast(Uf2EjectResult, await _off_loop(_eject))
 
 
 def _check_softdevice(drive: dict[str, Any], uf2_path: str) -> dict[str, Any]:
@@ -865,7 +873,7 @@ def _uf2_result(res: dict[str, Any]) -> dict[str, Any]:
 @meta("destructive", open_world=True, title="nRF52 Factory Erase", port="finds_own")
 async def nrf52_factory_erase(
     ctx: Context, port: str | None = None, confirm: bool = False
-) -> dict[str, Any]:
+) -> Uf2EraseResult:
     """Wipe an nRF52 node's saved data (config, node DB, keys, BLE bonds) through its bootloader,
     leaving the firmware installed.
 
@@ -894,7 +902,7 @@ async def nrf52_factory_erase(
         irreversible=True,
     )
     if pending is not None:
-        return cast(dict[str, Any], pending)
+        return cast(Uf2EraseResult, pending)
 
     def _erase() -> dict[str, Any]:
         with tempfile.TemporaryDirectory() as tmp:
@@ -908,7 +916,7 @@ async def nrf52_factory_erase(
             f"factory erase of {drive.get('label')} did not complete: "
             f"{result.get('error') or result}"
         )
-    return cast(dict[str, Any], result)
+    return cast(Uf2EraseResult, result)
 
 
 # ---------- install: one tool that picks the flasher -----------------------

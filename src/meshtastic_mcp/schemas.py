@@ -371,6 +371,218 @@ class CaptureDisplayResult(TypedDict):
     panel_class: Annotated[str | None, Field(description="from the handshake, e.g. `EINK`")]
 
 
+class CaptureScreenResult(TypedDict):
+    """`capture_screen` result; the frame itself is the result's image content."""
+
+    backend: Annotated[str, Field(description="`null` when no camera is configured")]
+    bytes: Annotated[int, Field(description="size of the PNG frame")]
+    ocr_backend: NotRequired[str]
+    ocr_text: NotRequired[str]
+
+
+class Bootloader1200Result(TypedDict):
+    """`touch_1200bps` result."""
+
+    ok: Annotated[bool, Field(description="a bootloader port appeared")]
+    former_port: str
+    new_port: str | None
+    new_port_vid_pid: list[Any]
+    attempts: int
+
+
+class SerialOpenResult(TypedDict):
+    """`serial_open` result."""
+
+    session_id: str
+    resolved_baud: int
+    resolved_filters: list[str]
+    env: str | None
+
+
+class HubPort(TypedDict):
+    """One port of a hub."""
+
+    port: int
+    status: str | None
+    flags: str | None
+    device_vid: int | None
+    device_pid: int | None
+    device_desc: str | None
+
+
+class HubEntry(TypedDict):
+    """One USB hub."""
+
+    location: str
+    descriptor: str | None
+    vid: int | None
+    pid: int | None
+    ppps: Annotated[bool, Field(description="it can switch power per port")]
+    ports: list[HubPort]
+
+
+class HubPowerResult(TypedDict):
+    """`uhubctl_power` and `uhubctl_cycle` result."""
+
+    action: str
+    location: str
+    port: int
+    delay_s: int | float | None
+    duration_s: float
+
+
+class Uf2Drive(TypedDict):
+    """A mounted bootloader drive; `info` is its parsed `INFO_UF2.TXT`."""
+
+    mount: str
+    label: str
+    device: str | None
+    info_file: str
+    current_uf2: str | None
+    current_uf2_size: int | None
+    info: dict[str, Any]
+
+
+class Uf2DrivesResult(TypedDict, total=False):
+    """`nrf52_bootloader_info` result: `drive` for a named board, the rest for a listing."""
+
+    drive: Uf2Drive
+    ok: bool
+    count: int
+    drives: list[Uf2Drive]
+    searched_roots: list[str]
+    fat_mounts_checked: int
+
+
+class Uf2EnterResult(TypedDict):
+    """`nrf52_enter_uf2` result."""
+
+    ok: bool
+    requested: str
+    drive: Uf2Drive
+
+
+class Uf2BackupResult(TypedDict):
+    """`nrf52_backup_firmware` result."""
+
+    ok: bool
+    drive: str
+    source: str
+    path: Annotated[str, Field(description="the backup, on the server's host")]
+    size: int
+    uf2: dict[str, Any]
+
+
+class Uf2MountResult(TypedDict):
+    """`nrf52_mount_uf2` result."""
+
+    mounted: Annotated[bool, Field(description="false when it was mounted already")]
+    drive: Uf2Drive
+
+
+class Uf2EjectResult(TypedDict):
+    """`nrf52_eject_uf2` result."""
+
+    ejected: bool
+    label: str | None
+    device: str | None
+    steps: list[str]
+
+
+class Uf2EraseResult(TypedDict):
+    """`nrf52_factory_erase` result."""
+
+    ok: bool
+    drive: str
+    file: str
+    bootloader_version: str | None
+    outcome: str
+    note: NotRequired[str]
+
+
+class SnapshotEntry(TypedDict):
+    """One saved config snapshot."""
+
+    name: str
+    captured_at: float | None
+    port: str | None
+    path: str
+
+
+class InjectedFrame(TypedDict):
+    """One frame `inject_frame` sent."""
+
+    id: str
+    to: str
+    portnum: int
+    bytes: int
+    channel_hash: int
+    encrypted: bool
+    pki_encrypted: bool
+
+
+class InjectFrameResult(TypedDict):
+    """`inject_frame` result; each frame also carries `from`."""
+
+    ok: bool
+    target: str
+    channel: str
+    channel_hash: int
+    injected: int
+    frames: list[InjectedFrame]
+
+
+class MarkEventResult(TypedDict):
+    """`mark_event` result."""
+
+    ts: float
+    label: str
+
+
+class RecorderStream(TypedDict):
+    """One recorder file."""
+
+    path: str
+    size: int
+    lines: int
+    last_ts: float | None
+    rotations: int
+
+
+class RecorderStatus(TypedDict):
+    """`recorder_status` result; `files` is keyed by stream."""
+
+    running: bool
+    paused: bool
+    pause_reason: str | None
+    started_at: float | None
+    base_dir: str
+    files: dict[str, RecorderStream]
+
+
+class RecorderSwitchResult(TypedDict):
+    """`recorder_pause` and `recorder_resume` result."""
+
+    ok: bool
+    paused: bool
+    reason: NotRequired[str | None]
+
+
+class ExportSpan(TypedDict):
+    """An export's bounds, in epoch seconds."""
+
+    start: float
+    end: float
+
+
+class RecorderExportResult(TypedDict):
+    """`recorder_export` result."""
+
+    dest_dir: str
+    paths: dict[str, str]
+    window: ExportSpan
+
+
 class FlashStartResult(TypedDict):
     """`flash_start` result; poll `flash_poll` with `job_id`."""
 

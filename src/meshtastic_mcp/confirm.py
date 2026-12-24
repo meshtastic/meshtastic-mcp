@@ -21,7 +21,8 @@ from fastmcp import Context
 from fastmcp.exceptions import ToolError
 from fastmcp.server.elicitation import AcceptedElicitation
 from mcp.types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
-from mcp_types.version import MODERN_PROTOCOL_VERSIONS
+
+from . import elicit, picker
 
 POLICY_ENV = "MESHTASTIC_MCP_CONFIRM"
 AGENT = "agent"
@@ -42,27 +43,8 @@ def policy(env: Mapping[str, str] | None = None) -> str:
     return value
 
 
-def _can_ask(ctx: Context) -> bool:
-    # A background task has no live session to read capabilities from, but it only exists for a
-    # client that drives tasks, and tasks carry input requests through their input_required state.
-    if ctx.is_background_task:
-        return True
-    try:
-        caps = ctx.session.client_capabilities
-    except RuntimeError:
-        return False
-    return bool(caps and caps.elicitation)
-
-
-def _is_modern(ctx: Context) -> bool:
-    if ctx.is_background_task:
-        return True
-    rc = ctx.request_context
-    return rc is not None and rc.protocol_version in MODERN_PROTOCOL_VERSIONS
-
-
 def _binding(action: str) -> str:
-    return "confirm:" + hashlib.sha256(action.encode()).hexdigest()
+    return picker.carry("confirm:" + hashlib.sha256(action.encode()).hexdigest())
 
 
 def _ask(message: str, action: str) -> InputRequiredResult:
@@ -93,7 +75,7 @@ async def gate(
     needs_human = not confirm or (irreversible and policy() == HUMAN)
     if not needs_human:
         return None
-    if not _can_ask(ctx):
+    if not elicit.can_ask(ctx):
         if irreversible and policy() == HUMAN:
             raise ToolError(
                 f"Stopped: {action} cannot be undone, so it needs the user's own answer, and this "
@@ -107,7 +89,7 @@ async def gate(
         )
 
     message = f"Allow: {action}?"
-    if _is_modern(ctx):
+    if elicit.is_modern(ctx):
         answers = ctx.input_responses
         # The answer counts only on the round this gate asked for, for this exact action: the
         # sealed request_state carries the action's binding, so an answer sent unasked, or one

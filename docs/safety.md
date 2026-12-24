@@ -16,6 +16,10 @@ The tools listed under [Which actions are gated](#which-actions-are-gated) take 
 
 The gate runs before the tool takes a port lock or starts a job. An answer counts only for the prompt it was given for: a reply sent unasked, or a call retried with different arguments, is asked again.
 
+### Which radio
+
+When several radios are attached and a call names none, a client that can ask shows its user the list, and the call goes to the one they pick. That comes before the confirmation, which then names the picked radio. Declining, a client that cannot ask, and a call that names a radio all behave as before: nothing is ever picked by default.
+
 ### Which actions are gated
 
 - Asks for: `admin` reboot and shutdown, `install`, `inject_frame`, `pa_sweep`, `uhubctl_power` (`off` only), `uhubctl_cycle`, `push_fake_nodedb` (`target="hardware"` only), `nrf52_enter_uf2`, `nrf52_eject_uf2`.

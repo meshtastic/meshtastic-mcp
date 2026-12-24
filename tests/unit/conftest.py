@@ -34,6 +34,12 @@ def _no_host_sdk_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sdk_cli, "_launcher_on_path", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def _no_attached_radios(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test finds this host's radios; one that needs a port lists its own."""
+    monkeypatch.setattr("serial.tools.list_ports.comports", lambda *a, **k: [])
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _session_userprefs() -> Iterator[None]:
     """Replace the root fixture that bakes the test profile into `userPrefs.jsonc`.

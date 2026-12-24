@@ -46,9 +46,11 @@ inject = ["cryptography>=42.0"]
 android-fast = ["uiautomator2>=3.0"]
 # Background MCP tasks (`task=True` tools such as `build`). Without it those tools run inline.
 tasks = ["fastmcp[tasks]>=4.2.11,<5"]
+# `MESHTASTIC_MCP_EVENTS=1`. Experimental upstream: its API may change in any release.
+events = ["fastmcp[events]>=4.2.11,<5"]
 # Hardware test harness (pytest + live TUI).
 test = [
-  "fastmcp[tasks]>=4.2.11,<5",
+  "fastmcp[events,tasks]>=4.2.11,<5",
   "pytest>=8",
   "pytest-html>=4",
   "pytest-reportlog>=0.4",

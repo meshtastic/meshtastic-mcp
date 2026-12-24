@@ -661,8 +661,9 @@ support; older firmware ignores the request and this times out. `blank: true` al
 always means the panel had timed out (`screen_on_secs` is reported): capture again with
 `wake`. Screens can show mesh-sourced text. See docs/display-mirror.md.
 
-Returns `{path, bytes, width, height, panel_width, panel_height, scale, format, blank,
-colorized, screen_on_secs, panel_class, frames, rects}`.
+Returns the screen as an image, with `{path, bytes, width, height, panel_width,
+panel_height, scale, format, blank, colorized, screen_on_secs, panel_class, frames, rects}`;
+`path` is on the server's host.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -679,9 +680,8 @@ Read-only, idempotent, open world.
 
 Grab a frame from the USB webcam pointed at the device screen.
 
-Returns `{backend, bytes, image_base64, ocr_backend?, ocr_text?}`: PNG bytes (base64),
-optional OCR text, and backend metadata. Requires the `[ui]` extras
-(opencv-python-headless) and a camera configured via
+Returns the frame as an image, with `{backend, bytes, ocr_backend?, ocr_text?}`. Requires
+the `[ui]` extras (opencv-python-headless) and a camera configured via
 `MESHTASTIC_UI_CAMERA_DEVICE[_<ROLE>]`. Falls back to a 1×1 black PNG from the null
 backend when no camera is configured. The screen can show mesh-sourced text.
 

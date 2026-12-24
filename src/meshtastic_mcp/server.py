@@ -20,12 +20,24 @@ from typing import Any
 
 import anyio
 from fastmcp.exceptions import ToolError
+from fastmcp.server.dependencies import get_context
 from fastmcp.server.transforms import GetToolNext, Transform
 from fastmcp.skills.provider import SkillsDirectoryProvider
 from fastmcp.tools import Tool
 from fastmcp.utilities.versions import VersionSpec
+from mcp.types import InputRequiredResult
 
-from . import backends, capabilities, connection, leases, recorder_query, tool_meta, toolsets
+from . import (
+    backends,
+    bench_events,
+    capabilities,
+    connection,
+    leases,
+    picker,
+    recorder_query,
+    tool_meta,
+    toolsets,
+)
 from . import doctor as doctor_mod
 from .call_log import CallLogMiddleware
 from .instructions import InstructionsMiddleware
@@ -57,6 +69,8 @@ app.add_middleware(InstructionsMiddleware())
 app.add_middleware(RetiredToolMiddleware())
 app.add_middleware(UnknownArgumentMiddleware())
 app.add_provider(SkillsDirectoryProvider(Path(__file__).parent / "skills"))
+
+bench_events.install(app)
 
 
 def _start_recorder() -> None:
@@ -163,7 +177,34 @@ def _takes_device_port(tool: Tool) -> bool:
     mode = tool_meta.of(tool.name).port
     if mode in ("finds_own", "hub"):
         return True
-    return ("port" in props or "node" in props) and mode == "device"
+    return ("port" in props or "node" in props) and mode in ("device", "named")
+
+
+def _radio_arg(tool: Tool) -> str | None:
+    """The argument whose omission means the one attached radio, if the tool has one."""
+    if tool_meta.of(tool.name).port != "device":
+        return None
+    schema = tool.parameters or {}
+    props = schema.get("properties", {})
+    arg = "node" if "node" in props else "port"
+    return arg if arg in props and arg not in schema.get("required", []) else None
+
+
+async def _with_radio_picked(
+    tool_name: str, arg: str | None, lease: str | None, kwargs: dict[str, Any]
+) -> Any:
+    """Ask which radio first, so that the lease check and any confirmation name it."""
+    named = kwargs.get("node") or kwargs.get("port") or _ports_in_args(kwargs.get("args"))
+    # A diff of two saved snapshots reads no radio.
+    if arg is None or named or (tool_name == "config_diff" and kwargs.get("name_b")):
+        return await _with_lease_for(tool_name, lease, kwargs)
+    port = await picker.ask(get_context(), tool_name)
+    if isinstance(port, InputRequiredResult):
+        return port
+    if port is not None:
+        kwargs = {**kwargs, arg: port}
+    with picker.picked(port):
+        return await _with_lease_for(tool_name, lease, kwargs)
 
 
 async def _with_lease_for(tool_name: str, lease: str | None, kwargs: dict[str, Any]) -> Any:
@@ -207,10 +248,10 @@ _LEASE_ARG_DOC = (
 def _lease_aware(tool: Tool) -> Tool:
     if not _takes_device_port(tool):
         return tool
-    name = tool.name
+    name, radio_arg = tool.name, _radio_arg(tool)
 
     async def _with_lease(lease: str | None = None, **kwargs: Any) -> Any:
-        return await _with_lease_for(name, lease, kwargs)
+        return await _with_radio_picked(name, radio_arg, lease, kwargs)
 
     wrapped = Tool.from_tool(tool, transform_fn=_with_lease)
     props = dict(wrapped.parameters.get("properties", {}))

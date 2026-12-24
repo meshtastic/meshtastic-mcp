@@ -27,6 +27,13 @@ tool that replaces it.
   (b0rxx).
 - **Scoped tokens** - `MESHTASTIC_MCP_TOKENS_FILE` gives `serve` more tokens, each limited to some
   toolsets or to read-only tools, and `?toolsets=` or `?read_only=1` narrows one client (b0rxx).
+- **Which radio?** - with several radios attached, a client that can ask lets its user pick one
+  when a call names none. Nothing is picked by default.
+- **Pictures** - `capture_screen` and `capture_display` return the screen as an image the model can
+  see. `capture_screen` no longer returns `image_base64`.
+- **Result schemas** - every tool in the default list names the fields it returns.
+- **Events (experimental)** - with the `[events]` extra, `MESHTASTIC_MCP_EVENTS=1` pushes
+  `node.offline`, `message.received` and `job.finished` to clients that subscribe over HTTP.
 - **A shared bench** - `claim` and `release` lease a radio so other sessions' calls on it are
   refused; a lease follows the board into its bootloader and covers hub power cuts behind it. A
   stdio client on a host with a running `serve` bridges to it, so one server owns the radios.

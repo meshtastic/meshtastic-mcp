@@ -52,6 +52,12 @@ ENV_VARS: tuple[EnvVar, ...] = (
         " See [safety.md](safety.md).",
     ),
     EnvVar(
+        "MESHTASTIC_MCP_EVENTS",
+        "Server",
+        "Experimental: `1` offers node, message and job events to clients that subscribe. Needs"
+        " the `[events]` extra. See [serve.md](serve.md#events).",
+    ),
+    EnvVar(
         "MESHTASTIC_MCP_BACKEND",
         "Server",
         "`sdk` runs device tools through the Kotlin SDK CLI instead of meshtastic-python."

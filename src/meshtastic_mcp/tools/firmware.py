@@ -516,7 +516,7 @@ def userprefs_testing_profile(
 
 
 @firmware_tool()
-@meta("destructive", open_world=True)
+@meta("destructive", open_world=True, port="named")
 async def push_fake_nodedb(
     ctx: Context,
     size: int,

@@ -313,6 +313,11 @@ def _url_ceiling() -> tuple[frozenset[str], bool]:
     return groups, _truthy(params.get("read_only"))
 
 
+def caller_may_see(group: str) -> bool:
+    """Whether the calling client's token and URL leave `group` visible."""
+    return all(group in allowed for allowed, _ in (_token_ceiling(), _url_ceiling()))
+
+
 class ToolsetTransform(Transform):
     """Hide tools outside the requested groups from listing and from calls."""
 
