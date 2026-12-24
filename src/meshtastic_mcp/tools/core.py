@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import tempfile
 import time
@@ -334,7 +335,9 @@ def configure(
         raise ToolError(str(exc)) from exc
     finally:
         if held is not None:
-            leases.release(held["lease"])
+            # It may have run out or been broken; the write's own result still stands.
+            with contextlib.suppress(leases.LeaseError):
+                leases.release(held["lease"])
     return cast(ConfigureResult, result)
 
 
@@ -470,7 +473,7 @@ def set_debug_log_api(enabled: bool, port: str | None = None) -> dict[str, Any]:
 
 
 @app.tool()
-@meta("destructive", open_world=True)
+@meta("write", open_world=True)
 def config_snapshot(name: str, port: str | None = None) -> ConfigSnapshotResult:
     """Capture the device's full config (localConfig + moduleConfig) to a named snapshot.
 
@@ -527,6 +530,23 @@ def config_diff(
     )
 
 
+def _recorder_paused() -> str | None:
+    """Why nothing new can be seen, if the recorder every session shares is paused."""
+    status = get_recorder().status()
+    if not status.get("paused"):
+        return None
+    why = f" ({status['pause_reason']})" if status.get("pause_reason") else ""
+    return f"the recorder is paused{why}, so it records nothing; call `recorder_resume` first"
+
+
+def _recorded_as(resolved: str) -> str:
+    """The port the recorder files a radio's rows under: over BLE, always by address."""
+    if not resolved.startswith(connection.BLE_SCHEME):
+        return resolved
+    ident = resolved[len(connection.BLE_SCHEME) :]
+    return connection.BLE_SCHEME + device_names.ble_address(ident)
+
+
 def _confirm_tx(
     packet_id: int | None,
     port: str | None,
@@ -565,6 +585,8 @@ def _confirm_tx(
     """
     if packet_id is None:
         return None, None, "no packet id was returned for this send, so nothing to match against"
+    if (paused := _recorder_paused()) is not None:
+        return None, None, paused
 
     # Firmware prints the id as lowercase, zero-padded 32-bit hex. Push this at
     # `logs_window` as its `grep` rather than filtering the results ourselves:
@@ -682,14 +704,18 @@ def send(
     }
     if len(given) != 1:
         raise ToolError("pass exactly one of `text`, `position`, `waypoint` or `request`")
+    confirm = wait_for_tx and text is not None
     try:
+        resolved = connection.resolve_port(node) if confirm else ""
         result = backends.for_target(node).send(
             node, to, given, channel, want_ack, hop_limit, min(wait_s, 50.0)
         )
     except (backends.BackendError, connection.ConnectionError) as exc:
         raise ToolError(str(exc)) from exc
-    if wait_for_tx and text is not None:
-        confirmed, latency_s, reason = _confirm_tx(result.get("packet_id"), node, 30.0)
+    if confirm:
+        confirmed, latency_s, reason = _confirm_tx(
+            result.get("packet_id"), _recorded_as(resolved), 30.0
+        )
         result["tx_confirmed"] = confirmed
         result["tx_latency_s"] = latency_s
         if reason is not None:
@@ -736,6 +762,7 @@ def send_text(
             ~4 s politeness delay and the airtime finish before the port resets, which
             would drop a queued broadcast.
     """
+    resolved = connection.resolve_port(port) if wait_for_tx and port else None
     result = legacy.send_text(
         text=text,
         to=to,
@@ -747,7 +774,9 @@ def send_text(
     if not wait_for_tx:
         return cast(SendTextResult, result)
 
-    confirmed, latency_s, reason = _confirm_tx(result.get("packet_id"), port, tx_timeout_s)
+    confirmed, latency_s, reason = _confirm_tx(
+        result.get("packet_id"), _recorded_as(resolved) if resolved else None, tx_timeout_s
+    )
     result["tx_confirmed"] = confirmed
     result["tx_latency_s"] = latency_s
     if reason is not None:
@@ -1481,7 +1510,6 @@ def wait_for(
     since: str = "now",
     timeout_s: float = 30.0,
     max_rows: int = 20,
-    port: str | None = None,
 ) -> WaitForResult:
     """Hold a radio's connection and wait until it records a matching packet or log line.
 
@@ -1502,25 +1530,26 @@ def wait_for(
             Use a past time when the event may already have arrived.
         timeout_s: Seconds to wait, up to 55.
         max_rows: Cap on the matching rows returned.
-        port: The same as `node`.
     """
-    if node and port and node != port:
-        raise ToolError("pass the radio as `node` or `port`, not both")
+    # A row recorded before the pause still counts; a new one cannot arrive.
+    paused = _recorder_paused()
     start = log_query._parse_time(since)
     try:
-        resolved = connection.resolve_port(node or port)
+        resolved = connection.resolve_port(node)
         with connection.connect(port=resolved):
             out = recorder_query.wait_for(
                 stream,
                 where,
                 base=get_recorder().base_dir,
                 since=start,
-                port=resolved,
-                timeout_s=timeout_s,
+                port=_recorded_as(resolved),
+                timeout_s=min(timeout_s, 0.1) if paused else timeout_s,
                 max_rows=max_rows,
             )
     except (connection.ConnectionError, recorder_query.QueryError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
+    if not out["matched"] and (paused := paused or _recorder_paused()) is not None:
+        raise ToolError(paused)
     return cast(WaitForResult, {**out, "port": resolved})
 
 
@@ -1530,9 +1559,11 @@ def query(sql: str, max_rows: int = recorder_query.DEFAULT_MAX_ROWS) -> QueryRes
     """Read-only DuckDB SQL over everything the recorder has captured, across rotations.
 
     Returns `{columns, rows, row_count, truncated}`. Views: `logs` (firmware log lines),
-    `telemetry` (one row per telemetry packet, `from_node` is the sender, `fields` is JSON),
+    `telemetry` (one row per telemetry packet, `fields` is JSON),
     `packets` (every received packet; `id` is the packet id and `text` the decoded text of a
-    text message), `events` (connections, node updates, marks). Every view
+    text message), `events` (connections, node updates, marks). `from_node` and `to_node` are
+    ids such as `!0acb4700` (`^all` for a broadcast), with the numbers in
+    `from_num` and `to_num`. Every view
     has `ts` (epoch seconds), `time` (timestamp), `port` (the radio that recorded it) and
     `role`; the full column list is the `meshtastic://recorder/schema` resource. Read a JSON
     field with `fields->>'battery_level'`. Filter on `ts` for speed, such as
@@ -1613,7 +1644,7 @@ def events_window(
 
 
 @app.tool()
-@meta("destructive")
+@meta("write")
 def mark_event(
     label: str,
     note: str | None = None,
@@ -1648,7 +1679,7 @@ def recorder_status() -> RecorderStatus:
 
 
 @app.tool()
-@meta("destructive")
+@meta("write")
 def recorder_pause(reason: str | None = None) -> RecorderSwitchResult:
     """Pause writes to all four streams; resume with `recorder_resume`.
 
@@ -1666,7 +1697,7 @@ def recorder_pause(reason: str | None = None) -> RecorderSwitchResult:
 
 
 @app.tool()
-@meta("destructive")
+@meta("write")
 def recorder_resume() -> RecorderSwitchResult:
     """Resume writes after `recorder_pause`. No-op if already running."""
     get_recorder().resume()
@@ -1674,7 +1705,7 @@ def recorder_resume() -> RecorderSwitchResult:
 
 
 @app.tool()
-@meta("destructive")
+@meta("write")
 def recorder_export(
     start: str,
     end: str,

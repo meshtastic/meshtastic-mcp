@@ -13,6 +13,7 @@ reboot counter in `MyNodeInfo` only counts on ESP32, and reads 0 on nRF52.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import functools
 import inspect
@@ -128,7 +129,6 @@ def _bool(path: str, value: Any) -> bool:
 
 def _plan_channel(plan: _Plan, node: Any, index: int, rest: str, value: Any) -> None:
     from meshtastic.protobuf import channel_pb2
-    from meshtastic.util import fromPSK
 
     channels = node.channels or []
     if index >= len(channels):
@@ -157,13 +157,33 @@ def _plan_channel(plan: _Plan, node: Any, index: int, rest: str, value: Any) -> 
         current.role = channel_pb2.Channel.Role.SECONDARY  # setting a field adds the channel
     segments = rest.removeprefix("settings.").split(".")
     if segments == ["psk"]:
-        current.settings.psk = fromPSK(str(value))
+        current.settings.psk = _psk(f"channel.{index}.psk", str(value))
         return
     try:
         parent, leaf = protopath.walk_to_field(current.settings, segments)
         setattr(parent, leaf.name, protopath.coerce_scalar(leaf, value))
     except (protopath.PathError, TypeError, ValueError) as exc:
         raise BackendError(f"channel.{index}.{rest}: {exc}") from exc
+
+
+def _psk(path: str, value: str) -> bytes:
+    """A channel key from a keyword, `0x` hex, or base64 with or without a `base64:` prefix."""
+    from meshtastic.util import fromPSK
+
+    try:
+        if value in ("", "none", "default", "random") or value.startswith("simple"):
+            return fromPSK(value)
+        try:
+            key = bytes.fromhex(value.removeprefix("0x")) if value.startswith("0x") else None
+        except ValueError:
+            key = None  # base64 can start with 0x too
+        if key is None:
+            key = base64.b64decode(value.removeprefix("base64:"), validate=True)
+    except ValueError as exc:
+        raise BackendError(f"{path}: not a key ({exc})") from exc
+    if len(key) not in (1, 16, 32):
+        raise BackendError(f"{path}: a key is 1, 16 or 32 bytes, and this is {len(key)}")
+    return key
 
 
 def _fixed_position(node: Any) -> Any:

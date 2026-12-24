@@ -134,7 +134,12 @@ def _serial_of(key: str) -> str | None:
 def _key_for(port: str) -> str:
     """`device_key`, except that a port no longer enumerated (a board in UF2 mode or between
     app and bootloader) maps to the live lease claimed on it: by the path it was claimed
-    under, or by its USB serial in the by-id name."""
+    under, or by its USB serial in the by-id name. A `ble:` address maps to the radio the
+    registry has seen it on."""
+    if port.startswith("ble:"):
+        from . import device_names
+
+        return device_names.key_for_ble(port[len("ble:") :]) or port.lower()
     key = device_key(port)
     if not key.startswith("dev:"):
         return key
@@ -272,8 +277,12 @@ def break_lease(port_or_device: str) -> dict[str, Any] | None:
 
 
 def check(port: str, lease: str | None) -> None:
-    """Refuse a device call on `port` unless it is unleased or `lease` holds it."""
-    path = _path(_key_for(port))
+    """Refuse a device call on `port` unless it is unleased or `lease` holds it. A BLE radio
+    nothing has identified yet passes: no lease can name it."""
+    key = _key_for(port)
+    if key.startswith("ble:"):
+        return
+    path = _path(key)
     now = time.time()
     record = _read(path)
     if not _live(record, now):

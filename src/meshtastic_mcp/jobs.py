@@ -43,6 +43,11 @@ _active: dict[str, dict[str, Any]] = {}
 LOCK = threading.Lock()
 """Guards every mutation of a job's state dict — worker bodies included."""
 
+KEEP_FINISHED = 200
+"""Finished jobs kept for `poll`; a long-lived `serve` drops the oldest."""
+KEEP_FINISHED_S = 60.0
+"""A job that ended less than this ago is kept whatever the count, for whoever waits on it."""
+
 _ctx = threading.local()
 
 on_finish: list[Callable[[str, str, str], None]] = []
@@ -214,18 +219,23 @@ def start(
     }
     with LOCK:
         _active[job_id] = state
+        finished = sorted((s["finished_at"], i) for i, s in _active.items() if s.get("settled"))
+        for ended, old in finished[: max(0, len(finished) - KEEP_FINISHED)]:
+            if ended <= time.time() - KEEP_FINISHED_S:
+                del _active[old]
 
     def _run() -> None:
         _ctx.state = state
         _ctx.progress = state["progress"]
         try:
             worker_body(state, log_path)
-        except Exception as exc:
-            log_path.write_text(f"{kind} worker error: {exc}\n", encoding="utf-8")
+        except BaseException as exc:  # a tool that calls sys.exit must not leave it "running"
+            error = str(exc) if isinstance(exc, Exception) else repr(exc)
+            log_path.write_text(f"{kind} worker error: {error}\n", encoding="utf-8")
             with LOCK:
                 state["status"] = "failed"
                 state["finished_at"] = time.time()
-                state["error"] = str(exc)
+                state["error"] = error
         finally:
             _ctx.state = None
             _ctx.progress = None
@@ -233,6 +243,7 @@ def start(
                 state["proc"] = None
                 if state.get("cancel_requested") and state["status"] == "failed":
                     state["status"] = "cancelled"
+                state["finished_at"] = state["finished_at"] or time.time()
                 state["settled"] = True
                 status = state["status"]
             for listener in list(on_finish):
@@ -265,12 +276,19 @@ def _hold_lease(state: dict[str, Any], lease: str) -> None:
         time.sleep(_LEASE_RENEW_S)
 
 
+def _unknown(job_id: str) -> str:
+    return (
+        f"Unknown job_id {job_id!r}; a restart forgets every job, and only the last "
+        f"{KEEP_FINISHED} finished ones are kept."
+    )
+
+
 def poll(job_id: str, tail_lines: int = 50) -> dict[str, Any]:
     """Status, elapsed time, artifacts and a log tail for a job from `start`."""
     with LOCK:
         state = _active.get(job_id)
     if state is None:
-        return {"error": f"Unknown job_id {job_id!r}; jobs end when the server restarts."}
+        return {"error": _unknown(job_id)}
 
     with LOCK:
         elapsed = round((state["finished_at"] or time.time()) - state["started_at"], 1)
@@ -304,7 +322,7 @@ def cancel(job_id: str) -> dict[str, Any]:
     with LOCK:
         state = _active.get(job_id)
         if state is None:
-            return {"error": f"Unknown job_id {job_id!r}; jobs end when the server restarts."}
+            return {"error": _unknown(job_id)}
         status = state["status"]
         if status != "running":
             return {"job_id": job_id, "status": status, "cancelled": False}

@@ -228,6 +228,42 @@ def test_a_portless_call_that_finds_its_own_board_is_refused_while_another_lease
     assert "names no port" not in mine.content[0].text
 
 
+def test_a_lease_covers_the_radios_ble_address(server, monkeypatch) -> None:
+    from meshtastic_mcp import device_names
+
+    monkeypatch.setattr("meshtastic_mcp.backends.legacy.device_info", lambda **_: {"port": "x"})
+    device_names.record_seen(PORT, {"node_num": 0xAA13, "model": "HELTEC_V3"})
+    held = leases.claim(PORT, holder="eval run")
+    stranger = {"port": "ble:34:B7:DA:62:18:C5"}
+    for args in (stranger, {**stranger, "lease": held["lease"]}):  # not identified yet
+        assert _call(server, "device_info", args).is_error is False
+    device_names.record_ble(0xAA13, "34:B7:DA:62:18:C5", "Meshtastic_aa13")
+    for ble in ("ble:34:b7:da:62:18:c5", "ble:Meshtastic_aa13", "ble:heltec-v3-aa13"):
+        refused = _call(server, "device_info", {"port": ble})
+        assert refused.is_error and "leased to eval run" in refused.content[0].text, ble
+        mine = _call(server, "device_info", {"port": ble, "lease": held["lease"]})
+        assert mine.is_error is False, mine.content
+
+
+def test_a_radio_first_seen_over_ble_obeys_its_lease(store) -> None:
+    from meshtastic_mcp import device_names
+
+    device_names.record_ble(0xAA13, "34:B7:DA:62:18:C5", "Meshtastic_aa13")
+    device_names.record_seen(PORT, {"node_num": 0xAA13, "model": "HELTEC_V3"})
+    leases.claim(PORT, holder="eval run")
+    with pytest.raises(LeaseError, match="leased to eval run"):
+        leases.check("ble:34:B7:DA:62:18:C5", None)
+    assert len(device_names.listing([])) == 1
+
+
+def test_an_empty_ble_address_is_not_some_other_radio(store) -> None:
+    from meshtastic_mcp import device_names
+
+    device_names.record_seen(PORT, {"node_num": 0xAA13, "model": "HELTEC_V3"})
+    leases.claim(PORT, holder="eval run")
+    leases.check("ble:", None)
+
+
 def test_a_port_given_in_vendor_args_is_checked_against_its_lease(server) -> None:
     leases.claim(PORT, holder="eval run")
     refused = _call(

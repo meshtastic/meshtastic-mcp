@@ -40,6 +40,12 @@ def _no_attached_radios(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("serial.tools.list_ports.comports", lambda *a, **k: [])
 
 
+@pytest.fixture(autouse=True)
+def _no_attached_phone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With `[android-fast]` a screen read installs a helper on this host's phone."""
+    monkeypatch.setattr("meshtastic_mcp.emulator.u2.available", lambda: False)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _session_userprefs() -> Iterator[None]:
     """Replace the root fixture that bakes the test profile into `userPrefs.jsonc`.

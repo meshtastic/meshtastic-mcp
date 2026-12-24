@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import base64
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -231,6 +232,44 @@ def test_snapshot_and_restore_cover_owner_and_channels(radio) -> None:
     assert radio.channels[1].settings.name == "bench"
     assert radio.channels[1].settings.psk == b"\x07" * 16
     assert result["verified"] is True
+
+
+KEY = bytes(range(32))
+
+
+LOOKS_LIKE_HEX = bytes([0xD3, 0x10]) + bytes(30)
+
+
+@pytest.mark.parametrize(
+    ("psk", "key"),
+    [
+        (base64.b64encode(KEY).decode(), KEY),
+        ("base64:" + base64.b64encode(KEY).decode(), KEY),
+        ("0x" + KEY.hex(), KEY),
+        (base64.b64encode(LOOKS_LIKE_HEX).decode(), LOOKS_LIKE_HEX),  # starts with "0x"
+    ],
+)
+def test_a_channel_key_is_taken_as_base64_or_hex(radio, psk: str, key: bytes) -> None:
+    result = core.configure(changes={"channel.1.name": "bench", "channel.1.psk": psk})
+    assert radio.channels[1].settings.psk == key
+    assert result["verified"] is True
+
+
+@pytest.mark.parametrize("psk", ["hunter2", "AAECAw==", "base64:A!Q==", "0x1234"])
+def test_a_bad_channel_key_is_refused_before_anything_is_written(radio, psk: str) -> None:
+    with pytest.raises(ToolError, match=r"channel\.1\.psk"):
+        core.configure(changes={"channel.1.psk": psk})
+    assert radio.sent == []
+
+
+def test_a_write_outlives_the_lease_taken_for_it(radio, monkeypatch) -> None:
+    def gone(lease):
+        raise leases.LeaseError(f"no lease {lease}")
+
+    leases.CURRENT.set(None)
+    monkeypatch.setattr(connection, "resolve_port", lambda p: "/dev/ttyUSB0")
+    monkeypatch.setattr(leases, "release", gone)
+    assert core.configure(changes={"device.role": "CLIENT_MUTE"})["verified"] is True
 
 
 def test_diff_withholds_channel_keys(radio) -> None:

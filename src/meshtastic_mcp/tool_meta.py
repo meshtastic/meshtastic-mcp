@@ -80,5 +80,10 @@ def hints(name: str) -> ToolAnnotations:
     )
 
 
+LEASE_TOOLS = frozenset({"claim", "release"})
+"""Not read-only by hint, but a read-only caller gets them: they change no device."""
+
+
 def read_only_names() -> set[str]:
-    return {name for name, m in META.items() if m.kind == "read"}
+    """The tools a read-only caller gets."""
+    return {name for name, m in META.items() if m.kind == "read"} | LEASE_TOOLS

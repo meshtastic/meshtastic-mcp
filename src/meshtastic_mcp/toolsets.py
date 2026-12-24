@@ -7,7 +7,8 @@ Every tool schema a client loads costs context. `MESHTASTIC_MCP_TOOLSETS` names 
 expose. Unset exposes the device, app, hardware and replay groups; `all` adds the specialist
 groups (firmware, android, apple, rf, sdk, display, tak), and `legacy`, the pre-1.0 names,
 comes only when named. A `-group` entry drops one.
-`MESHTASTIC_MCP_READ_ONLY=1` hides every tool that can change state. Those two set what the
+`MESHTASTIC_MCP_READ_ONLY=1` hides every tool that can change a device or write a
+file, and keeps `claim` and `release`. Those two set what the
 server exposes. Over HTTP a caller sees less when its bearer token has scopes, or when it asks
 with `?toolsets=` or `?read_only=1` on the URL; neither shows more. A hidden tool is not listed
 and cannot be called.

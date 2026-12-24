@@ -85,7 +85,7 @@ Set variables in the server's environment or the client's `env` block. Every var
 | Variable | Effect |
 | --- | --- |
 | `MESHTASTIC_MCP_TOOLSETS` | Comma-separated toolsets to expose. Unset is the default groups (`core`, `app`, `hardware`, `replay`); `all` adds the specialist groups; `legacy` comes only when named; `-group` drops one. |
-| `MESHTASTIC_MCP_READ_ONLY` | `1` hides every tool that can change state. |
+| `MESHTASTIC_MCP_READ_ONLY` | `1` hides every tool that can change a device or write a file; `claim` and `release` stay. |
 | `MESHTASTIC_MCP_CONFIRM` | `human` (default) or `agent`. By default irreversible tools always ask a person; `agent` lets an agent's `confirm=True` run them on an unattended bench. |
 | `MESHTASTIC_FIRMWARE_ROOT` | A firmware checkout. Makes the `firmware` toolset (build, boards, userPrefs) available; add it with `MESHTASTIC_MCP_TOOLSETS=all` or a list that names it, e.g. `core,app,hardware,replay,firmware`. |
 | `MESHTASTIC_MCP_DATA_DIR` | Where the server keeps leases, device names, jobs, logs and snapshots. |

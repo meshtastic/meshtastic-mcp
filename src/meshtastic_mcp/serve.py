@@ -15,6 +15,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import signal
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -170,7 +171,10 @@ def serve(host: str, port: int, tokens: Sequence[TokenEntry]) -> None:
     from .server import app
 
     app.auth = BenchTokenVerifier(tokens)
+    # uvicorn re-raises SIGTERM once it has shut down, which would skip the `finally`.
+    before = signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         app.run(transport="http", host=host, port=port)
     finally:
-        lock.close()
+        signal.signal(signal.SIGTERM, before)
+        bridge.release_host(lock)

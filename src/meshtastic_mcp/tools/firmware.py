@@ -220,7 +220,7 @@ async def pio_flash(
 
     Args:
         env: The PlatformIO env to flash.
-        port: The board's serial port as `list_devices` reports it.
+        port: The board's serial port as `devices` reports it.
         confirm: `True` once the user agreed; omitted, a client that can ask prompts the
             human.
         userprefs: `USERPREFS_*` values for the rebuild before upload.
@@ -264,7 +264,7 @@ async def flash_start(
 
     Args:
         env: The PlatformIO env to flash.
-        port: The board's serial port as `list_devices` reports it.
+        port: The board's serial port as `devices` reports it.
         confirm: `True` once the user agreed; omitted, a client that can ask prompts the
             human.
         userprefs: `USERPREFS_*` values for the rebuild before upload.
@@ -325,7 +325,7 @@ async def erase_and_flash(
 
     Args:
         env: The PlatformIO env to flash.
-        port: The board's serial port as `list_devices` reports it.
+        port: The board's serial port as `devices` reports it.
         confirm: `True` once the user agreed; omitted, a client that can ask prompts the
             human.
         skip_build: Flash the newest existing image without building; it cannot combine
@@ -370,7 +370,7 @@ async def update_flash(
 
     Args:
         env: The PlatformIO env to flash.
-        port: The board's serial port as `list_devices` reports it.
+        port: The board's serial port as `devices` reports it.
         confirm: `True` once the user agreed; omitted, a client that can ask prompts the
             human.
         skip_build: Flash the newest existing image without building; it cannot combine

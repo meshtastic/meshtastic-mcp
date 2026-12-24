@@ -92,26 +92,58 @@ def _sql_str(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+# A view adds `from_num` beside `from_node`, and `to_num` beside `to_node`.
+_NODE_COLUMNS = {"from_node": "from_num", "to_node": "to_num"}
+
+
+def _node_sql(column: str) -> tuple[str, str]:
+    """SQL for a node column as an id (`!0acb4700`) and as its number, however it was recorded."""
+    as_id = (
+        f"CASE WHEN TRY_CAST({column} AS BIGINT) IS NOT NULL "
+        f"THEN '!' || printf('%08x', TRY_CAST({column} AS BIGINT)) ELSE {column} END"
+    )
+    as_number = (
+        f"CASE WHEN {column} = '^all' THEN 4294967295 "
+        f"WHEN {column} LIKE '!%' THEN TRY_CAST('0x' || substr({column}, 2) AS BIGINT) "
+        f"ELSE TRY_CAST({column} AS BIGINT) END"
+    )
+    return as_id, as_number
+
+
 def _view_sql(base: Path, stream: str, since: float | None = None) -> str:
     columns = STREAMS[stream]
     files = _stream_files(base, stream, since)
     if not files:
         nulls = ", ".join(f"CAST(NULL AS {t}) AS {c}" for c, t in columns.items())
-        return f"SELECT {nulls}, CAST(NULL AS TIMESTAMPTZ) AS time WHERE false"
+        nums = "".join(
+            f", CAST(NULL AS BIGINT) AS {n}" for c, n in _NODE_COLUMNS.items() if c in columns
+        )
+        return f"SELECT {nulls}, CAST(NULL AS TIMESTAMPTZ) AS time{nums} WHERE false"
     file_list = "[" + ", ".join(_sql_str(str(f)) for f in files) + "]"
     struct = "{" + ", ".join(f"{_sql_str(c)}: {_sql_str(t)}" for c, t in columns.items()) + "}"
+    ids = {c: _node_sql(c) for c in _NODE_COLUMNS if c in columns}
+    replaced = ", ".join(f"{as_id} AS {c}" for c, (as_id, _) in ids.items())
+    star = f"* REPLACE ({replaced})" if ids else "*"
+    nums = "".join(f", {number} AS {_NODE_COLUMNS[c]}" for c, (_, number) in ids.items())
     # The writer appends while we read, so the live file can end in a partial line, which
     # `ignore_errors` turns into an all-NULL row; `ts IS NOT NULL` drops it.
     return (
-        f"SELECT *, to_timestamp(ts) AS time FROM read_json({file_list}, "
+        f"SELECT {star}, to_timestamp(ts) AS time{nums} FROM read_json({file_list}, "
         f"format='newline_delimited', columns={struct}, ignore_errors=true) "
         "WHERE ts IS NOT NULL"
     )
 
 
 def schema() -> dict[str, dict[str, str]]:
-    """Each view's columns and DuckDB types, including the derived `time` column."""
-    return {name: {**cols, "time": "TIMESTAMPTZ"} for name, cols in STREAMS.items()}
+    """Each view's columns and DuckDB types, including the derived ones."""
+    return {
+        name: {
+            **cols,
+            "time": "TIMESTAMPTZ",
+            **{n: "BIGINT" for c, n in _NODE_COLUMNS.items() if c in cols},
+        }
+        for name, cols in STREAMS.items()
+    }
 
 
 def _jsonable(value: Any) -> Any:
@@ -179,7 +211,11 @@ def run(
             msg = f"query exceeded {timeout_s:g}s; narrow it with a WHERE on ts"
             raise QueryError(msg) from exc
         except duckdb.Error as exc:
-            raise QueryError(str(exc)) from exc
+            hint = ""
+            if any(f"source column {c}" in str(exc) for c in _NODE_COLUMNS):
+                hint = " `from_node` and `to_node` are ids such as '!0acb4700'; compare a node "
+                hint += "number to `from_num` or `to_num`."
+            raise QueryError(f"{exc}{hint}") from exc
         finally:
             timer.cancel()
         columns = [d[0] for d in cur.description or []]

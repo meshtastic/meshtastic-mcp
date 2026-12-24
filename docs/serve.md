@@ -22,7 +22,7 @@ The token is a shared secret over plain HTTP, so bind to a trusted LAN or a VPN 
 ]
 ```
 
-- `toolset:<name>` allows one [toolset](toolsets.md) and `toolset:all` every one the server exposes. `read_only` leaves only the tools that change nothing; alone, it covers every toolset.
+- `toolset:<name>` allows one [toolset](toolsets.md) and `toolset:all` every one the server exposes. `read_only` leaves the tools that change nothing, plus `claim` and `release`; alone, it covers every toolset.
 - Scopes only narrow. A token never reaches a tool that the server's own `MESHTASTIC_MCP_TOOLSETS` or `MESHTASTIC_MCP_READ_ONLY` hides.
 - A tool outside a token's scopes is neither listed nor callable, and the server's instructions leave it out. Scopes cover tools only: resources and prompts, which change nothing, stay readable.
 - `client_id` is the name the call log shows. An entry without one, without scopes, or with a scope the server does not know stops the server from starting.

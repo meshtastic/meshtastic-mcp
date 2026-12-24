@@ -66,8 +66,17 @@ def test_reads_archives_and_live_file_with_fixed_types(base: Path) -> None:
         base=base,
     )
     assert out["columns"] == ["from_node", "b"]
-    assert out["rows"] == [["!aaaa", 90], ["3735928559", 80], ["!bbbb", 101]]
+    assert out["rows"] == [["!aaaa", 90], ["!deadbeef", 80], ["!bbbb", 101]]
     assert out["truncated"] is False
+
+
+def test_a_node_is_found_by_number_and_the_error_for_an_id_column_says_how(base: Path) -> None:
+    by_number = "SELECT ts FROM telemetry WHERE from_num = {}"
+    assert recorder_query.run(by_number.format(0xDEADBEEF), base=base)["rows"] == [[2.0]]
+    assert recorder_query.run(by_number.format(0xBBBB), base=base)["rows"] == [[3.0]]
+    with pytest.raises(QueryError, match="from_num"):
+        recorder_query.run("SELECT ts FROM telemetry WHERE from_node = 48059", base=base)
+    assert recorder_query.run("SELECT to_num FROM packets", base=base)["rows"] == []
 
 
 def test_every_view_exists_when_its_files_are_missing_or_empty(base: Path) -> None:

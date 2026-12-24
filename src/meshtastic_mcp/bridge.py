@@ -18,6 +18,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import IO, Any
@@ -26,7 +27,7 @@ from fastmcp.server.transforms import GetToolNext, Transform
 from fastmcp.tools import Tool
 from fastmcp.utilities.versions import VersionSpec
 
-from . import toolsets
+from . import tool_meta, toolsets
 from .instructions import InstructionsMiddleware
 from .retired_tools import RetiredToolMiddleware
 
@@ -53,7 +54,8 @@ def _info_path() -> Path:
     return _data_dir() / "serve.json"
 
 
-def _try_lock(fh: IO[bytes]) -> bool:
+def _try_lock(fh: IO[bytes], *, probe: bool = False) -> bool:
+    """Take the server lock. A `probe` shares it, so two probes never look like a server."""
     if sys.platform == "win32":
         import msvcrt
 
@@ -66,10 +68,19 @@ def _try_lock(fh: IO[bytes]) -> bool:
     import fcntl
 
     try:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fh.fileno(), (fcntl.LOCK_SH if probe else fcntl.LOCK_EX) | fcntl.LOCK_NB)
     except OSError:
         return False
     return True
+
+
+def _lock_soon(fh: IO[bytes], *, probe: bool = False) -> bool:
+    """`_try_lock` past a client's probe, which holds the lock for an instant; a server holds
+    it for good."""
+    tries = 10
+    while not (locked := _try_lock(fh, probe=probe)) and (tries := tries - 1):
+        time.sleep(0.05)
+    return locked
 
 
 def source_commit() -> dict[str, Any] | None:
@@ -110,7 +121,7 @@ def claim_host(
     Raises `ServerAlreadyRunning` naming the other server.
     """
     fh = open(_lock_path(), "a+b")  # noqa: SIM115  (held for the process lifetime)
-    if not _try_lock(fh):
+    if not _lock_soon(fh):
         fh.close()
         other = _read_info()
         where = other.get("url", "an unknown address") if other else "an unknown address"
@@ -128,6 +139,12 @@ def claim_host(
     return fh
 
 
+def release_host(lock: IO[bytes]) -> None:
+    """End `claim_host`: withdraw the address while the lock is still ours, then let it go."""
+    _info_path().unlink(missing_ok=True)
+    lock.close()
+
+
 def _read_info() -> dict[str, Any] | None:
     try:
         return json.loads(_info_path().read_text(encoding="utf-8"))
@@ -140,7 +157,9 @@ def find_local() -> dict[str, Any] | None:
     if not _lock_path().exists():
         return None
     with open(_lock_path(), "a+b") as fh:
-        if _try_lock(fh):
+        # Windows has no shared lock, so there another client's probe can be in the way.
+        free = (_lock_soon if sys.platform == "win32" else _try_lock)(fh, probe=True)
+        if free:
             return None  # nobody holds it: no server, whatever serve.json still says
     return _read_info()
 
@@ -194,7 +213,7 @@ class ClientFilter(Transform):
 
     def _visible(self, tool: Tool) -> bool:
         read_only = bool(tool.annotations and tool.annotations.read_only_hint)
-        if self._read_only and not read_only:
+        if self._read_only and not read_only and tool.name not in tool_meta.LEASE_TOOLS:
             return False
         return toolsets.toolset_of(tool.name) in self._toolsets
 

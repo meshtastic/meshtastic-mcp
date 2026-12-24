@@ -315,7 +315,7 @@
   "toolset": "core"
  },
  "config_snapshot": {
-  "destructive": true,
+  "destructive": false,
   "idempotent": false,
   "open_world": true,
   "port": "device",
@@ -657,7 +657,7 @@
   "toolset": "legacy"
  },
  "mark_event": {
-  "destructive": true,
+  "destructive": false,
   "idempotent": false,
   "open_world": false,
   "port": "device",
@@ -667,10 +667,10 @@
  },
  "nrf52_backup_firmware": {
   "destructive": false,
-  "idempotent": true,
+  "idempotent": false,
   "open_world": true,
   "port": "named",
-  "read_only": true,
+  "read_only": false,
   "title": "nRF52 Back Up Firmware",
   "toolset": "hardware"
  },
@@ -846,7 +846,7 @@
   "toolset": "legacy"
  },
  "recorder_export": {
-  "destructive": true,
+  "destructive": false,
   "idempotent": false,
   "open_world": false,
   "port": "device",
@@ -855,7 +855,7 @@
   "toolset": "core"
  },
  "recorder_pause": {
-  "destructive": true,
+  "destructive": false,
   "idempotent": false,
   "open_world": false,
   "port": "device",
@@ -864,7 +864,7 @@
   "toolset": "core"
  },
  "recorder_resume": {
-  "destructive": true,
+  "destructive": false,
   "idempotent": false,
   "open_world": false,
   "port": "device",
@@ -1089,7 +1089,7 @@
   "toolset": "legacy"
  },
  "serial_close": {
-  "destructive": true,
+  "destructive": false,
   "idempotent": false,
   "open_world": false,
   "port": "device",
