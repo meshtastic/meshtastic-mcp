@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -139,13 +140,14 @@ def test_concurrent_claims_from_several_processes_have_one_winner(store: Path) -
 
 
 def test_a_job_carries_its_lease_and_renews_it(monkeypatch) -> None:
-    monkeypatch.setattr(jobs, "_LEASE_RENEW_S", 0.2)
+    monkeypatch.setattr(jobs, "_LEASE_RENEW_S", 1.0)  # each renewal lasts 3 s
     held = leases.claim(PORT, ttl_s=1)
     seen: dict = {}
+    checked = threading.Event()
 
     def body(state, log_path):
         seen["lease"] = leases.CURRENT.get()
-        time.sleep(1.5)
+        checked.wait(20)
         log_path.write_text("done")
         state["status"] = "done"
 
@@ -154,10 +156,13 @@ def test_a_job_carries_its_lease_and_renews_it(monkeypatch) -> None:
         job = jobs.start("test", "lease job", body)
     finally:
         leases.CURRENT.reset(token)
-    time.sleep(1.2)
-    # Past the 1 s TTL, the job's renewals keep the lease live.
-    with pytest.raises(LeaseError):
-        leases.check(PORT, None)
+    time.sleep(3.3)
+    # Past the claim and the first renewal, later renewals keep the lease live.
+    try:
+        with pytest.raises(LeaseError):
+            leases.check(PORT, None)
+    finally:
+        checked.set()
     deadline = time.time() + 5
     while jobs.poll(job["job_id"])["status"] == "running" and time.time() < deadline:
         time.sleep(0.05)

@@ -374,7 +374,9 @@ class CaptureDisplayResult(TypedDict):
 class CaptureScreenResult(TypedDict):
     """`capture_screen` result; the frame itself is the result's image content."""
 
-    backend: Annotated[str, Field(description="`null` when no camera is configured")]
+    backend: Annotated[
+        str, Field(description="`null` when no camera works, and then there is no image")
+    ]
     bytes: Annotated[int, Field(description="size of the PNG frame")]
     ocr_backend: NotRequired[str]
     ocr_text: NotRequired[str]

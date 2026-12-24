@@ -201,10 +201,11 @@ class FfmpegBackend:
 # ---------- Null backend ---------------------------------------------------
 
 
-# A tiny valid 1×1 transparent PNG so callers always get a decodable image.
+# A valid 1×1 black PNG so callers always get a decodable image.
 _BLACK_1X1_PNG = bytes.fromhex(
-    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
-    "0000000d49444154789c6300010000000500010d0a2db40000000049454e44ae426082"
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c48900"
+    "00000d4944415478da63606060f80f000104010080bbd15b0000000049454e44ae42"
+    "6082"
 )
 
 

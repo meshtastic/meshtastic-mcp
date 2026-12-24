@@ -189,8 +189,8 @@ def capture_screen(role: str | None = None, ocr: bool = True) -> CaptureScreenRe
 
     Returns the frame as an image, with `{backend, bytes, ocr_backend?, ocr_text?}`. Requires
     the `[ui]` extras (opencv-python-headless) and a camera configured via
-    `MESHTASTIC_UI_CAMERA_DEVICE[_<ROLE>]`. Falls back to a 1×1 black PNG from the null
-    backend when no camera is configured. The screen can show mesh-sourced text.
+    `MESHTASTIC_UI_CAMERA_DEVICE[_<ROLE>]`. With no working camera there is no image and
+    `backend` is `null`. The screen can show mesh-sourced text.
 
     Args:
         role: Which camera, picking `MESHTASTIC_UI_CAMERA_DEVICE_<ROLE>`; omit for the
@@ -205,6 +205,8 @@ def capture_screen(role: str | None = None, ocr: bool = True) -> CaptureScreenRe
     finally:
         cam.close()
 
+    if isinstance(cam, camera_mod.NullBackend):
+        return {"backend": cam.name, "bytes": 0}
     result: CaptureScreenResult = {"backend": cam.name, "bytes": len(png)}
     if ocr:
         from .. import ocr as ocr_mod

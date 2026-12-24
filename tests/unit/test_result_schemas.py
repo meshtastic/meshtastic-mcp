@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from types import SimpleNamespace
 
 import pytest
 from fastmcp import Client
@@ -124,9 +125,22 @@ def _pictures(result) -> list[bytes]:
 def test_a_camera_frame_is_a_picture_not_text(server, monkeypatch) -> None:
     from meshtastic_mcp import camera
 
-    monkeypatch.setattr(camera, "get_camera", lambda role=None: camera.NullBackend())
+    frame = camera.NullBackend().capture()
+    webcam = SimpleNamespace(name="webcam", capture=lambda: frame, close=lambda: None)
+    monkeypatch.setattr(camera, "get_camera", lambda role=None: webcam)
     monkeypatch.setenv("MESHTASTIC_MCP_TOOLSETS", "all")
     result = asyncio.run(server.app.local_provider.get_tool("capture_screen")).fn(ocr=False)
-    assert _pictures(result) == [camera.NullBackend().capture()]
-    assert result.structured_content["backend"] == "null"
+    assert _pictures(result) == [frame]
+    assert result.structured_content["backend"] == "webcam"
     assert "image_base64" not in result.structured_content
+
+
+def test_no_camera_means_no_picture_and_no_ocr(server, monkeypatch) -> None:
+    from meshtastic_mcp import ocr
+
+    monkeypatch.setenv("MESHTASTIC_UI_CAMERA_BACKEND", "null")
+    monkeypatch.setenv("MESHTASTIC_MCP_TOOLSETS", "all")
+    monkeypatch.setattr(ocr, "ocr_text", lambda png: pytest.fail("ran OCR on no frame"))
+    result = _call(server, "capture_screen")
+    assert _pictures(result) == []
+    assert result.structured_content["backend"] == "null"
