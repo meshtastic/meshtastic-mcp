@@ -162,3 +162,8 @@ def test_destructive_hint_survives_to_the_wire(server):
     ann = asyncio.run(go())
     assert ann["reboot"].destructive_hint is True
     assert ann["list_devices"].read_only_hint is True
+
+
+def test_a_read_only_caller_gets_no_tool_that_writes_a_file(server) -> None:
+    writes = {"nrf52_backup_firmware", "config_snapshot", "recorder_export", "mark_event"}
+    assert not writes & server.tool_meta.read_only_names()

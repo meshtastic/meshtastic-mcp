@@ -166,7 +166,7 @@ def serial_list() -> list[dict[str, Any]]:
 
 
 @app.tool()
-@meta("destructive")
+@meta("write")
 def serial_close(session_id: str) -> SerialCloseResult:
     """Terminate a serial monitor session and free its port.
 
@@ -691,7 +691,7 @@ async def nrf52_enter_uf2(
 
 
 @app.tool()
-@meta("read", open_world=True, title="nRF52 Back Up Firmware", port="named")
+@meta("write", open_world=True, title="nRF52 Back Up Firmware", port="named")
 async def nrf52_backup_firmware(port: str | None = None) -> Uf2BackupResult:
     """Copy CURRENT.UF2 (the installed application) off a board's UF2 drive into the data dir.
 

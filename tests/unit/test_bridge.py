@@ -11,6 +11,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -73,6 +74,24 @@ def test_a_server_killed_outright_leaves_nothing_to_find(data_dir: Path) -> None
     bridge.claim_host("http://127.0.0.1:10/mcp", None, "1").close()
 
 
+def test_two_clients_probing_at_once_do_not_see_a_stopped_server(data_dir: Path) -> None:
+    bridge.claim_host("http://127.0.0.1:9/mcp", None, "1").close()  # killed: serve.json stays
+    with open(data_dir / "serve.lock", "a+b") as other_client:
+        assert bridge._try_lock(other_client, probe=True)
+        assert bridge.find_local() is None
+
+
+def test_a_server_starts_while_a_client_probes(data_dir: Path) -> None:
+    probing = open(data_dir / "serve.lock", "a+b")  # noqa: SIM115
+    assert bridge._try_lock(probing, probe=True)
+    timer = threading.Timer(0.08, probing.close)
+    timer.start()
+    lock = bridge.claim_host("http://127.0.0.1:9/mcp", None, "1")
+    assert (data_dir / "serve.json").exists()
+    bridge.release_host(lock)
+    assert not (data_dir / "serve.json").exists()
+
+
 def test_no_server_means_no_bridge(data_dir: Path) -> None:
     assert bridge.find_local() is None
     assert bridge.auto_target({}) is None
@@ -118,6 +137,7 @@ def test_client_filter_applies_this_clients_read_only_and_toolsets() -> None:
     tools = [_tool("inspect", True), _tool("admin", False), _tool("build", False)]
     read_only = bridge.ClientFilter({"MESHTASTIC_MCP_READ_ONLY": "1"})
     assert [t.name for t in asyncio.run(read_only.list_tools(tools))] == ["inspect"]
+    assert [t.name for t in asyncio.run(read_only.list_tools([_tool("claim", False)]))] == ["claim"]
     core = bridge.ClientFilter({"MESHTASTIC_MCP_TOOLSETS": "core"})
     assert [t.name for t in asyncio.run(core.list_tools(tools))] == ["inspect", "admin"]
     assert len(asyncio.run(bridge.ClientFilter({}).list_tools(tools))) == 2
@@ -181,7 +201,7 @@ def served(tmp_path: Path):
     else:
         proc.kill()
         pytest.fail("serve did not start listening")
-    yield SimpleNamespace(env=env, port=port, data=data)
+    yield SimpleNamespace(env=env, port=port, data=data, proc=proc)
     proc.terminate()
     proc.wait(timeout=20)
 
@@ -237,9 +257,9 @@ def test_the_default_stdio_entry_bridges_to_the_hosts_server(served) -> None:
 
         async with _stdio(served.env, {"MESHTASTIC_MCP_READ_ONLY": "1"}) as client:
             names = {t.name for t in await client.list_tools()}
-            assert "inspect" in names and "claim" not in names and "admin" not in names
+            assert {"inspect", "claim", "release"} <= names and "admin" not in names
             told = client.instructions or ""
-            assert "`devices`" in told and "`claim`" not in told
+            assert "`devices`" in told and "`configure`" not in told
 
     asyncio.run(run())
 
@@ -254,3 +274,10 @@ def test_a_second_serve_on_the_host_refuses_to_start(served) -> None:
     )
     assert out.returncode != 0
     assert "already runs on this host" in out.stderr
+
+
+def test_a_stopped_server_withdraws_its_address(served) -> None:
+    assert (served.data / "serve.json").exists()
+    served.proc.terminate()  # SIGTERM, as systemd stops it
+    served.proc.wait(timeout=20)
+    assert not (served.data / "serve.json").exists()

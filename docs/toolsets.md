@@ -5,7 +5,7 @@ Every tool a client loads costs context. Two environment variables shrink what t
 | Variable | Effect |
 | --- | --- |
 | `MESHTASTIC_MCP_TOOLSETS` | Comma-separated groups to expose. Unset exposes the groups marked "by default" below. `all` adds every specialist group; `legacy` comes only when named (`all,legacy`). A `-group` entry drops one. |
-| `MESHTASTIC_MCP_READ_ONLY` | `1` hides every tool that is not read-only. |
+| `MESHTASTIC_MCP_READ_ONLY` | `1` hides every tool that is not read-only, except `claim` and `release`. |
 
 <!-- BEGIN GENERATED GROUPS: `meshtastic-mcp docs generate` -->
 | Group | Exposed | What it holds | Tools |

@@ -30,6 +30,7 @@ the enqueue line would reintroduce a false positive.
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -210,3 +211,16 @@ def test_missing_packet_id_reports_unknown(stub_query):
     confirmed, _latency, reason = stub_query["core"]._confirm_tx(None, "/dev/ttyACM1", 0.5)
     assert confirmed is None
     assert reason and "packet id" in reason
+
+
+@pytest.mark.parametrize("recorded", ["/dev/ttyACM1", "tcp://bench-a:4403"])
+def test_a_send_to_a_named_radio_reads_the_port_the_recorder_used(
+    stub_query, monkeypatch, recorded
+):
+    core = stub_query["core"]
+    sent = {"ok": True, "target": "heltec-v3-aa13", "packet_id": PID}
+    backend = SimpleNamespace(send=lambda *_a: dict(sent))
+    monkeypatch.setattr(core.backends, "for_target", lambda _node: backend)
+    monkeypatch.setattr(core.connection, "resolve_port", lambda _node: recorded)
+    core.send(node="heltec-v3-aa13", text="hi", wait_for_tx=True)
+    assert set(stub_query["ports_queried"]) == {recorded}

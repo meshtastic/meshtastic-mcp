@@ -130,7 +130,7 @@ def test_tool_holds_the_connection_for_the_whole_wait(base: Path, monkeypatch) -
     monkeypatch.setattr(core.connection, "resolve_port", lambda p: p or RAK)
     monkeypatch.setattr(core.connection, "connect", fake_connect)
     monkeypatch.setattr(core.recorder_query, "wait_for", fake_wait)
-    monkeypatch.setattr(core, "get_recorder", lambda: SimpleNamespace(base_dir=base))
+    monkeypatch.setattr(core, "get_recorder", lambda: SimpleNamespace(base_dir=base, status=dict))
     out = core.wait_for("packets")
     assert events == [f"open {RAK}", "wait", "close"]
     assert out["port"] == RAK and out["matched"] is True
@@ -171,7 +171,7 @@ def test_tool_takes_the_radio_as_node_like_the_other_intent_tools(base: Path, mo
         "wait_for",
         lambda *a, **k: {"matched": False, "rows": [], "columns": [], "waited_s": 0.0},
     )
-    monkeypatch.setattr(core, "get_recorder", lambda: SimpleNamespace(base_dir=base))
+    monkeypatch.setattr(core, "get_recorder", lambda: SimpleNamespace(base_dir=base, status=dict))
 
     async def call(args: dict) -> tuple[bool, str]:
         async with Client(app) as c:
@@ -183,4 +183,41 @@ def test_tool_takes_the_radio_as_node_like_the_other_intent_tools(base: Path, mo
     err, _ = asyncio.run(call({"stream": "packets", "port": "/dev/ttyACM1"}))
     assert not err and opened[-1] == "resolved:/dev/ttyACM1"
     err, text = asyncio.run(call({"stream": "packets", "node": "a", "port": "b"}))
-    assert err and "not both" in text
+    assert err and "two radios" in text
+
+
+def test_a_paused_recorder_is_an_error_not_a_missing_packet(base: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from fastmcp.exceptions import ToolError
+
+    from meshtastic_mcp.tools import core
+
+    paused = {"paused": False}
+
+    @contextlib.contextmanager
+    def fake_connect(port=None, **_):
+        yield object()
+
+    def paused_meanwhile(*_a, **_k):
+        paused["paused"] = True
+        return {"matched": False, "rows": [], "columns": [], "waited_s": 1.0}
+
+    recorder = SimpleNamespace(base_dir=base, status=lambda: paused)
+    monkeypatch.setattr(core.connection, "resolve_port", lambda p: RAK)
+    monkeypatch.setattr(core.connection, "connect", fake_connect)
+    monkeypatch.setattr(core.recorder_query, "wait_for", paused_meanwhile)
+    monkeypatch.setattr(core, "get_recorder", lambda: recorder)
+    with pytest.raises(ToolError, match="paused"):
+        core.wait_for("packets")
+    monkeypatch.undo()
+    monkeypatch.setattr(core.connection, "resolve_port", lambda p: RAK)
+    monkeypatch.setattr(core.connection, "connect", fake_connect)
+    monkeypatch.setattr(core, "get_recorder", lambda: recorder)
+    started = time.monotonic()
+    with pytest.raises(ToolError, match="paused"):
+        core.wait_for("packets", where="false", timeout_s=40)
+    assert time.monotonic() - started < 30
+    _append(base / "packets.jsonl", _text(time.time() - 5))
+    assert core.wait_for("packets", since="-1m")["matched"] is True
+    assert "paused" in core._confirm_tx(1, RAK, 0.0)[2]

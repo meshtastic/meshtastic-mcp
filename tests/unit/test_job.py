@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 
 import pytest
@@ -94,3 +95,41 @@ def test_no_id_lists_jobs_newest_first(core) -> None:
     second = jobs.start("widgets", "second", _sleeper(0))
     ids = [j["job_id"] for j in asyncio.run(core.job())["jobs"]]
     assert ids.index(second["job_id"]) < ids.index(first["job_id"])
+
+
+def test_a_job_that_calls_exit_fails_with_its_code(core) -> None:
+    def body(state, log_path):
+        raise SystemExit(3)
+
+    job_id = jobs.start("test", "exits", body)["job_id"]
+    final = asyncio.run(jobs.wait(job_id, poll_s=0.01))
+    assert final["status"] == "failed" and "3" in final["worker_error"]
+
+
+def test_the_oldest_finished_jobs_are_forgotten_and_a_running_one_is_not(core, monkeypatch) -> None:
+    monkeypatch.setattr(jobs, "_active", {})
+    monkeypatch.setattr(jobs, "KEEP_FINISHED", 2)
+    monkeypatch.setattr(jobs, "KEEP_FINISHED_S", 0.0)
+    release = threading.Event()
+
+    def done(state, log_path):
+        state["status"] = "done"
+
+    def long(state, log_path):
+        release.wait(20)
+        state["status"] = "done"
+
+    running = jobs.start("test", "long", long)["job_id"]
+    ids = []
+    for n in range(4):
+        ids.append(jobs.start("test", f"short {n}", done)["job_id"])
+        asyncio.run(jobs.wait(ids[-1], poll_s=0.01))
+    try:
+        assert jobs.poll(running)["status"] == "running"
+        assert "error" in jobs.poll(ids[0])
+        assert jobs.poll(ids[-1])["status"] == "done"
+    finally:
+        release.set()
+    asyncio.run(jobs.wait(running, poll_s=0.01))
+    jobs.start("test", "next", done)
+    assert jobs.poll(running)["status"] == "done"  # started first, finished last

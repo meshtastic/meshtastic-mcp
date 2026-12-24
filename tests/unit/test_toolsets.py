@@ -209,6 +209,7 @@ def test_read_only_hides_every_mutating_tool(server) -> None:
     names = _listed(server, {toolsets.READ_ONLY_ENV: "1"})
     assert names and names <= server.tool_meta.read_only_names()
     assert "admin" not in names and "devices" in names
+    assert {"claim", "release"} <= names
 
 
 def test_hidden_tool_cannot_be_resolved(server) -> None:

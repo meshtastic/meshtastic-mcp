@@ -302,7 +302,7 @@ def interface_label(interface: Any) -> dict[str, Any]:
 
     Used as the `port`/`role` tag on every recorded row. SerialInterface
     has `devPath`; TCPInterface has `hostname`+`portNumber`; BLEInterface
-    has `address`. Falls back to the class name when none of those exist.
+    keeps its address on the bleak client. Falls back to the class name when none of those exist.
     """
     if interface is None:
         return {"port": None, "role": None}
@@ -314,7 +314,8 @@ def interface_label(interface: Any) -> dict[str, Any]:
         port_num = getattr(interface, "portNumber", None)
         endpoint = f"tcp://{hostname}:{port_num}" if port_num else f"tcp://{hostname}"
         return {"port": endpoint, "role": "tcp"}
-    address = getattr(interface, "address", None)
+    bleak_client = getattr(getattr(interface, "client", None), "bleak_client", None)
+    address = getattr(bleak_client, "address", None)
     if address:
-        return {"port": str(address), "role": "ble"}
+        return {"port": f"ble:{address}", "role": "ble"}
     return {"port": type(interface).__name__, "role": None}

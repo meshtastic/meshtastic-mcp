@@ -29,6 +29,9 @@ tool that replaces it.
   toolsets or to read-only tools, and `?toolsets=` or `?read_only=1` narrows one client (b0rxx).
 - **Which radio?** - with several radios attached, a client that can ask lets its user pick one
   when a call names none. Nothing is picked by default.
+- **`node` or `port`** - every tool that takes a radio takes it under either name.
+- **Leases over BLE** - a lease on a radio also covers its `ble:` address, once a BLE connection has
+  identified it.
 - **Pictures** - `capture_screen` and `capture_display` return the screen as an image the model can
   see. `capture_screen` no longer returns `image_base64`, and with no camera it returns no image.
 - **Result schemas** - every tool in the default list names the fields it returns.

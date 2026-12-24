@@ -43,6 +43,7 @@ The bench is shared, and a lease gives one session a radio for a while. `claim(p
 - `holder` is a short label shown to sessions that are refused.
 - A lease is a file in the data dir (`MESHTASTIC_MCP_DATA_DIR`), so every server on the host sees it: stdio servers from different sessions and one `serve` process alike.
 - A lease follows the board, not its port. It is keyed on the USB identity, so it survives a reboot, DFU mode or a replug that renames the port.
+- A lease also covers the radio's `ble:` address once a BLE connection has identified it, which `devices` shows as `ble_address`. A BLE radio nothing has connected to yet cannot be matched to a lease.
 - A job started under a lease keeps it until the job ends.
 - Only the TTL ends a lease nobody releases, and only a person breaks one early: `meshtastic-mcp leases` lists the live leases on the host, and `meshtastic-mcp leases --break <port or device>` ends one.
 
@@ -50,7 +51,7 @@ The bench is shared, and a lease gives one session a radio for a while. `claim(p
 
 ## Read-only mode
 
-`MESHTASTIC_MCP_READ_ONLY=1` hides every tool that can change state. A hidden tool is not listed and cannot be called, so an agent in read-only mode has no write tool to misuse. Set it in the server's environment: under `serve` it shapes the tool list for every client. See [toolsets.md](toolsets.md).
+`MESHTASTIC_MCP_READ_ONLY=1` hides every tool that can change a device or write a file. `claim` and `release` stay, so a reader can hold a radio steady while it looks. A hidden tool is not listed and cannot be called, so an agent in read-only mode has no write tool to misuse. Set it in the server's environment: under `serve` it shapes the tool list for every client. See [toolsets.md](toolsets.md).
 
 ## Config writes are read back
 

@@ -319,7 +319,7 @@ def resolve_port(port: str | None) -> str:
         raise ConnectionError(
             "No Meshtastic devices detected. Plug one in, set "
             f"{TCP_HOST_ENV}=<host[:port]> for a meshtasticd daemon, "
-            "or pass `port` explicitly. Run `list_devices` with "
+            "or pass `port` explicitly. Run `devices` with "
             "include_unknown=True to see all serial ports."
         )
     if len(candidates) > 1:

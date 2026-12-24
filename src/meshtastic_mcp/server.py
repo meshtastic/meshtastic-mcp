@@ -221,10 +221,7 @@ async def _with_lease_for(tool_name: str, lease: str | None, kwargs: dict[str, A
     try:
         for port in targets:
             try:
-                # A BLE radio has no lease key until the registry records its BLE identity.
-                resolved = (
-                    None if (port or "").startswith("ble:") else connection.resolve_port(port)
-                )
+                resolved = connection.resolve_port(port)
             except connection.ConnectionError:
                 resolved = None  # the tool reports the missing or ambiguous port itself
             if resolved is not None:

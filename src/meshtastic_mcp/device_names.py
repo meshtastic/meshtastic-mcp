@@ -71,6 +71,11 @@ def record_seen(port: str, node: dict[str, Any]) -> dict[str, Any]:
     with _lock():
         records = _load()
         rec = records.get(key, {})
+        num = node.get("node_num")
+        over_ble = [k for k in records if k != key and _is_ble(k)]
+        for other in over_ble:  # the same radio, first seen over BLE
+            if num is not None and records[other].get("node_num") == num:
+                rec = {**records.pop(other), **rec}
         taken = {r["name"] for k, r in records.items() if k != key and r.get("name")}
         rec.update({k: v for k, v in node.items() if v is not None})
         rec["port"] = port
@@ -89,7 +94,8 @@ def record_ble(node_num: int, address: str, ble_name: str | None) -> dict[str, A
     """
     with _lock():
         records = _load()
-        key = next((k for k, r in records.items() if r.get("node_num") == node_num), None)
+        known = [k for k, r in records.items() if r.get("node_num") == node_num]
+        key = min(known, key=_is_ble, default=None)
         key = key or f"ble:{address.lower()}"
         rec = records.get(key, {"port": f"ble:{address}", "node_num": node_num})
         rec["ble_address"] = address
@@ -108,16 +114,25 @@ def ble_target(name: str) -> str | None:
     return rec.get("ble_address") if rec else None
 
 
+def _is_ble(key: str) -> bool:
+    return key.startswith("ble:")
+
+
 def key_for_ble(address_or_name: str) -> str | None:
     """The registry key of the radio with this BLE address or advertised name."""
     needle = address_or_name.lower()
-    for key, rec in _load().items():
-        if needle in (
-            str(rec.get("ble_address", "")).lower(),
-            str(rec.get("ble_name", "")).lower(),
-        ):
-            return key
-    return None
+    known = [
+        key
+        for key, rec in _load().items()
+        if needle and needle in [str(rec.get(f) or "").lower() for f in ("ble_address", "ble_name")]
+    ]
+    return min(known, key=_is_ble, default=None)
+
+
+def ble_address(address_or_name: str) -> str:
+    """The BLE address behind an advertised name, or what was given if none is known."""
+    key = key_for_ble(address_or_name)
+    return (_load()[key].get("ble_address") if key else None) or address_or_name
 
 
 def rename(port_or_name: str, name: str) -> dict[str, Any]:

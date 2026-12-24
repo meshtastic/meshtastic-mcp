@@ -82,3 +82,20 @@ def test_a_ble_connect_to_a_radio_open_over_serial_is_refused(ble) -> None:
         with connection.connect(f"ble:{ADDRESS}"):
             pass
     assert ble.instances == []
+
+
+def test_wait_for_finds_a_row_recorded_over_ble(ble, tmp_path, monkeypatch) -> None:
+    import json
+    import time
+
+    from meshtastic_mcp.recorder.parsers import interface_label
+    from meshtastic_mcp.tools import core
+
+    recorder = SimpleNamespace(base_dir=tmp_path / "rec", status=dict)
+    recorder.base_dir.mkdir()
+    monkeypatch.setattr(core, "get_recorder", lambda: recorder)
+    with connection.connect("ble:Meshtastic_18c5") as iface:
+        row = {"ts": time.time(), "port": interface_label(iface)["port"], "id": 7}
+    (recorder.base_dir / "packets.jsonl").write_text(json.dumps(row) + "\n")
+    for node in ("ble:Meshtastic_18c5", f"ble:{ADDRESS}", "ble:heltec-v3-aa13"):
+        assert core.wait_for("packets", node=node, since="-1m", timeout_s=1)["matched"], node

@@ -4,7 +4,7 @@ A bench is one host with radios attached and several agents or people using them
 
 ## Names, leases and calls
 
-- Each radio gets a stable name, `<model>-<last four hex of its node id>`, the first time a connection reaches it. Every tool takes the name in place of a port, and it follows the board across re-enumeration. `devices()` lists them without opening a port. Rename one with `meshtastic-mcp devices --name <port-or-name> <new-name>`.
+- Each radio gets a stable name, `<model>-<last four hex of its node id>`, the first time a connection reaches it. Every tool takes the name in place of a port, as `node` or `port`, and it follows the board across re-enumeration. `devices()` lists them without opening a port. Rename one with `meshtastic-mcp devices --name <port-or-name> <new-name>`.
 - `claim` takes a radio for one session. Another session's device calls on it are refused until `release`, or until the lease runs out. A lease follows the board into its bootloader, and covers `uhubctl_power` off and `uhubctl_cycle` on the hub port behind it. Pass the handle `claim` returned as `lease` on your own calls. A person lists leases with `meshtastic-mcp leases` and ends one with `meshtastic-mcp leases --break <name>`.
 - One call per serial port runs at a time. A second call fails at once with a "busy" error rather than queuing, so retry it.
 - Anything longer than a minute runs as a job. The tool returns a `job_id`, and `job` follows it.
