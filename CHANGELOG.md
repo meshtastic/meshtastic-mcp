@@ -122,6 +122,9 @@ tool that replaces it.
   `local_model_*` tools.
 
 ### Fixed
+- **Meshtastic-Android 2.8.6 and later** - its Kotlin Toolchain checkout is recognized as
+  `MESHTASTIC_ANDROID_ROOT`, `scripts/build_android_apk.sh` builds it, and the app tools find the
+  `foss` debug build. The script takes `--flavor foss|google` instead of a Gradle `--variant`.
 - **`meshtastic-org-knowledge` frontmatter** - its description was not valid YAML, so a strict
   skill loader rejected it.
 - **Replay disconnect reason** - a link severed by a failed send in the stream, injector or

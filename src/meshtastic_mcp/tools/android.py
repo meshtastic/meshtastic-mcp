@@ -398,7 +398,7 @@ async def android_install(apk: str, serial: str | None = None) -> dict[str, Any]
 
     Args:
         apk: Path to the APK on this host, such as
-            `androidApp/build/outputs/apk/fdroid/debug/androidApp-fdroid-universal-debug.apk`.
+            `build/tasks/_android-foss_buildAndroidDebug/gradle-project-debug.apk`.
         serial: adb serial of a physical device; omit to target the emulator.
     """
     from .. import jobs

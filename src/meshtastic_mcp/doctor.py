@@ -141,12 +141,15 @@ def _repo_root_check(
     root = root_or_none_fn()
     if root:
         return Check(name, group, STATUS_OK, needed_for, detail=str(root), env_override=env_var)
+    value = os.environ.get(env_var)
     return Check(
         name,
         group,
         STATUS_MISSING,
         needed_for,
-        detail=f"{env_var} not set",
+        detail=f"{env_var}={value} is not a {clone_dir_hint} checkout"
+        if value
+        else f"{env_var} not set",
         fix=(
             f"git clone --recurse-submodules {clone_url} {clone_dir_hint} && "
             f"export {env_var}=$PWD/{clone_dir_hint}"
@@ -721,14 +724,14 @@ def _ocr_check() -> Check:
 
 
 def _java_check() -> Check:
-    """JDK 17+ required by the Android Gradle build."""
+    """JDK 17+, which an app version from before the Kotlin Toolchain needs for Gradle."""
     java = _which("java")
     if not java:
         return Check(
             "java",
             "android",
             STATUS_MISSING,
-            "build APK from source (Gradle requires JDK 17+)",
+            "build an APK older than 2.8.6 from source (Gradle, JDK 17+)",
             fix=_pkg(
                 "brew install --cask temurin@21",
                 "apt install openjdk-21-jdk  # or use SDKMAN: sdk install java 21-tem",
@@ -750,7 +753,7 @@ def _java_check() -> Check:
             env_override="JAVA_HOME",
         )
     detail = f"{java}  ({ver_line})" if ver_line else java
-    return Check("java", "android", STATUS_OK, "build APK from source", detail=detail)
+    return Check("java", "android", STATUS_OK, "build an older APK from source", detail=detail)
 
 
 def _java_version(java: str) -> tuple[int | None, str]:
@@ -780,7 +783,7 @@ def _java_version(java: str) -> tuple[int | None, str]:
 
 
 def _android_sdk_check() -> Check:
-    """Android SDK (ANDROID_HOME / ANDROID_SDK_ROOT) needed by Gradle."""
+    """Android SDK (ANDROID_HOME / ANDROID_SDK_ROOT) the app build needs."""
     sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
     if not sdk:
         # Try well-known defaults before flagging missing.
@@ -797,7 +800,7 @@ def _android_sdk_check() -> Check:
             "android-sdk",
             "android",
             STATUS_OK,
-            "build APK from source (Gradle ANDROID_HOME)",
+            "build APK from source (ANDROID_HOME)",
             detail=sdk,
             env_override="ANDROID_HOME",
         )
@@ -805,7 +808,7 @@ def _android_sdk_check() -> Check:
         "android-sdk",
         "android",
         STATUS_MISSING,
-        "build APK from source (Gradle ANDROID_HOME)",
+        "build APK from source (ANDROID_HOME)",
         fix=_pkg(
             "brew install --cask android-studio  # sets up SDK automatically",
             "apt install android-sdk  # or install Android Studio from developer.android.com",

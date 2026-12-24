@@ -344,6 +344,12 @@ def test_resolve_package_prefers_newest_update(monkeypatch) -> None:
     assert avd.resolve_package() == GOOGLE
 
 
+def test_resolve_package_finds_the_default_source_build(monkeypatch) -> None:
+    foss = "com.geeksville.mesh.foss.debug"
+    _fake_dumpsys(monkeypatch, {foss: "    lastUpdateTime=2026-12-01 09:00:00"})
+    assert avd.resolve_package() == foss
+
+
 def test_resolve_package_env_override_wins(monkeypatch) -> None:
     _fake_dumpsys(
         monkeypatch,

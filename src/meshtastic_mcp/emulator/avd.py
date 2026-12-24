@@ -50,9 +50,11 @@ DEFAULT_TCP_PORT = 4403
 _LAST_ANNOTATED: dict[str, dict[str, Any]] = {}
 
 # Known Meshtastic-Android applicationIds, most-specific first. This order only breaks
-# ties: resolve_package() prefers the most recently updated install. The fdroid debug
-# build is the build_android_apk.sh default (assembleFdroidDebug; no Play Services deps).
+# ties: resolve_package() prefers the most recently updated install. The foss debug
+# build is the build_android_apk.sh default (no Play Services deps); it was called fdroid
+# before 2.8.6.
 KNOWN_PACKAGES = (
+    "com.geeksville.mesh.foss.debug",
     "com.geeksville.mesh.fdroid.debug",
     "com.geeksville.mesh.google.debug",
     "com.geeksville.mesh",
@@ -411,8 +413,8 @@ def resolve_package(serial: str | None = None) -> str | None:
     `MESHTASTIC_MCP_ANDROID_PACKAGE`, when set and installed, wins. Otherwise the
     installed `KNOWN_PACKAGES` entry with the newest `lastUpdateTime` is used, so a
     freshly installed build beats a stale one; if any timestamp cannot be read the
-    `KNOWN_PACKAGES` order decides (fdroid debug first). Returns None if none are
-    installed. The app ships under several applicationIds (fdroid vs google, debug vs
+    `KNOWN_PACKAGES` order decides (foss debug first). Returns None if none are
+    installed. The app ships under several applicationIds (foss vs google, debug vs
     release) and a device may hold more than one side by side.
     """
     override = os.environ.get(PACKAGE_ENV, "").strip()
