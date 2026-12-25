@@ -9,7 +9,7 @@ meshtastic-mcp serve --host 0.0.0.0 --port 8765
 
 Every request needs `Authorization: Bearer <token>`. There is no anonymous mode: the server refuses to start without a token, rejects one shorter than 32 characters, and rejects a token file that group or other can read. Generate one with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`.
 
-The token is a shared secret over plain HTTP, so bind to a trusted LAN or a VPN interface. `--host` takes one address (default `127.0.0.1`) and the server listens only there, so a client on the same machine uses that address too.
+The token is a shared secret over plain HTTP, so bind to a trusted LAN or a VPN interface. `--host` takes one address (default `127.0.0.1`) and the server listens only there, so a client on the same machine uses that address too. The server answers only requests whose `Host` is the address it is bound to or a loopback name, and refuses a browser `Origin` from another site, so reach it by address. To use a hostname, list it in `FASTMCP_HTTP_ALLOWED_HOSTS` (`bench.lan:8765`).
 
 ## Scoped tokens
 

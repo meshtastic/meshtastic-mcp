@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -396,7 +397,6 @@ def test_capture_display_result_satisfies_its_schema(
 
     from .test_display_mirror import _FakeIface
 
-    _typed(tools.core.capture_display, "path", "bytes", "format", "blank", "panel_class")
     fake = _FakeIface()
 
     @contextlib.contextmanager
@@ -409,7 +409,11 @@ def test_capture_display_result_satisfies_its_schema(
     monkeypatch.setattr(dm, "_QUIET_S", 0.01)
     monkeypatch.setenv("MESHTASTIC_MCP_CAPTURE_DIR", str(tmp_path))
     args = {"timeout_s": 2, **({"out_path": out_path} if out_path else {})}
-    out = _ok(_run_tool(tools.core.capture_display, args))
+    result = _run_tool(tools.core.capture_display, args)
+    # Codex shows the model only structured content when there is any, so a picture has none.
+    assert result.structured_content is None
+    assert [block.type for block in result.content] == ["text", "image"]
+    out = json.loads(result.content[0].text)
     assert out["format"] == "MONO_VLSB" and out["screen_on_secs"] == 30
     assert Path(out["path"]).is_file()
 

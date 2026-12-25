@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import gzip
 import json
@@ -131,7 +132,7 @@ def test_tool_holds_the_connection_for_the_whole_wait(base: Path, monkeypatch) -
     monkeypatch.setattr(core.connection, "connect", fake_connect)
     monkeypatch.setattr(core.recorder_query, "wait_for", fake_wait)
     monkeypatch.setattr(core, "get_recorder", lambda: SimpleNamespace(base_dir=base, status=dict))
-    out = core.wait_for("packets")
+    out = asyncio.run(core.wait_for("packets"))
     assert events == [f"open {RAK}", "wait", "close"]
     assert out["port"] == RAK and out["matched"] is True
 
@@ -209,15 +210,15 @@ def test_a_paused_recorder_is_an_error_not_a_missing_packet(base: Path, monkeypa
     monkeypatch.setattr(core.recorder_query, "wait_for", paused_meanwhile)
     monkeypatch.setattr(core, "get_recorder", lambda: recorder)
     with pytest.raises(ToolError, match="paused"):
-        core.wait_for("packets")
+        asyncio.run(core.wait_for("packets"))
     monkeypatch.undo()
     monkeypatch.setattr(core.connection, "resolve_port", lambda p: RAK)
     monkeypatch.setattr(core.connection, "connect", fake_connect)
     monkeypatch.setattr(core, "get_recorder", lambda: recorder)
     started = time.monotonic()
     with pytest.raises(ToolError, match="paused"):
-        core.wait_for("packets", where="false", timeout_s=40)
+        asyncio.run(core.wait_for("packets", where="false", timeout_s=40))
     assert time.monotonic() - started < 30
     _append(base / "packets.jsonl", _text(time.time() - 5))
-    assert core.wait_for("packets", since="-1m")["matched"] is True
+    assert asyncio.run(core.wait_for("packets", since="-1m"))["matched"] is True
     assert "paused" in core._confirm_tx(1, RAK, 0.0)[2]

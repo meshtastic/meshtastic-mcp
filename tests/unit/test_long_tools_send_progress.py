@@ -96,6 +96,7 @@ def scripted(monkeypatch):
 
     fake = SimpleNamespace(
         PIPE=subprocess.PIPE,
+        DEVNULL=subprocess.DEVNULL,
         TimeoutExpired=subprocess.TimeoutExpired,
         Popen=lambda argv, **kw: subprocess.Popen(child(argv), **kw),
         run=lambda argv, **kw: subprocess.run(child(argv), **kw),

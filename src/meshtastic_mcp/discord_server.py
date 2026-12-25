@@ -267,7 +267,7 @@ def discord_attachments(message: str, channel: str | None = None) -> ToolResult:
         for mime, data in images
     ]
     text = TextContent(type="text", text=json.dumps(result, ensure_ascii=False))
-    return ToolResult(content=[text, *pictures], structured_content=result)
+    return ToolResult(content=[text, *pictures])
 
 
 @_tool()

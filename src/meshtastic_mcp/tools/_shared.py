@@ -20,7 +20,7 @@ from fastmcp.utilities.types import Image
 from mcp.types import TextContent
 
 from .. import confirm as confirm_mod
-from .. import hw_tools, jobs
+from .. import hw_tools, jobs, recorder_query
 
 # Tool helpers log as the server.
 log = logging.getLogger("meshtastic_mcp.server")
@@ -67,6 +67,16 @@ async def _confirmed_hw_call(
             return cast(dict[str, Any], pending)
         result = await _off_loop(lambda: call(True))
     return _raise_if_failed(result, "the command")
+
+
+async def _cancellable(fn: Callable[[recorder_query.Cancel], Any]) -> Any:
+    """Run `fn` on a worker thread and tell it when the caller cancels or disconnects."""
+    cancel = recorder_query.Cancel()
+    try:
+        return await anyio.to_thread.run_sync(lambda: fn(cancel), abandon_on_cancel=True)
+    except anyio.get_cancelled_exc_class():
+        cancel.set()
+        raise
 
 
 async def _off_loop(fn: Callable[[], Any]) -> Any:
@@ -173,7 +183,10 @@ def _capture_dir(out_dir: str) -> Path:
 
 
 def _with_image(png: bytes, result: Mapping[str, Any]) -> ToolResult:
-    """`result` as the structured content, beside the picture itself for the model to see."""
+    """`result` as JSON text beside the picture itself for the model to see.
+
+    No structured content: a client that prefers it (Codex) passes the model nothing else.
+    """
     image = Image(data=png, format="png").to_image_content()
     text = TextContent(type="text", text=json.dumps(result))
-    return ToolResult(content=[text, image], structured_content=dict(result))
+    return ToolResult(content=[text, image])

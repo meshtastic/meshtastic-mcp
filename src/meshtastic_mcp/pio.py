@@ -29,11 +29,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
@@ -205,6 +207,26 @@ def _kill_group(proc: subprocess.Popen[str]) -> None:
         proc.kill()
 
 
+def _follow(path: Path, proc: subprocess.Popen[str]) -> Iterator[str]:
+    """Yield the lines `proc` writes to `path` until it has exited and the file is read out."""
+    pending = ""
+    with path.open(encoding="utf-8", errors="replace") as fh:
+        while True:
+            exited = proc.poll() is not None
+            chunk = fh.readline()
+            if chunk:
+                pending += chunk
+                if pending.endswith("\n"):
+                    yield pending
+                    pending = ""
+            elif exited:
+                break
+            else:
+                time.sleep(0.05)
+    if pending:
+        yield pending
+
+
 def _run_capturing(
     argv: Sequence[str],
     *,
@@ -299,16 +321,38 @@ def _run_capturing(
     # Append mode: the TUI truncates on startup, the session may produce
     # many tee'd commands (erase + flash + factory-reset response), and
     # we want all of them chronologically in one log.
-    proc = subprocess.Popen(
-        list(argv),
-        cwd=str(cwd) if cwd else None,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        bufsize=1,  # line-buffered
-        env=env,
-        start_new_session=interruptible,
-    )
+    # A flash must outlive this server: its own session, and files where a dead reader's pipe
+    # would kill it on the next line of output.
+    detached = progress is not None and not interruptible
+    spool: Path | None = None
+    if detached:
+        spool = Path(tempfile.mkdtemp(prefix="meshtastic-mcp-run-"))
+        with (spool / "out").open("w") as out_fh, (spool / "err").open("w") as err_fh:
+            proc = subprocess.Popen(
+                list(argv),
+                cwd=str(cwd) if cwd else None,
+                stdin=subprocess.DEVNULL,
+                stdout=out_fh,
+                stderr=err_fh,
+                text=True,
+                env=env,
+                start_new_session=True,
+            )
+        out_stream: Iterator[str] | TextIO = _follow(spool / "out", proc)
+        err_stream: Iterator[str] | TextIO = _follow(spool / "err", proc)
+    else:
+        proc = subprocess.Popen(
+            list(argv),
+            cwd=str(cwd) if cwd else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,  # line-buffered
+            env=env,
+            start_new_session=interruptible,
+        )
+        assert proc.stdout is not None and proc.stderr is not None
+        out_stream, err_stream = proc.stdout, proc.stderr
     if interruptible:
         jobs.register_process(proc)
     stdout_chunks: list[str] = []
@@ -353,9 +397,8 @@ def _run_capturing(
     if tee_header:
         _append_log(f"\n--- {tee_header} (start)\n")
 
-    assert proc.stdout is not None and proc.stderr is not None
-    t_out = threading.Thread(target=_tee, args=(proc.stdout, stdout_chunks), daemon=True)
-    t_err = threading.Thread(target=_tee, args=(proc.stderr, stderr_chunks), daemon=True)
+    t_out = threading.Thread(target=_tee, args=(out_stream, stdout_chunks), daemon=True)
+    t_err = threading.Thread(target=_tee, args=(err_stream, stderr_chunks), daemon=True)
     t_out.start()
     t_err.start()
 
@@ -399,6 +442,8 @@ def _run_capturing(
                 log_fh.close()
             except OSError:
                 pass
+        if spool is not None:
+            shutil.rmtree(spool, ignore_errors=True)
 
 
 def run(

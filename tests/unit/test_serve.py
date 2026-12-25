@@ -116,5 +116,7 @@ def test_serving_removes_the_token_from_the_environment(monkeypatch) -> None:
     monkeypatch.setenv(serve.TOKENS_ENV, json.dumps([_entry()]))
     serve.serve("127.0.0.1", 8765, serve.load_tokens())
     assert serve.TOKEN_ENV not in os.environ and serve.TOKENS_ENV not in os.environ
-    assert ran == [{"transport": "http", "host": "127.0.0.1", "port": 8765}]
+    assert ran == [
+        {"transport": "http", "host": "127.0.0.1", "port": 8765, "host_origin_protection": None}
+    ]
     assert isinstance(fake_app.auth, serve.BenchTokenVerifier)

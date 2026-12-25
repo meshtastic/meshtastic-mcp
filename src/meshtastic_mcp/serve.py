@@ -146,6 +146,17 @@ class BenchTokenVerifier(TokenVerifier):
         return AccessToken(token=token, client_id=matched.client_id, scopes=list(matched.scopes))
 
 
+def _guard(host: str) -> bool | None:
+    """Check `Host` and `Origin` on a LAN bind too; fastmcp alone guards only loopback.
+
+    `None` leaves the choice to fastmcp: a loopback bind, or an operator who set
+    `FASTMCP_HTTP_HOST_ORIGIN_PROTECTION`.
+    """
+    if "FASTMCP_HTTP_HOST_ORIGIN_PROTECTION" in os.environ:
+        return None
+    return None if host in ("127.0.0.1", "localhost", "::1") else True
+
+
 def serve(host: str, port: int, tokens: Sequence[TokenEntry]) -> None:
     """Serve over HTTP, as this host's one server. Raises `ServerAlreadyRunning`."""
     from . import _version, bridge
@@ -174,7 +185,7 @@ def serve(host: str, port: int, tokens: Sequence[TokenEntry]) -> None:
     # uvicorn re-raises SIGTERM once it has shut down, which would skip the `finally`.
     before = signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
-        app.run(transport="http", host=host, port=port)
+        app.run(transport="http", host=host, port=port, host_origin_protection=_guard(host))
     finally:
         signal.signal(signal.SIGTERM, before)
         bridge.release_host(lock)

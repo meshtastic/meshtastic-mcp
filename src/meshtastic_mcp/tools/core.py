@@ -15,6 +15,7 @@ from typing import Any, Literal, cast
 
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
+from fastmcp.tools import ToolResult
 
 from .. import (
     backends,
@@ -35,7 +36,6 @@ from ..backends import python as backends_python
 from ..recorder import get_recorder
 from ..schemas import (
     AdminResult,
-    CaptureDisplayResult,
     ClaimResult,
     ConfigDiffResult,
     ConfigSnapshotResult,
@@ -71,7 +71,7 @@ from ..schemas import (
 )
 from ..tool_meta import meta
 from ._app import app
-from ._shared import _capture_dir, _off_loop, _to_markdown_table, _with_image
+from ._shared import _cancellable, _capture_dir, _off_loop, _to_markdown_table, _with_image
 
 # ---------- Discovery & metadata ------------------------------------------
 
@@ -1186,7 +1186,7 @@ def capture_display(
     scale: int = 1,
     timeout_s: float = 20.0,
     wake: int | str | None = None,
-) -> CaptureDisplayResult:
+) -> ToolResult:
     """Capture the device's own screen from its framebuffer and write a PNG.
 
     Exact pixels for BaseUI and MUI, color included. Needs firmware with screen-mirror
@@ -1220,7 +1220,7 @@ def capture_display(
         target = _DISPLAY_CAPTURE_DIR / f"display-{Path(port).name if port else 'default'}.png"
     target.write_bytes(png)
     shown = {"path": str(target), "bytes": len(png), **result}
-    return cast(CaptureDisplayResult, _with_image(png, shown))
+    return _with_image(png, shown)
 
 
 @app.tool()
@@ -1503,7 +1503,7 @@ def release(lease: str) -> LeaseInfo:
 
 @app.tool()
 @meta("read", open_world=True)
-def wait_for(
+async def wait_for(
     stream: Literal["packets", "logs", "telemetry", "events"],
     where: str = "true",
     node: str | None = None,
@@ -1534,10 +1534,11 @@ def wait_for(
     # A row recorded before the pause still counts; a new one cannot arrive.
     paused = _recorder_paused()
     start = log_query._parse_time(since)
-    try:
+
+    def _wait(cancel: recorder_query.Cancel) -> tuple[str, dict[str, Any]]:
         resolved = connection.resolve_port(node)
         with connection.connect(port=resolved):
-            out = recorder_query.wait_for(
+            return resolved, recorder_query.wait_for(
                 stream,
                 where,
                 base=get_recorder().base_dir,
@@ -1545,7 +1546,11 @@ def wait_for(
                 port=_recorded_as(resolved),
                 timeout_s=min(timeout_s, 0.1) if paused else timeout_s,
                 max_rows=max_rows,
+                cancel=cancel,
             )
+
+    try:
+        resolved, out = await _cancellable(_wait)
     except (connection.ConnectionError, recorder_query.QueryError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
     if not out["matched"] and (paused := paused or _recorder_paused()) is not None:
@@ -1555,7 +1560,7 @@ def wait_for(
 
 @app.tool()
 @meta("read", open_world=True)
-def query(sql: str, max_rows: int = recorder_query.DEFAULT_MAX_ROWS) -> QueryResult:
+async def query(sql: str, max_rows: int = recorder_query.DEFAULT_MAX_ROWS) -> QueryResult:
     """Read-only DuckDB SQL over everything the recorder has captured, across rotations.
 
     Returns `{columns, rows, row_count, truncated}`. Views: `logs` (firmware log lines),
@@ -1575,7 +1580,10 @@ def query(sql: str, max_rows: int = recorder_query.DEFAULT_MAX_ROWS) -> QueryRes
         max_rows: Cap on the rows returned, 1 to 5000; `truncated` says more matched.
     """
     try:
-        result = recorder_query.run(sql, base=get_recorder().base_dir, max_rows=max_rows)
+        base = get_recorder().base_dir
+        result = await _cancellable(
+            lambda cancel: recorder_query.run(sql, base=base, max_rows=max_rows, cancel=cancel)
+        )
     except recorder_query.QueryError as exc:
         raise ToolError(str(exc)) from exc
     return cast(QueryResult, result)

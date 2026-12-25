@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from fastmcp.exceptions import NotFoundError
 
 from meshtastic_mcp.tools import android as tools_android
 from meshtastic_mcp.tools import replay as tools_replay
@@ -127,9 +128,10 @@ def test_prompts_registered(server) -> None:
 
 def test_e2e_resource_serves_bundled_docs_and_rejects_traversal(server) -> None:
     assert "# Loop: inbound" in server._resource_e2e_loop("loop-inbound")
-    # path-traversal / unknown returns the available list, never file contents outside refs
-    out = server._resource_e2e_loop("../../../../etc/passwd")
-    assert "unknown loop" in out and "root:" not in out
+    # path-traversal / unknown is a not-found error naming the loops, never file contents
+    with pytest.raises(NotFoundError, match="unknown loop") as caught:
+        server._resource_e2e_loop("../../../../etc/passwd")
+    assert "root:" not in str(caught.value)
 
 
 def test_android_tap_by_selector_returns_the_tapped_center_as_ints(server, monkeypatch) -> None:
