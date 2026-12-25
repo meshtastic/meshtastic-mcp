@@ -5,18 +5,63 @@ All notable changes are documented here. Format loosely follows
 
 ## [Unreleased]
 
+1.0 replaces 0.4's 132 tools with intent tools for a radio, a shared bench and the app under
+test. The pre-1.0 tools are hidden in a `legacy` toolset until 2.0, and a call to one names the
+tool that replaces it.
+
 ### Added
-- **Replay on a serial line** - `replay_start(serial=...)` and `meshtastic-mcp replay --serial`
-  serve the session as a radio's `serial.mode PROTO` UART instead of TCP. `serial="pty"` creates
-  a pseudo-terminal a client opens like a USB serial radio (`meshtastic --port <path>`); any
-  other value attaches to an existing tty as the radio, such as an emulator's UART pty or a
-  USB-UART adapter. `serial_baud` (default 38400) is the line speed and the pace of pty writes.
-  With `loop`, a device that went away is reopened when it is back (`replay/serial_link.py`).
-  The status's `synced` says a client has completed a handshake, since on a serial line
-  `connected` only means the line is open. An existing tty is held by one session, opened
-  exclusively. POSIX only; importing the replay package still works on Windows.
+- **Device intents** - `devices` lists a host's radios under stable names
+  (`<model>-<last four hex>`). `inspect` reads a radio. `configure` writes config, owner and
+  channels, reads every change back and keeps a snapshot to restore. `send` sends text,
+  positions, waypoints and requests and reports what delivery means. `admin` restarts, powers
+  off, edits the node DB, sets the time and adds contacts, and `reset` wipes settings, the node
+  DB or everything. Each takes `node` as a port,
+  a name, `tcp://host` or `ble:<address>`, and `configure`, `admin` and `reset` take `dest` for remote
+  admin over PKI.
+- **Server instructions** - a client learns where to start, how to share a bench and how to follow
+  a job before it loads any tool schema. They name only the tools that caller can see (b0rxx).
+- **Smaller schemas** - optional arguments no longer carry a generated null union, default and
+  title, which takes a fifth off the default list's input schemas. CI holds each to 5,000 bytes, where
+  Codex starts dropping descriptions (b0rxx).
+- **Unknown arguments** - a call that misspells an argument is refused with the names the tool takes
+  (b0rxx).
+- **Scoped tokens** - `MESHTASTIC_MCP_TOKENS_FILE` gives `serve` more tokens, each limited to some
+  toolsets or to read-only tools, and `?toolsets=` or `?read_only=1` narrows one client (b0rxx).
+- **Which radio?** - with several radios attached, a client that can ask lets its user pick one
+  when a call names none. Nothing is picked by default.
+- **`node` or `port`** - every tool that takes a radio takes it under either name.
+- **Leases over BLE** - a lease on a radio also covers its `ble:` address, once a BLE connection has
+  identified it.
+- **Pictures** - `capture_screen` and `capture_display` return the screen as an image the model can
+  see. `capture_screen` no longer returns `image_base64`, and with no camera it returns no image.
+- **Discord attachments** - `discord_attachments` shows the pictures on a message and the text of
+  its log files.
+- **Result schemas** - every tool in the default list names the fields it returns.
+- **Events (experimental)** - with the `[events]` extra, `MESHTASTIC_MCP_EVENTS=1` pushes
+  `node.offline`, `message.received` and `job.finished` to clients that subscribe over HTTP.
+- **A shared bench** - `claim` and `release` lease a radio so other sessions' calls on it are
+  refused; a lease follows the board into its bootloader and covers hub power cuts behind it. A
+  stdio client on a host with a running `serve` bridges to it, so one server owns the radios.
+- **The recorder** - `query` runs read-only SQL over recorded packets, logs and telemetry, and
+  `wait_for` waits for a matching row. Text messages carry their decoded text.
+- **`job`** - follows any background job (builds, flashes, sweeps), so no call outruns its timeout.
+- **Firmware** - `install` flashes a board with the flasher it needs (PlatformIO, UF2, nrfutil
+  DFU or esptool) and reads back the version. `vendor` passes through esptool, nrfutil and
+  picotool, with read-only subcommands ungated.
+- **The simulated radio** - `sim` and `sim_status` start, stop and read the replay sim, which
+  serves the phone API over TCP and firmware's WebSocket API (`ws://host:port/api/v1/ws`), and
+  `inject` feeds it text, positions, node info, waypoints, traceroutes and raw packets.
+- **Replay on a serial line** - `sim(action="start", serial=...)` and `meshtastic-mcp replay
+  --serial` serve the session as a radio's `serial.mode PROTO` UART instead of TCP. `serial="pty"`
+  creates a pseudo-terminal a client opens like a USB serial radio (`meshtastic --port <path>`); any
+  other value attaches to an existing tty as the radio, such as an emulator's UART pty or a USB-UART
+  adapter. `serial_baud` (default 38400) is the line speed and the pace of pty writes. With `loop`,
+  a device that went away is reopened when it is back (`replay/serial_link.py`). The status's
+  `synced` says a client has completed a handshake, since on a serial line `connected` only means
+  the line is open. An existing tty is held by one session, opened exclusively. POSIX only;
+  importing the replay package still works on Windows.
 - **Replay answers a client's setup requests** - `get_canned_message_module_messages_request`
-  gets `canned_messages` (`replay_start` param, `--canned-messages`; default the firmware's
+  gets `canned_messages` (a `sim` start parameter, `--canned-messages`; default the firmware's
   list) and `set_canned_message_module_messages` replaces it; a ringtone request gets the
   firmware's default RTTTL; `set_channel`, a LoRa `set_config` and an External Notification
   `set_module_config` are kept and served on the next sync; `set_time_only`,
@@ -29,19 +74,77 @@ All notable changes are documented here. Format loosely follows
   `detection_state_interval` and `alert_bells_per_day`; off with zeros. Seeded captures keep
   their other packets.
 - **`.mtcap` captures** - `capture.from_mtcap` reads a client-side log of the `FromRadio`
-  frames a radio sent, with full fidelity. `replay`, `capture-stats` and `replay_start` take a
+  frames a radio sent, with full fidelity. `replay`, `capture-stats` and `sim` take a
   `*.mtcap` as a source; `limit_nodes` applies to it, and an explicit `kind` wins over the
   file's suffix.
+- **The app under test** - `app` and `app_view` drive and read the Meshtastic app on Android
+  (selectors, deep links and the Android CLI), iOS and desktop.
+- **BLE radios** over `ble:<address>`, and **the SDK backend**: `MESHTASTIC_MCP_BACKEND=sdk` runs
+  device tools through one long-lived Kotlin SDK `cli mcp` session. The CLI is the SDK's
+  executable jar (`./kotlin package -m cli -f executable-jar`), run under Java 21 or later.
+- **`nrf52_mount_uf2` and `nrf52_eject_uf2`** - mount and eject a board's UF2 drive on a host that
+  does not automount it.
+- **`doctor` checks the server itself** - a `serve` running other code than this install, a stale
+  install next to a checkout, and a binary off the server's `PATH`, each with its fix.
+- **A log line per tool call** - on stderr, with the tool, its target radio, the duration and any
+  failure reason. Argument values other than the target are never logged.
+- **Skills over MCP** - the server lists its three bundled skills through the MCP Skills extension, so
+  a client that supports it needs no `skills install`. Needs fastmcp 4.2.
+- **Generated reference** - `docs/tools.md`, `docs/configuration.md` (every environment variable
+  the package reads) and `llms.txt` are written from the code.
+
+### Changed
+- **Irreversible tools ask a person** - factory resets, erases, bootloader and 0x0 flashes, nRF52 DFU `.zip` installs,
+  `vanity_apply` and destructive `vendor` calls do not run on an agent's own `confirm=True`; a
+  client that cannot ask is refused. `MESHTASTIC_MCP_CONFIRM=agent` lets an unattended bench
+  confirm for itself.
+- **The default tool list is 27 tools** - unset `MESHTASTIC_MCP_TOOLSETS` exposes `core`, `app` and
+  `replay`. Flashing is opt-in: name `hardware` as well. `all` adds the specialist groups, and `all,legacy` the pre-1.0
+  tools. Calling a tool from a group left out says which setting adds it.
+- **Discord is its own server** - the `discord_*` tools are served by `meshtastic-mcp-discord`.
+  `MESHTASTIC_MCP_TOOLSETS` naming `discord` or `local-model` logs where they went.
+- **Every radio call goes through one backend** - the legacy tools, resources, CLI, web control
+  plane and hardware suite included, so legacy `get_config` withholds the fields the protos mark
+  sensitive, as `inspect` does. `server` no longer re-exports tools and helpers; import them from
+  the module that defines them.
+- **Dependencies** - `duckdb` is a core dependency, and `meshtastic>=2.7.10` is required.
+
+- **FleetSuite listens on 8766 and checks who calls** - 8765 is `serve`'s. A page from another
+  site can no longer drive it, and a `--host` other machines can reach needs the bench token. A LAN deployment serves only its own
+  machine until `install-launchd.sh` is rerun with `MESHTASTIC_MCP_TOKEN_FILE`.
+
+### Removed
+- **FleetSuite, its menu-bar app and the test TUI from the package** - they run from a checkout:
+  `scripts/fleetsuite.sh`, `scripts/install-menubar.sh` and
+  `python -m meshtastic_mcp.cli.test_tui`. The `meshtastic-mcp-web`, `-menubar` and `-test-tui`
+  commands and the `[web]` and `[menubar]` extras are gone.
+- **The local-model tools** - `summarize_window`, `vision_oracle`, `triage_window` and the
+  `local_model_*` tools.
 
 ### Fixed
+- **Meshtastic-Android 2.8.6 and later** - its Kotlin Toolchain checkout is recognized as
+  `MESHTASTIC_ANDROID_ROOT`, `scripts/build_android_apk.sh` builds it, and the app tools find the
+  `foss` debug build. The script takes `--flavor foss|google` instead of a Gradle `--variant`.
+- **`meshtastic-org-knowledge` frontmatter** - its description was not valid YAML, so a strict
+  skill loader rejected it.
 - **Replay disconnect reason** - a link severed by a failed send in the stream, injector or
   metrics thread reported no error, so a stalled serial reader's `client_disconnected` and the
   status's `error` lost the "made no progress" reason.
 - **Zero coordinates in replay** - a node at latitude or longitude 0 was served with no
   position.
 - **`capture_display` on 480x320 TFTs** - a BaseUI mono frame may be up to 65535 bytes, the
-  firmware's 16-bit frame size; the client capped it at 16384, so a 480x320 panel's 19200-byte
-  frame (Makerfabs Nomad) was dropped and every capture timed out.
+  firmware's 16-bit frame size; the client capped it at 16384, so a 480x320 panel's frame was
+  dropped and every capture timed out.
+- **Snapshots keep owner and channels** - `config_snapshot` holds the owner and all eight channel
+  slots, keys included, and a restore puts them back. Older snapshots still restore.
+- `install` with an `update-*.uf2` flashes a bootloader self-update instead of refusing it as
+  built for the other SoftDevice.
+- A refusal from meshtastic-python (an unknown destination, a blank owner name, a section it
+  cannot write) is a tool error, not the end of the server.
+- `config_diff` shows that a key or password changed, not its value, unless `reveal_secrets`.
+- Config bytes fields take `base64:` or `0x` hex, as the meshtastic CLI does; a plain string
+  was written as its ASCII bytes.
+- `serial_open` reports a monitor that exits at open instead of returning a dead session.
 
 ## [0.4.0] - 2026-11-17
 

@@ -26,7 +26,7 @@
         },
         {
           "name": "MESHTASTIC_MCP_TOOLSETS",
-          "description": "Comma-separated tool groups to expose: core, firmware, hardware, android, discord, replay, rf, local-model. Unset or 'all' exposes every group; a hidden tool cannot be called.",
+          "description": "Comma-separated tool groups to expose: core, app, hardware, replay, firmware, display, android, apple, tak, rf, sdk, legacy. Unset exposes core, app, hardware and replay; 'all' adds the rest but legacy, which comes only when named; a '-group' entry drops one.",
           "isRequired": false
         },
         {
@@ -37,7 +37,7 @@
         },
         {
           "name": "MESHTASTIC_MCP_CONFIRM",
-          "description": "Confirmation policy for destructive tools. 'agent' runs a tool called with confirm=True; 'human' asks the user through elicitation before an irreversible tool (factory_reset, erase_and_flash, nrf52_factory_erase, vanity_apply, destructive esptool/nrfutil/picotool calls) even when confirm=True is passed.",
+          "description": "Confirmation policy for destructive tools. 'agent' runs a tool called with confirm=True; 'human' asks the user through elicitation before an irreversible tool (reset, install with erase, nrf52_factory_erase, vanity_apply, destructive vendor calls) even when confirm=True is passed.",
           "isRequired": false,
           "default": "agent",
           "choices": ["agent", "human"]
@@ -64,7 +64,7 @@
         },
         {
           "name": "MESHTASTIC_ANDROID_ROOT",
-          "description": "Path to a Meshtastic-Android source checkout (directory containing gradlew). Optional — enables building the APK from source via scripts/build_android_apk.sh. If unset, scripts default to cloning fresh or using a release APK.",
+          "description": "Path to a Meshtastic-Android source checkout (directory containing androidApp). Optional — enables building the APK from source via scripts/build_android_apk.sh. If unset, scripts default to cloning fresh or using a release APK.",
           "isRequired": false
         },
         {

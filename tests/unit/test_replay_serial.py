@@ -361,21 +361,28 @@ def test_cli_replay_serial_args_reach_the_session():
     assert sess.params.serial_baud == 115200
 
 
-def test_mcp_replay_start_serial_pty_and_bad_path(tmp_path):
-    from meshtastic_mcp import server
+def test_mcp_sim_start_serial_pty_and_bad_path(tmp_path):
+    from meshtastic_mcp.tools import replay as tools_replay
 
-    replay_start = getattr(server.replay_start, "fn", server.replay_start)
-    replay_stop = getattr(server.replay_stop, "fn", server.replay_stop)
-    out = replay_start(source="meshcon", sim_nodes=10, sim_days=1, serial="pty", serial_baud=0)
+    sim = getattr(tools_replay.sim, "fn", tools_replay.sim)
+    out = sim(
+        action="start", source="meshcon", sim_nodes=10, sim_days=1, serial="pty", serial_baud=0
+    )
     try:
         assert out["serial"]["mode"] == "pty"
         assert os.path.exists(out["serial"]["path"])
     finally:
-        replay_stop(out["id"])
+        sim(action="stop", session_id=out["id"])
     from fastmcp.exceptions import ToolError
 
     with pytest.raises(ToolError, match="cannot open serial"):
-        replay_start(source="meshcon", sim_nodes=10, sim_days=1, serial=str(tmp_path / "nope"))
+        sim(
+            action="start",
+            source="meshcon",
+            sim_nodes=10,
+            sim_days=1,
+            serial=str(tmp_path / "nope"),
+        )
 
 
 def _first_packet(client: _Tty, portnum: int, timeout: float = 5.0) -> mesh_pb2.MeshPacket:

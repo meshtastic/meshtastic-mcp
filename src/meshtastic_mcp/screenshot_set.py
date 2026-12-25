@@ -91,7 +91,7 @@ class AndroidDriver:
         self._avd = avd
         self.serial = serial or avd.first_emulator_serial()
         if not self.serial:
-            raise RuntimeError("no Android emulator is running (see `list_devices`)")
+            raise RuntimeError("no Android emulator is running; start one first")
         package = avd.resolve_package(serial=self.serial)
         if not package:
             raise RuntimeError("no Meshtastic app is installed on the emulator")

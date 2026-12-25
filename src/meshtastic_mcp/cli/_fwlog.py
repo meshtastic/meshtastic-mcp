@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Firmware log tail worker for ``meshtastic-mcp-test-tui``.
+"""Firmware log tail worker for ``python -m meshtastic_mcp.cli.test_tui``.
 
 Complements v1's reportlog-tail worker. ``tests/conftest.py`` owns a
 session-scoped autouse fixture (``_firmware_log_stream``) that mirrors

@@ -13,10 +13,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LABEL="com.meshtastic.fleetsuite"
 DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
 DOMAIN="gui/$(id -u)"
-# Address the web server binds. Localhost-only by default (FleetSuite has no auth
-# and can flash/reboot devices). Expose on the LAN with:
-#   FLEETSUITE_HOST=0.0.0.0 ./scripts/install-launchd.sh   (trusted networks only)
+# Address the web server binds. Localhost-only by default. Expose it on the LAN, where a
+# browser then asks for the bench token as the password, with:
+#   FLEETSUITE_HOST=0.0.0.0 MESHTASTIC_MCP_TOKEN_FILE=~/.config/meshtastic-mcp/token \
+#     ./scripts/install-launchd.sh
 HOST_BIND="${FLEETSUITE_HOST:-127.0.0.1}"
+TOKEN_FILE="${MESHTASTIC_MCP_TOKEN_FILE:-}"
 
 if [[ "${1:-}" == "--uninstall" ]]; then
 	launchctl bootout "$DOMAIN" "$DEST" 2>/dev/null || true
@@ -30,10 +32,17 @@ if [[ "$(uname)" != "Darwin" ]]; then
 	exit 1
 fi
 
+if [[ ! "$HOST_BIND" =~ ^(127\..*|localhost|::1)$ && ! -f "$TOKEN_FILE" ]]; then
+	echo "FLEETSUITE_HOST=$HOST_BIND can be reached from other machines, so set" >&2
+	echo "MESHTASTIC_MCP_TOKEN_FILE to the absolute path of a 0600 file holding the bench token" >&2
+	exit 1
+fi
+
 chmod +x "$ROOT/scripts/fleetsuite-supervisor.sh" "$ROOT/scripts/fleetsuite.sh"
 mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 
 sed -e "s|@ROOT@|$ROOT|g" -e "s|@HOME@|$HOME|g" -e "s|@FLEETSUITE_HOST@|$HOST_BIND|g" \
+	-e "s|@TOKEN_FILE@|$TOKEN_FILE|g" \
 	"$ROOT/scripts/com.meshtastic.fleetsuite.plist" >"$DEST"
 
 # Re-bootstrap cleanly whether or not it was already loaded.
@@ -42,8 +51,7 @@ launchctl bootstrap "$DOMAIN" "$DEST"
 
 echo "installed: $DEST"
 echo "logs:      $HOME/Library/Logs/fleetsuite.log"
-echo "ui:        http://127.0.0.1:8765  (Nightly tab to enable the schedule)"
-if [[ "$HOST_BIND" != "127.0.0.1" && "$HOST_BIND" != "localhost" ]]; then
-	echo "⚠  bound to $HOST_BIND — reachable on the LAN with NO authentication."
-	echo "   Anyone who can reach this port can flash/reboot your devices. Trusted networks only."
+echo "ui:        http://127.0.0.1:8766  (Nightly tab to enable the schedule)"
+if [[ ! "$HOST_BIND" =~ ^(127\..*|localhost|::1)$ ]]; then
+	echo "⚠  bound to $HOST_BIND — reachable on the LAN by anyone with the token in $TOKEN_FILE."
 fi

@@ -300,7 +300,7 @@ fi
 
 # Always emit `tests/reportlog.jsonl` (unless the operator explicitly passed
 # their own `--report-log=...`). Consumers — notably the
-# `meshtastic-mcp-test-tui` TUI — tail the reportlog for live per-test state.
+# `python -m meshtastic_mcp.cli.test_tui` TUI — tail the reportlog for live per-test state.
 # Appending here means power-user invocations like `./run-tests.sh tests/mesh`
 # also produce it, not just the all-defaults invocation.
 _has_report_log=0

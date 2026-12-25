@@ -23,6 +23,7 @@ import pytest
 from fastmcp import Client, FastMCP
 
 from meshtastic_mcp import config, confirm, flash, jobs, pio, port_recovery, userprefs
+from tests.unit._tool_fns import tool_fn
 
 PORT = "/dev/progress-test-port"
 
@@ -71,7 +72,7 @@ COMPILE = [
 @pytest.fixture(autouse=True)
 def _env(tmp_path, monkeypatch):
     monkeypatch.setenv("MESHTASTIC_MCP_DATA_DIR", str(tmp_path))
-    monkeypatch.delenv(confirm.POLICY_ENV, raising=False)
+    monkeypatch.setenv(confirm.POLICY_ENV, "agent")
     monkeypatch.delenv("MESHTASTIC_MCP_FLASH_LOG", raising=False)
 
 
@@ -95,6 +96,7 @@ def scripted(monkeypatch):
 
     fake = SimpleNamespace(
         PIPE=subprocess.PIPE,
+        DEVNULL=subprocess.DEVNULL,
         TimeoutExpired=subprocess.TimeoutExpired,
         Popen=lambda argv, **kw: subprocess.Popen(child(argv), **kw),
         run=lambda argv, **kw: subprocess.run(child(argv), **kw),
@@ -125,7 +127,7 @@ def firmware_tree(tmp_path, monkeypatch):
 def _app(server, *names: str, task: bool = False) -> FastMCP:
     app = FastMCP("t")
     for name in names:
-        tool = getattr(server, name)
+        tool = tool_fn(name)
         register = app.tool(task=True) if task else app.tool()
         register(getattr(tool, "fn", tool))
     return app
@@ -254,6 +256,22 @@ def test_a_hardware_tool_reports_esptool_v4_progress(server, scripted, monkeypat
     writes = [(p, t) for p, t, m in seen if m and m.startswith("Writing at")]
     assert [round(p / t, 2) for p, t in writes[:3]] == [0.25, 0.5, 0.75], seen
     assert _strictly_rising(seen)
+
+
+def test_a_flash_names_its_job_before_it_waits(
+    server, scripted, firmware_tree, monkeypatch
+) -> None:
+    # A flash outlives a canceled call, so the caller needs the id while the write still runs.
+    monkeypatch.setattr(jobs, "PROGRESS_INTERVAL_S", 0.2, raising=False)
+    scripted(*ESPTOOL_V5_UPLOAD)
+
+    result, seen = _call_with_progress(
+        _app(server, "pio_flash"), "pio_flash", {"env": "heltec-v3", "port": PORT, "confirm": True}
+    )
+
+    job_id = result.structured_content["job_id"]
+    assert f"job(job_id='{job_id}')" in (seen[0][2] or ""), seen
+    assert len(seen) > 1 and _strictly_rising(seen)
 
 
 def test_a_client_without_a_progress_token_gets_a_clean_result(

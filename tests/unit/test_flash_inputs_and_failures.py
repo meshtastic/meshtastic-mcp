@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
 from fastmcp import Client, FastMCP
 
 from meshtastic_mcp import config, flash, hw_tools, pio
+from tests.unit._tool_fns import tool_fn
 
 
 @pytest.fixture
@@ -108,6 +110,53 @@ def test_skip_build_refuses_a_factory_image_without_its_manifest(tree, monkeypat
         flash.erase_and_flash("heltec-v3", "/dev/x", confirm=True, skip_build=True)
 
 
+@pytest.mark.parametrize(
+    ("fn", "script", "suffix"),
+    [
+        (flash.update_flash, "device-update.sh", ".bin"),
+        (flash.erase_and_flash, "device-install.sh", ".factory.bin"),
+    ],
+)
+def test_an_older_image_in_the_build_dir_is_rebuilt_over_not_flashed(
+    tree, monkeypatch, fn, script, suffix
+) -> None:
+    root, build = tree
+    _factory(build).unlink()
+    # The older image's hash sorts first, as 6b3fd65 did before 6e7a0fb on the bench.
+    stale = build / f"firmware-heltec-v3-2.8.4.6b3fd65{suffix}"
+    stale.write_bytes(b"old")
+    (build / "firmware-heltec-v3-2.8.4.6b3fd65.mt.json").write_text(
+        json.dumps({"mcu": "esp32s3"}), encoding="utf-8"
+    )
+    os.utime(stale, (1, 1))
+    fresh = build / f"firmware-heltec-v3-2.8.4.6e7a0fb{suffix}"
+    builds: list[list[str]] = []
+
+    def fake_run(args, **_kw):
+        builds.append(list(args))
+        fresh.write_bytes(b"new")
+        (build / "firmware-heltec-v3-2.8.4.6e7a0fb.mt.json").write_text(
+            json.dumps({"mcu": "esp32s3"}), encoding="utf-8"
+        )
+        return SimpleNamespace(returncode=0, stdout="", stderr="", duration_s=0.1)
+
+    flashed: list = []
+    monkeypatch.setattr(pio, "run", fake_run)
+    (root / "bin").mkdir()
+    (root / "bin" / script).write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(config, "esptool_bin", lambda: root / "esptool")
+    monkeypatch.setattr(
+        flash,
+        "_run_install_script",
+        lambda _script, _port, image: (
+            flashed.append(image) or {"exit_code": 0, "stdout_tail": "", "stderr_tail": ""}
+        ),
+    )
+    fn("heltec-v3", "/dev/x", confirm=True)
+    assert builds == [["run", "-e", "heltec-v3", "-t", "mtjson"]]
+    assert flashed == [fresh]
+
+
 # ---- failures are tool errors ----------------------------------------------------
 
 
@@ -121,7 +170,7 @@ def server():
 
 def _call(server, name, args):
     app = FastMCP("t")
-    tool = getattr(server, name)
+    tool = tool_fn(name)
     app.tool()(getattr(tool, "fn", tool))
 
     async def run():

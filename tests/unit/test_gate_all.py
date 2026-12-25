@@ -13,12 +13,13 @@ from fastmcp import Client, FastMCP
 from mcp.types import ElicitResult
 
 from meshtastic_mcp import confirm, flash, hw_tools, jobs
+from tests.unit._tool_fns import tool_fn
 
 
 @pytest.fixture(autouse=True)
 def _env(tmp_path, monkeypatch):
     monkeypatch.setenv("MESHTASTIC_MCP_DATA_DIR", str(tmp_path))
-    monkeypatch.delenv(confirm.POLICY_ENV, raising=False)
+    monkeypatch.setenv(confirm.POLICY_ENV, "agent")
 
 
 @pytest.fixture(scope="module")
@@ -43,7 +44,7 @@ def _answer(action: str = "accept"):
 def _app_with(server, *names: str) -> FastMCP:
     app = FastMCP("t")
     for name in names:
-        tool = getattr(server, name)
+        tool = tool_fn(name)
         app.tool()(getattr(tool, "fn", tool))
     return app
 
@@ -240,8 +241,13 @@ def test_uhubctl_power_on_never_asks_but_off_does(monkeypatch, server) -> None:
     from meshtastic_mcp import uhubctl
 
     seen_calls: list[str] = []
-    monkeypatch.setattr(uhubctl, "power_on", lambda loc, p: seen_calls.append("on") or {"ok": 1})
-    monkeypatch.setattr(uhubctl, "power_off", lambda loc, p: seen_calls.append("off") or {"ok": 1})
+
+    def switch(action, location, port, **_):
+        seen_calls.append(action)
+        at = {"location": location, "port": port}
+        return {"action": action, **at, "delay_s": None, "duration_s": 0.1}
+
+    monkeypatch.setattr(uhubctl, "_action", switch)
     handler, seen = _answer()
     app = _app_with(server, "uhubctl_power")
     on = {"action": "on", "location": "1-1", "port": 2}

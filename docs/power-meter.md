@@ -1,180 +1,80 @@
-# RF power meter — ImmersionRC RF Power Meter v2
+# RF power meter
 
-The `power_meter` capability drives an **ImmersionRC RF Power Meter v2** over USB
-to measure the absolute transmit power coming off a Meshtastic node's PA. It is
-the measurement instrument behind the PA-calibration bench: `power_meter.py` is
-the driver, `pa_sweep.py` is the closed-loop orchestration, and three MCP tools
-expose them — `pa_meter_status`, `pa_measure`, and `pa_sweep`.
+Measures the absolute transmit power of a Meshtastic node's PA with an ImmersionRC RF Power Meter v2 over USB. It answers "how many dBm, and where does the PA stop tracking the configured `lora.tx_power`", which the uncalibrated RTL-SDR in [rf-oracle.md](rf-oracle.md) cannot. The reading is a bench regression check (meter accuracy about 0.5 dB plus a hand-entered attenuator value), not EMC-lab compliance.
 
-This complements the RTL-SDR RF-compliance oracle (`sdr.py` / `rf_oracle.py`).
-The SDR answers *"did RF leave the antenna, at the right frequency, in-band?"*;
-the meter answers *"how much power, in absolute dBm, and where does the PA stop
-tracking the configured `lora.tx_power`?"* — a calibrated scalar the uncalibrated
-SDR cannot provide.
+## Needs
 
-The driver needs no extra dependency: it is pure `pyserial` (already a core dep).
-Everything below was verified live against meter firmware **1.0.11**.
+- The meter: a USB CDC device, VID `0x04D8`, PID `0x000A`. It is found by VID/PID, or pass `meter_port`. No extra dependency; the driver is plain `pyserial`.
+- For `pa_sweep`, a Meshtastic node cabled to the meter through an attenuator.
+- The `rf` toolset (see [toolsets.md](toolsets.md)). The tools always register, so `pa_meter_status` can report a missing meter. `doctor` shows meter presence.
 
-## Device identity
+## Tools
 
-- USB CDC serial device, **VID `0x04D8` (Microchip) / PID `0x000A`**. Windows
-  shows it as "Serielles USB-Gerät (COMx)". This firmware reports no manufacturer
-  string, so detection matches on VID/PID only (`power_meter.list_meters()`).
-- Baud rate is irrelevant on CDC; the driver opens at 9600.
-- **Auto-off:** the meter runs on a battery and powers itself off on an idle
-  timeout. When it does, the USB device disappears entirely and re-enumerates on
-  power-up (usually — but not guaranteed — on the same COM port). Treat a
-  vanished port as "asleep" and re-scan for the VID/PID. Hold **one** connection
-  for a whole measurement rather than reopening per reading, which races the
-  re-enumeration.
+| Tool | Kind | Purpose |
+| --- | --- | --- |
+| `pa_meter_status` | read | Detect the meter and report its version, stored frequency and a live average and peak reading. Returns `{present: false, detail}` with no meter. |
+| `pa_measure` | meter only | Read min, mean and max dBm over N samples at a band, with no Meshtastic device driven. It selects the band's calibration curve on the meter (transient), so it is not read-only. |
+| `pa_sweep` | destructive, `confirm=True` | Step `lora.tx_power`, key a burst at each step, measure the PA, and return a configured-vs-measured table plus a compression and saturation analysis. |
 
-## Wire protocol
+`band` takes a region name (`"US"`, `"EU_868"`) or MHz (`"868"`), snapped to the nearest calibration point. Arguments and return shapes are in [tools.md](tools.md).
 
-Line-based ASCII, commands terminated with `\n`, case-insensitive. Every reply is
-either a value line followed by an `OK` line, a bare `OK` line, or `ERROR`:
-
-```text
-<value>\r\n
-OK\r\n
+```python
+pa_meter_status()  # meter awake? noise floor?
+pa_measure(band="868", samples=20)  # spot-check a signal generator or an external TX
+pa_sweep(powers=[2, 8, 14, 20], attenuator_db=30)
 ```
 
-The **Example value line** column below shows only the `<value>` line; per the
-framing above it is always followed by a trailing `OK\r\n` (the driver validates
-that). `S` is the exception — it has no value line and replies with a bare `OK`.
+Call `pa_meter_status` before a sweep. The meter runs on a battery and powers itself off on an idle timeout; the USB device then vanishes and re-enumerates on power-up, usually on the same port. A missing meter means asleep: wake it and rescan.
 
-| Command | Meaning | Example value line |
-|---------|---------|--------------------|
-| `V`       | firmware version string             | `RFPowerMeterv2 1.0.11` |
-| `D`       | current **average** power (dBm)      | `-26.450439` |
-| `E`       | current **peak** power (dBm)         | `-25.9596` |
-| `F`       | query the **stored** frequency (MHz) | `35` |
-| `F<idx>`  | set the active calibration curve by index; echoes the new MHz | `900` |
-| `S`       | persist current settings (updates the LCD + stored config) | *(none; bare `OK`)* |
+## `pa_sweep`
 
-The driver validates the trailing `OK` after every value reply; anything else is
-treated as a desynced stream and raised, rather than returning an unconfirmed
-value that would let the next command read garbage.
+For each value in `powers` the sweep writes `lora.tx_power`, keys `burst_repeat` broadcast bursts (about 200 bytes each, so airtime is seconds long), and samples the meter. It captures the noise floor first and keeps only samples above floor plus `floor_margin_db` (default 5 dB) as TX-active. `band` defaults to the node's region.
 
-## Calibration frequency table
+- **Attenuator.** Pick `attenuator_db` so the highest step minus the pad stays under the meter's +31 dBm absolute maximum. The sweep refuses otherwise. More than 30 s above +27 dBm is out of spec and can damage the meter. The correction is added to every reading, so a raw noise floor read through a pad is inflated; pass `attenuator_db=0` for the unreferenced floor.
+- **Duty cycle.** `override_duty_cycle=True` (default) lifts the node's duty-cycle limit in every region for the run. Pass `False` to keep it.
+- **Restore.** On exit it restores `tx_power` and the duty-cycle override unless `restore_config=False`. Each restore runs on its own, and a failure is listed in `restore_errors`. If a step and a restore both fail, the sweep raises a `PaSweepError` naming both.
+- **Firmware.** A `lora.tx_power` change applies live on firmware 2.8.0 and later. For older firmware pass `reboot_between_steps=True`.
+- **TX linger.** Each burst holds the node's port open `tx_linger_s` so the broadcast politeness delay and the airtime finish before the close-triggered DTR reset drops the queued TX. Left `None`, it is derived from the live preset's airtime (about 7 s on LONG_FAST, about 18 s on LONG_SLOW). It dominates sweep time, and the value used is echoed in the result.
+- **Silent steps.** A step with no TX-active sample lands in `silent_steps_dbm`. That can be a dead PA, but a queued packet can also transmit after the sampling window closes, so rerun spaced out before concluding it is silent.
 
-`F<idx>` selects one of 16 stored per-frequency calibration curves (0-based):
+Range is -20 to +30 dBm through the meter's internal 30 dB attenuator. The noise floor reads about -25 dBm at 868 and 900 MHz; that is the log-detector floor, not zero. For constant-envelope LoRa bursts the average reading is the primary number and the peak is a cross-check (`peak=True` on `pa_measure` reads peak).
+
+## Failure modes
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `{present: false}` | Not attached, or asleep. Wake the meter and rescan. |
+| `{present: true, port, error}` | The meter did not answer. Replug it. |
+| Sweep refuses to start | Top power minus `attenuator_db` exceeds +31 dBm. Raise the pad. |
+| Every step is in `silent_steps_dbm` | No RF reaching the meter, or the port closed before the TX. Check the cable, and raise `tx_linger_s` or `settle_s`. |
+| Wrong power at 915 MHz | There is no 915 MHz calibration point; US915 work uses the 900 MHz curve. |
+
+## Calibration curves
+
+The meter stores 16 per-frequency curves and has no continuous tuning, so any target frequency snaps to the nearest one:
 
 ```text
 index:  0    1    2     3     4     5      6      7 ...                              15
 MHz:   35    72   433   868   900   1200   2400   5600 5650 5700 5750 5800 5850 5900 5950 6000
 ```
 
-The meter has no continuous tuning — it applies whichever stored curve is active
-— so any target frequency is snapped to the nearest stored point
-(`power_meter.nearest_freq_index`). There is **no dedicated 915 MHz point** on fw
-1.0.11: US915-class work uses the 900 MHz curve (`F4`), matching the ExpressLRS
-tooling convention.
+Region to frequency resolution is `pa_sweep.resolve_band_mhz`, which takes the center of a region's allocation from `lora_compliance.REGIONS`. The driver itself speaks MHz only.
 
-Region-to-frequency resolution lives in `pa_sweep.resolve_band_mhz`, which maps a
-Meshtastic region enum name (`"US"`, `"EU_868"`, `"EU_433"`, `"JP"`, ...) to the
-centre of that region's allocation via `lora_compliance.REGIONS` — the same table
-firmware derives its channels from — and then snaps to the nearest calibration
-point. A bare MHz value (`"868"`) is accepted too. The driver itself knows nothing
-about regions; it speaks MHz only.
+## Wire protocol
 
-## Quirks
+Line-based ASCII, commands end in `\n` and are case-insensitive. A reply is a value line then `OK`, a bare `OK`, or `ERROR`. The driver requires the trailing `OK` after every value reply and raises on anything else, so a desynced stream never returns a stale value.
 
-1. `F<idx>` changes the **active calibration curve immediately** but does **not**
-   update the LCD, and a subsequent bare `F` query still returns the old stored
-   value until an `S` (persist) is issued. Proof: the no-input noise-floor reading
-   shifts with the set curve (35 MHz: −26.5, 6 GHz: −23.5, 900 MHz: −25.3 dBm).
-2. `S` persists the serial-set frequency: after `F4` + `S` the LCD shows 900 MHz
-   and it survives a power cycle.
-3. Reference tools (ExpressLRS) send `F<idx>` **twice** with ~200 ms spacing "for
-   reliability"; the driver follows the same convention.
-4. Attenuator offsets are **never** sent to the meter — they are applied in
-   software (`pa_sweep`), added back on top of the reading.
-5. A sustained polling rate of ~10–12 Hz (50 ms between commands) works fine.
+| Command | Meaning | Example value |
+| --- | --- | --- |
+| `V` | firmware version | `RFPowerMeterv2 1.0.11` |
+| `D` | current average power (dBm) | `-26.450439` |
+| `E` | current peak power (dBm) | `-25.9596` |
+| `F` | stored frequency (MHz) | `35` |
+| `F<idx>` | set the active curve; echoes the MHz | `900` |
+| `S` | persist settings (bare `OK`, no value line) | |
 
-## Measurement notes and safety
+- `F<idx>` switches the active curve immediately but leaves the LCD and a bare `F` query on the old value until `S` persists it. The driver sends `F<idx>` twice, 200 ms apart, as the ExpressLRS tooling does.
+- Attenuator offsets are never sent to the meter; they are added in software.
+- Hold one connection for a whole measurement. Reopening per reading races the re-enumeration. About 10 to 12 Hz (50 ms between commands) polls reliably.
 
-- **Range:** −20 to +30 dBm (30 dB internal attenuator). **Absolute max +31 dBm
-  (1.3 W)**; more than 30 s above +27 dBm is out of spec and can damage the meter.
-  Accuracy ±0.5 dB. A bare Meshtastic PA at +22 dBm needs an external pad — pick
-  `attenuator_db` so the highest configured step minus the pad stays under the
-  absolute max. `pa_sweep` refuses to run a sweep that would exceed it.
-- **Noise floor** reads around −25 dBm at the 868/900 MHz calibration — that is
-  the log-detector floor, not zero. TX-vs-floor discrimination thresholds samples
-  at floor + margin (default 5 dB).
-- For LoRa bursts (constant envelope, seconds long) the **average** reading (`D`)
-  is the primary number; **peak** (`E`) is a cross-check.
-- The attenuator correction is applied to *every* reading, so it also inflates a
-  raw noise-floor read by the pad value — pass `attenuator_db=0` when you want the
-  meter's unreferenced floor.
-- **Meshtastic bench notes:** an idle node transmits rarely, so `pa_sweep` queues
-  large (~200 B) text broadcasts for multi-second airtime bursts. On EU_868 it
-  overrides `lora.override_duty_cycle` for the run and restores the original value
-  afterwards. A `lora.tx_power` change applies live on firmware 2.8.0+; use
-  `reboot_between_steps=True` for older firmware that only applies LoRa config on
-  reboot.
-- **TX linger tuning:** each broadcast holds the node's port open `tx_linger_s`
-  after the send so the firmware's ~4 s broadcast politeness delay and the
-  packet's airtime complete before the close-triggered DTR reset drops the queued
-  TX. It is paid per burst per step, so it dominates sweep wall-clock. `pa_sweep`
-  leaves `tx_linger_s=None` by default and **auto-derives** it from the node's
-  live preset time-on-air (Semtech AN1200.13, `lora_time_on_air_s`): politeness +
-  airtime + margin. A fast preset (LONG_FAST ~200 B ≈ 2 s airtime) gets ~7 s;
-  LONG_SLOW (~12 s airtime) gets ~18 s — no clipping and no manual tuning. Pass a
-  number to override; the value used is echoed as `tx_linger_s` in the result.
-
-Every reading is an uncalibrated bench regression check (±0.5 dB instrument plus a
-hand-entered attenuator value), not a substitute for certified EMC-lab compliance
-measurement.
-
-## Tools
-
-| Tool | Kind | Purpose |
-|------|------|---------|
-| `pa_meter_status` | read-only | Detect the meter; report version, stored frequency, and a live avg/peak reading. Returns `{"present": false, ...}` when none is attached. |
-| `pa_measure`      | write (meter only) | Reads min/mean/max dBm over N samples; **selects the band's active calibration curve** on the meter (transient, not persisted), so it is not read-only. Harmless to any device under test — no Meshtastic device driven. |
-| `pa_sweep`        | destructive (`confirm=True`) | Closed-loop: step `lora.tx_power`, key TX, measure the PA output at each step; returns a configured-vs-measured table plus a compression/saturation analysis. |
-
-The tools are always registered (they cost nothing without a meter) and return a
-clear "no meter" result or error when one is not attached — deliberately, so
-`pa_meter_status` is available precisely when you suspect the meter has powered
-itself off. `doctor` reports meter presence under the `power_meter` group.
-
-`pa_meter_status` returns `{present, port, version, stored_freq_mhz, current_avg_dbm,
-current_peak_dbm}`, or `{present: false, detail}` with no meter attached. Call it before a
-`pa_sweep` to confirm the meter is awake.
-
-`pa_measure` drives no Meshtastic device: use it to read the noise floor, verify a signal
-generator, or spot-check a TX something else is keying. `band` takes a region name or a bare
-MHz value, snapped to the nearest calibration point. It returns `{band, requested_center_mhz,
-meter_cal_mhz, kind, attenuator_db, samples, min_dbm, mean_dbm, max_dbm}`.
-
-## `pa_sweep`
-
-For each value in `powers` the sweep writes `lora.tx_power`, keys `burst_repeat` broadcast
-bursts, and samples the meter. It captures the meter's noise floor first and keeps only the
-TX-active samples (above floor + margin) at each step. `band` defaults to the node's configured
-region. `override_duty_cycle=True` (the default) lifts the node's duty-cycle limit for the run
-in every region, not only EU_868; pass `False` to keep the limit.
-
-On exit it restores the original `tx_power` and duty-cycle override unless
-`restore_config=False`. Each restore runs on its own, and one that fails (a busy port, say) is
-listed in `restore_errors` rather than leaving the node changed without a word. If a step fails
-and a restore fails too, the sweep raises a `PaSweepError` naming both.
-
-A step with no TX-active sample lands in `silent_steps_dbm`. That can be a dead PA, but under
-airtime pressure a queued packet can also transmit after the sampling window closes, so re-run
-spaced out before concluding a step is truly silent.
-
-It returns `{band, region, requested_center_mhz, meter_cal_mhz, attenuator_db, tx_linger_s,
-floor_dbm, floor_margin_db, table: [{configured_dbm, measured_avg_dbm, measured_peak_dbm,
-delta_db, active_samples, total_samples, rf_observed}], curve: {points, saturation_dbm,
-max_measured_dbm, max_measured_at_configured_dbm, offset_at_min_db, monotonic},
-silent_steps_dbm, config_restored, restore_errors, caveat}`.
-
-## Reference implementations
-
-- [ExpressLRS/RfPowerMeter](https://github.com/ExpressLRS/RfPowerMeter) — the
-  official ELRS Python CLI (pyserial, VID/PID auto-detect, `F<idx>` twice, CSV
-  logging).
-- [SunjunKim/rf_power_meter_logger](https://github.com/SunjunKim/rf_power_meter_logger)
-  — a Processing GUI logger whose header documents the V/D/E/F command set.
+Reference implementations: [ExpressLRS/RfPowerMeter](https://github.com/ExpressLRS/RfPowerMeter) and [SunjunKim/rf_power_meter_logger](https://github.com/SunjunKim/rf_power_meter_logger).

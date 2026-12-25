@@ -269,6 +269,15 @@ def summarize_packet(packet: dict[str, Any], *, payload_hex_len: int = 64) -> di
         # Some decoded payloads (text messages) come as decoded strings.
         payload_size = len(payload)
         payload_hex = None  # not bytes
+    text = None
+    if portnum == "TEXT_MESSAGE_APP" and isinstance(decoded, dict):
+        decoded_text = decoded.get("text")
+        if isinstance(decoded_text, str):
+            text = decoded_text
+        elif isinstance(payload, str):
+            text = payload
+        elif isinstance(payload, (bytes, bytearray, memoryview)):
+            text = bytes(payload).decode("utf-8", errors="replace")
     return {
         "from_node": packet.get("fromId") or packet.get("from"),
         "to_node": packet.get("toId") or packet.get("to"),
@@ -281,6 +290,7 @@ def summarize_packet(packet: dict[str, Any], *, payload_hex_len: int = 64) -> di
         "id": packet.get("id"),
         "payload_size": payload_size,
         "payload_hex_prefix": payload_hex,
+        "text": text,
     }
 
 
@@ -292,7 +302,7 @@ def interface_label(interface: Any) -> dict[str, Any]:
 
     Used as the `port`/`role` tag on every recorded row. SerialInterface
     has `devPath`; TCPInterface has `hostname`+`portNumber`; BLEInterface
-    has `address`. Falls back to the class name when none of those exist.
+    keeps its address on the bleak client. Falls back to the class name when none of those exist.
     """
     if interface is None:
         return {"port": None, "role": None}
@@ -304,7 +314,8 @@ def interface_label(interface: Any) -> dict[str, Any]:
         port_num = getattr(interface, "portNumber", None)
         endpoint = f"tcp://{hostname}:{port_num}" if port_num else f"tcp://{hostname}"
         return {"port": endpoint, "role": "tcp"}
-    address = getattr(interface, "address", None)
+    bleak_client = getattr(getattr(interface, "client", None), "bleak_client", None)
+    address = getattr(bleak_client, "address", None)
     if address:
-        return {"port": str(address), "role": "ble"}
+        return {"port": f"ble:{address}", "role": "ble"}
     return {"port": type(interface).__name__, "role": None}

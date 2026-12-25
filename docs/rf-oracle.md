@@ -1,6 +1,19 @@
 # RF oracle: on-air checks with an RTL-SDR
 
-The `sdr` capability (the `[sdr]` extra, librtlsdr and an attached RTL-SDR) registers two tools that check what a radio actually puts on the air, independent of anything the device reports about itself. `rf_oracle.py` holds the logic; the prediction comes from `lora_compliance` and the measurement from `sdr`.
+Two tools check what a radio actually puts on the air, independent of anything the device reports about itself. The prediction comes from `lora_compliance` (the node's region, preset and channel) and the measurement from an RTL-SDR.
+
+## Needs
+
+- The `[sdr]` extra (`pyrtlsdr`, `numpy` and a bundled `librtlsdr`) and an attached RTL-SDR. The tools register only when both are present; `doctor` shows whether the capability is active.
+- The `rf` toolset (see [toolsets.md](toolsets.md)).
+- On macOS, do not use Homebrew's `librtlsdr`: it lacks `rtlsdr_set_dithering`, so `import rtlsdr` fails. The extra's bundled library avoids this.
+
+## Example
+
+```python
+rf_scan(center_freq_hz=906.875e6, duration_s=2)  # is the channel busy?
+rf_confirm_tx(text="rf check", window_s=5)  # did the send radiate?
+```
 
 ## `rf_scan`
 
@@ -21,8 +34,17 @@ Read the result this way:
 - `firmware_self_reported_tx` is best effort, not a cross-check. The `meshtastic` library discards the local echo of a packet you just sent (firmware omits the redundant `from` on that echo, and the library drops a packet without it instead of publishing it), so for a plain broadcast it is `False` almost always, whether or not the send worked. `tx_confirm_lookback_s` (default 60 s) sets how far back that check searches the packet log, longer than `window_s` because reading the log is cheap and extending the live capture is not.
 - For a real cross-node check, put a second Meshtastic device on the same channel and read its recorder: its receive event is never suppressed, because `from` is populated there. The delayed-TX caveat still applies, so watch long enough.
 
-Coverage is the R820T/R820T2 tuner range, about 24 to 1766 MHz, so `LORA_24` (2.4 GHz) cannot be checked. The power reference is uncalibrated: this is a dev-loop regression check, not a substitute for certified EMC-lab compliance testing. `doctor` shows whether the capability is active.
+Coverage is the R820T/R820T2 tuner range, about 24 to 1766 MHz, so `LORA_24` (2.4 GHz) cannot be checked. The power reference is uncalibrated: this is a dev-loop regression check, not EMC-lab compliance testing.
 
 Returns `{ok, silent_tx_suspected, predicted: {region, freq_mhz, bw_khz, sf, cr, duty_cycle_limit_pct, power_limit_dbm}, measured: {rf_observed, matched_window, occupied_bandwidth_hz, freq_offset_from_predicted_hz, in_region_band_fraction, all_active_windows_in_capture, duty_cycle_pct_in_capture}, firmware_self_reported_tx, send_result, capture, caveat}`.
 
 For absolute TX power rather than presence and frequency, see the power meter in [power-meter.md](power-meter.md).
+
+## Failure modes
+
+| Symptom | Cause and fix |
+| --- | --- |
+| Predicted frequency outside the tuner range | The region or preset is above 1766 MHz (`LORA_24`). An RTL-SDR cannot check it. |
+| `SDR capture thread did not finish in time` | The dongle is wedged. Replug it. |
+| `SDR capture produced no samples` or `Could not open RTL-SDR` | Another process holds the dongle, or `device_index` is wrong. |
+| `window_s` too short | It must cover the preset's airtime; raise it for slow presets. |
