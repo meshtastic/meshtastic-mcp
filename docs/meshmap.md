@@ -45,7 +45,9 @@ every `meshmap_*` tool reads.
   seen. It may lag that by up to 100 ppm of elapsed time, and it is re-anchored after a
   reboot.
 - `subscribed` is what the node put in effect, all false when it refused (lockdown, no free
-  subscriber slot, a build without receive reports). It stays null on firmware that sends no
+  subscriber slot, a build without receive reports) or ended it because lockdown came on.
+  After an unlock the node does not resubscribe by itself; the recorder subscribes again
+  at its next config dump (a reconnect). It stays null on firmware that sends no
   answer; there, `reports` staying 0 while the mesh is active means the same.
 - `reports_lost` counts reports the node overwrote before this host read them (gaps in
   `RxReport.seq`). Their frames are missing from `rx_frame`.

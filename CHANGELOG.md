@@ -26,7 +26,7 @@ All notable changes are documented here. Format loosely follows
   traceroutes and delivered packets become route, report, position and node rows. The
   recorder reconnects and resubscribes by itself. Status shows the node's answer to the
   subscription and counts reports lost to the node's ring (`RxReport.seq` gaps). Generated
-  protobufs now come from meshtastic/protobufs 1642962. See docs/meshmap.md.
+  protobufs now come from meshtastic/protobufs 10c9cd3. See docs/meshmap.md.
 - **MeshMap analysis** - `meshmap_summary`, `meshmap_nodes`, `meshmap_links`, `meshmap_relays`,
   `meshmap_traceroutes`, `meshmap_topology`, `meshmap_packet`, `meshmap_redundancy`,
   `meshmap_query` and `meshmap_snapshot` (toolset `meshmap`) and `meshtastic-mcp meshmap` read
