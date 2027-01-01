@@ -330,17 +330,21 @@ def _run_capturing(
     spool: Path | None = None
     if detached:
         spool = Path(tempfile.mkdtemp(prefix="meshtastic-mcp-run-"))
-        with (spool / "out").open("w") as out_fh, (spool / "err").open("w") as err_fh:
-            proc = subprocess.Popen(
-                list(argv),
-                cwd=str(cwd) if cwd else None,
-                stdin=subprocess.DEVNULL,
-                stdout=out_fh,
-                stderr=err_fh,
-                text=True,
-                env=env,
-                start_new_session=True,
-            )
+        try:
+            with (spool / "out").open("w") as out_fh, (spool / "err").open("w") as err_fh:
+                proc = subprocess.Popen(
+                    list(argv),
+                    cwd=str(cwd) if cwd else None,
+                    stdin=subprocess.DEVNULL,
+                    stdout=out_fh,
+                    stderr=err_fh,
+                    text=True,
+                    env=env,
+                    start_new_session=True,
+                )
+        except BaseException:
+            shutil.rmtree(spool, ignore_errors=True)
+            raise
         out_stream: Iterator[str] | TextIO = _follow(spool / "out", proc)
         err_stream: Iterator[str] | TextIO = _follow(spool / "err", proc)
     else:
