@@ -84,6 +84,30 @@ def who_holds_port(port: str) -> list[tuple[str, str]]:
     return holders
 
 
+_FLASHERS = ("esptool", "nrfutil", "bossac", "picotool")
+
+
+def _command_of(pid: str) -> str:
+    """The command line of ``pid``, empty when it cannot be read."""
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "command=", "-p", pid], capture_output=True, text=True, timeout=5
+        )
+    except Exception:
+        return ""
+    return out.stdout.strip()
+
+
+def flasher_holding(holders: list[tuple[str, str]]) -> tuple[str, str] | None:
+    """``(command line, pid)`` of a holder that is writing firmware, if one is. A flash can
+    belong to another server, or to one that has exited and left it to finish."""
+    for _name, pid in holders:
+        command = _command_of(pid)
+        if any(tool in command for tool in _FLASHERS):
+            return command, pid
+    return None
+
+
 def hub_slot_for_port(port: str) -> tuple[str | None, int | None]:
     """Map a ``/dev`` path to its uhubctl ``(hub_location, hub_port)`` via the USB
     topology pyserial exposes (location ``20-3.5`` → hub ``20-3``, port ``5``).
@@ -171,6 +195,15 @@ def ensure_port_free(
             f"{label}{port} unusable and uhubctl isn't available to power-cycle "
             f"hub {hub}:{hub_port}. Install uhubctl or free the port manually "
             f"(holders: {holders or 'none — wedged device'})."
+        )
+
+    flashing = flasher_holding(holders)
+    if flashing is not None:
+        command, pid = flashing
+        raise PortRecoveryError(
+            f"{label}{port} is being flashed by another process (pid {pid}: {command[:120]}); "
+            f"cutting its power now would interrupt the write. Wait for it to finish, or "
+            f"stop that process."
         )
 
     # 2. Power-cycle the device's OWN slot (correct even with several same-role

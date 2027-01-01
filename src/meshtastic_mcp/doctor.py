@@ -716,8 +716,8 @@ def _ocr_check() -> Check:
         "OLED screen-capture text extraction (optional)",
         detail="no OCR backend importable",
         fix=_pkg(
-            "pip install 'meshtastic-mcp[ocr]'  # or brew install tesseract",
-            "pip install 'meshtastic-mcp[ocr]'  # or apt install tesseract-ocr",
+            "pip install 'meshtastic-mcp[ui]'  # or brew install tesseract",
+            "pip install 'meshtastic-mcp[ui]'  # or apt install tesseract-ocr",
         ),
         env_override="MESHTASTIC_UI_OCR_BACKEND",
     )

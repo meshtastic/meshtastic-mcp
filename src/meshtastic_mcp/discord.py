@@ -795,7 +795,12 @@ class Client:
                 entry["skipped"] = "not an image or text file"
                 continue
             cap = IMAGE_BYTES_MAX if is_image else TEXT_BYTES_MAX
-            data = self._fetch(_scaled_url(a) if is_image else a.get("url", ""), cap)
+            try:
+                data = self._fetch(_scaled_url(a) if is_image else a.get("url", ""), cap)
+            except DiscordError as exc:
+                # One expired or deleted file must not hide the rest of the message.
+                entry["skipped"] = str(exc)
+                continue
             if not is_image:
                 entry["text"] = data[:cap].decode("utf-8", "replace")
                 entry["truncated"] = len(data) > cap

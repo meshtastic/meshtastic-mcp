@@ -38,6 +38,12 @@ case "$FLAVOR" in
   *) echo "unknown flavor: $FLAVOR (foss or google)" >&2; exit 2 ;;
 esac
 
+# A relative --dest is the caller's directory, not the checkout this script moves into.
+case "$DEST" in
+  ""|/*) ;;
+  *) DEST="$PWD/$DEST" ;;
+esac
+
 if [ -z "$SRC_DIR" ]; then
   SRC_DIR="$(mktemp -d)/Meshtastic-Android"
   echo ">> cloning $REPO -> $SRC_DIR"

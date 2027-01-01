@@ -99,6 +99,38 @@ def test_ensure_power_cycles_and_recovers(monkeypatch):
     assert calls["cycle"] == 1 and calls["slot"] == ("20-3", 5)
 
 
+@pytest.mark.parametrize(
+    ("command", "cycles"),
+    [
+        ("python /penv/esptool.py --port /dev/cu.OLD write_flash 0x0 firmware.bin", 0),
+        ("adafruit-nrfutil dfu serial -pkg firmware.zip -p /dev/cu.OLD", 0),
+        ("python -m meshtastic_mcp", 1),
+    ],
+)
+def test_ensure_cuts_power_under_a_holder_only_when_it_is_not_flashing(
+    monkeypatch, command, cycles
+):
+    calls: list[tuple[str, int]] = []
+
+    def fake_openable(port, **k):
+        return (bool(calls), None if calls else OSError(35, "busy"))
+
+    monkeypatch.setattr(pr, "port_openable", fake_openable)
+    monkeypatch.setattr(pr, "who_holds_port", lambda p: [("python3.1", "4242")])
+    monkeypatch.setattr(pr, "_command_of", lambda pid: command)
+    monkeypatch.setattr(pr, "hub_slot_for_port", lambda p: ("20-3", 5))
+    monkeypatch.setattr(pr, "port_on_slot", lambda hub, hp: "/dev/cu.OLD")
+    monkeypatch.setattr(pr, "_uhubctl_available", lambda: True)
+    monkeypatch.setattr(pr.uhubctl, "cycle", lambda hub, hp, **k: calls.append((hub, hp)))
+
+    if cycles:
+        assert pr.ensure_port_free("/dev/cu.OLD", wait_s=0.05, poll=0.01) == "/dev/cu.OLD"
+    else:
+        with pytest.raises(pr.PortRecoveryError, match=r"being flashed .*pid 4242"):
+            pr.ensure_port_free("/dev/cu.OLD", wait_s=0.05, poll=0.01)
+    assert len(calls) == cycles
+
+
 def test_ensure_no_power_cycle_when_disabled(monkeypatch):
     monkeypatch.setattr(pr, "port_openable", lambda *a, **k: (False, OSError(35, "busy")))
     monkeypatch.setattr(pr, "who_holds_port", lambda p: [])

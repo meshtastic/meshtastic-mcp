@@ -17,13 +17,13 @@ jobs:
           fetch-depth: 0 # hatch-vcs derives the version from the tag
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv build
-      # Smoke: the wheel holds no checkout-only tool and imports cleanly with no extras.
+      # Smoke: the wheel holds no checkout-only tool and every entry point imports with no extras.
       - run: |
           if python -m zipfile -l dist/*.whl | grep -E "meshtastic_mcp/(web/|menubar|cli/test_tui)"; then
             echo "the wheel ships checkout-only tools" >&2; exit 1
           fi
           python -m venv /tmp/smoke && /tmp/smoke/bin/pip install -q dist/*.whl
-          /tmp/smoke/bin/python -c "import meshtastic_mcp.server"
+          /tmp/smoke/bin/python -c "import meshtastic_mcp.server, meshtastic_mcp.discord_server, meshtastic_mcp.atak_cli"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dist

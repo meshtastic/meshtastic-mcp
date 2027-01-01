@@ -12,7 +12,7 @@ directory, no COPY, ATTACH, INSTALL or settings changes.
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+import time
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -161,34 +161,8 @@ def _jsonable(value: Any) -> Any:
     return str(value)
 
 
-class Cancel:
+class Cancel(threading.Event):
     """Set from the event loop when a caller gives up; stops the query or wait on its thread."""
-
-    def __init__(self) -> None:
-        self._event = threading.Event()
-        self._lock = threading.Lock()
-        self._hook: Callable[[], None] | None = None
-
-    def set(self) -> None:
-        with self._lock:
-            self._event.set()
-            hook = self._hook
-        if hook is not None:
-            hook()
-
-    def is_set(self) -> bool:
-        return self._event.is_set()
-
-    def wait(self, timeout: float) -> bool:
-        return self._event.wait(timeout)
-
-    def attach(self, hook: Callable[[], None] | None) -> None:
-        """Call `hook` on `set`, at once if that already happened; `None` detaches."""
-        with self._lock:
-            self._hook = hook
-            fire = hook is not None and self._event.is_set()
-        if fire and hook is not None:
-            hook()
 
 
 def run(
@@ -234,11 +208,18 @@ def run(
         con.execute("SET autoload_known_extensions=false")
         con.execute("SET lock_configuration=true")
 
-        timer = threading.Timer(timeout_s, con.interrupt)
-        timer.start()
+        finished = threading.Event()
+        deadline = time.monotonic() + timeout_s
+
+        def _interrupt() -> None:
+            # DuckDB drops an interrupt that lands before the statement starts, so repeat it.
+            while not finished.wait(0.05):
+                if time.monotonic() >= deadline or (cancel is not None and cancel.is_set()):
+                    con.interrupt()
+
+        watcher = threading.Thread(target=_interrupt, daemon=True, name="query-interrupt")
+        watcher.start()
         try:
-            if cancel is not None:
-                cancel.attach(con.interrupt)
             cur = con.execute(sql)
             fetched = cur.fetchmany(max_rows + 1)
         except duckdb.InterruptException as exc:
@@ -253,9 +234,8 @@ def run(
                 hint += "number to `from_num` or `to_num`."
             raise QueryError(f"{exc}{hint}") from exc
         finally:
-            timer.cancel()
-            if cancel is not None:
-                cancel.attach(None)
+            finished.set()
+            watcher.join()
         columns = [d[0] for d in cur.description or []]
     finally:
         con.close()
@@ -284,8 +264,6 @@ def wait_for(
 
     Returns `{matched, rows, columns, waited_s}`; `port` keeps only rows that radio recorded.
     """
-    import time
-
     if stream not in STREAMS:
         raise QueryError(f"stream must be one of {', '.join(STREAMS)}")
     if not 0 < timeout_s <= WAIT_MAX_S:

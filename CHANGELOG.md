@@ -112,6 +112,12 @@ tool that replaces it.
 - **FleetSuite listens on 8766 and checks who calls** - 8765 is `serve`'s. A page from another
   site can no longer drive it, and a `--host` other machines can reach needs the bench token. A LAN deployment serves only its own
   machine until `install-launchd.sh` is rerun with `MESHTASTIC_MCP_TOKEN_FILE`.
+- **`serve` on a LAN address checks `Host` and `Origin`** - it answers only a `Host` that is its
+  bind address or a loopback name and refuses a page from another site, as it already did on
+  loopback. Reach it by address, or list a hostname in `FASTMCP_HTTP_ALLOWED_HOSTS` as a JSON
+  list (`'["bench.lan:8765"]'`).
+- **Screenshots carry no structured content** - `capture_display` and `capture_screen` return the
+  picture and its text, with no output schema.
 
 ### Removed
 - **FleetSuite, its menu-bar app and the test TUI from the package** - they run from a checkout:
@@ -145,6 +151,17 @@ tool that replaces it.
 - Config bytes fields take `base64:` or `0x` hex, as the meshtastic CLI does; a plain string
   was written as its ASCII bytes.
 - `serial_open` reports a monitor that exits at open instead of returning a dead session.
+- **A flash outlives the server that started it** - on Linux and macOS a flash or esptool run
+  under a job has its own session and writes to files, so it finishes when a standalone stdio
+  server stops. Port recovery does not power-cycle a hub slot while another process is flashing
+  the board on it, and a flash that times out stops the flasher under it.
+- **A canceled `query` or `wait_for` stops** - when the caller cancels or disconnects, including
+  before the statement starts, which frees the radio a wait was holding.
+- A failed or unknown resource read is an error, not content.
+- `doctor` names the `[ui]` extra for OCR; there is no `[ocr]` extra.
+- `discord_attachments` returns the rest of a message when one file cannot be fetched.
+- `server.json` declares `MESHTASTIC_MCP_CONFIRM` as `human` by default and `core`, `app` and
+  `replay` as the default toolsets, as the server runs.
 
 ## [0.4.0] - 2026-11-17
 

@@ -690,6 +690,25 @@ def test_attachments_leaves_out_an_image_over_the_cap(monkeypatch) -> None:
     assert images == [] and "skipped" in msg["attachments"][0]
 
 
+def test_attachments_skips_a_file_that_cannot_be_fetched_and_returns_the_rest() -> None:
+    client, _ = _client_with_files(
+        [_attachment("gone.png", "image/png"), _attachment("app.log", "text/plain")],
+        {"app.log": b"boom"},
+    )
+    good = client._fetch
+
+    def fetch(url: str, cap: int) -> bytes:
+        if "gone.png" in url:
+            raise discord.DiscordError("discord attachment unavailable: Not Found")
+        return good(url, cap)
+
+    client._fetch = fetch
+    msg, images = client.attachments("10", "1000")
+    gone, log = msg["attachments"]
+    assert images == [] and gone["skipped"] == "discord attachment unavailable: Not Found"
+    assert log["text"] == "boom"
+
+
 def test_fetching_a_file_sends_no_bot_token_and_stays_on_discord_hosts(monkeypatch) -> None:
     seen = []
 

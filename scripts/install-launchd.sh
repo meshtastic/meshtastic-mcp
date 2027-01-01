@@ -32,10 +32,24 @@ if [[ "$(uname)" != "Darwin" ]]; then
 	exit 1
 fi
 
-if [[ ! "$HOST_BIND" =~ ^(127\..*|localhost|::1)$ && ! -f "$TOKEN_FILE" ]]; then
-	echo "FLEETSUITE_HOST=$HOST_BIND can be reached from other machines, so set" >&2
-	echo "MESHTASTIC_MCP_TOKEN_FILE to the absolute path of a 0600 file holding the bench token" >&2
-	exit 1
+if [[ ! "$HOST_BIND" =~ ^(127\..*|localhost|::1)$ ]]; then
+	if [[ "$TOKEN_FILE" != /* || ! -f "$TOKEN_FILE" ]]; then
+		echo "FLEETSUITE_HOST=$HOST_BIND can be reached from other machines, so set" >&2
+		echo "MESHTASTIC_MCP_TOKEN_FILE to the absolute path of a 0600 file holding the bench token" >&2
+		exit 1
+	fi
+	# FleetSuite exits at start on a token it refuses, and the supervisor reads repeated
+	# exits as a crash loop and rolls the checkout back. Refuse the file here instead.
+	PY="$ROOT/.venv/bin/python"
+	if [[ -x $PY ]] && ! env -u MESHTASTIC_MCP_TOKEN MESHTASTIC_MCP_TOKEN_FILE="$TOKEN_FILE" "$PY" -c '
+import sys
+from meshtastic_mcp.serve import TokenConfigError, load_token
+try:
+    load_token()
+except TokenConfigError as exc:
+    sys.exit(f"FleetSuite would refuse the token: {exc}")'; then
+		exit 1
+	fi
 fi
 
 chmod +x "$ROOT/scripts/fleetsuite-supervisor.sh" "$ROOT/scripts/fleetsuite.sh"
