@@ -5,6 +5,8 @@ All notable changes are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [1.0.0] - 2027-01-01
+
 1.0 replaces 0.4's 132 tools with intent tools for a radio, a shared bench and the app under
 test. The pre-1.0 tools are hidden in a `legacy` toolset until 2.0, and a call to one names the
 tool that replaces it.
