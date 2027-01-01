@@ -50,6 +50,7 @@ def test_who_holds_port_parses_lsof(monkeypatch):
     class _Res:
         stdout = "COMMAND PID USER FD\nPython 123 me 7u\nesptool 456 me 3u\n"
 
+    monkeypatch.setattr(pr.shutil, "which", lambda *a, **k: "/usr/sbin/lsof")
     monkeypatch.setattr(pr.subprocess, "run", lambda *a, **k: _Res())
     assert pr.who_holds_port("/dev/x") == [("Python", "123"), ("esptool", "456")]
 
@@ -163,6 +164,13 @@ def test_a_holder_is_found_through_proc_on_a_host_with_no_lsof(monkeypatch, tmp_
     monkeypatch.setattr(pr, "_PROC", proc)
 
     assert pr.who_holds_port(str(by_id)) == [("esptool", "4242")]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the real /proc")
+def test_the_proc_scan_finds_this_process_past_the_ones_it_may_not_read():
+    with open(os.devnull):
+        holders = pr._holders_from_proc(os.devnull)
+    assert str(os.getpid()) in [pid for _name, pid in holders]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="ps is POSIX")
