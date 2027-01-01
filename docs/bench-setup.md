@@ -7,7 +7,7 @@ The hardware test tiers and FleetSuite drive real boards on a USB hub. This page
 - 1 to 4 Meshtastic dev boards, any mix; two minimum for the mesh tiers.
 - A USB hub with per-port power switching (PPPS) for power-cycle recovery and the `recovery/` tier; `uhubctl` shows whether yours has it. Without one, everything else still runs.
 - A firmware checkout for the bake and flash tiers, with `MESHTASTIC_FIRMWARE_ROOT` pointing at it.
-- This repo cloned, since the suite lives in `tests/` and not in the wheel: `pip install -e ".[test,web]"`.
+- This repo cloned, since the suite lives in `tests/` and not in the wheel: `uv sync --extra test --group web`, then `source .venv/bin/activate`.
 
 ## 1. See what is connected
 

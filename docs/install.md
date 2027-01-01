@@ -30,6 +30,8 @@ uv tool install 'meshtastic-mcp[ui] @ git+https://github.com/meshtastic/meshtast
 uv tool install --editable '/path/to/meshtastic-mcp[ui]'
 ```
 
+A git or editable install takes meshtastic-python from its `master` branch (`[tool.uv.sources]` in `pyproject.toml`); the PyPI package depends on the released `meshtastic`.
+
 Update with `uv tool upgrade meshtastic-mcp`. A git install updates by running the install command again, and an editable install by pulling the checkout. A running client keeps the old server until you restart it.
 
 ## Register with a client

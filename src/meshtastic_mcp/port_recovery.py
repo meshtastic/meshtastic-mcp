@@ -29,9 +29,12 @@ FleetSuite so unwedging behaves identically everywhere.
 from __future__ import annotations
 
 import logging
+import os
+import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from . import uhubctl
 
@@ -68,20 +71,77 @@ def classify(exc: BaseException | None) -> str:
     return "unopenable"
 
 
-def who_holds_port(port: str) -> list[tuple[str, str]]:
-    """Best-effort ``[(command, pid), …]`` holding an fd on ``port`` (via lsof).
-    Empty list means nothing holds it (so an open failure is a *wedged* device,
-    not contention) — or lsof is unavailable."""
+# launchd and systemd start a service with a PATH that leaves the sbin dirs out.
+_SBIN = os.pathsep.join(("/usr/sbin", "/usr/bin", "/sbin", "/bin"))
+_PROC = Path("/proc")
+
+
+def _points_at(fd: Path, target: str) -> bool:
     try:
-        out = subprocess.run(["lsof", "-nP", port], capture_output=True, text=True, timeout=5)
+        return os.readlink(fd) == target
+    except OSError:  # the fd closed while we looked
+        return False
+
+
+def _holders_from_proc(port: str) -> list[tuple[str, str]]:
+    """Linux's own record of who has ``port`` open, for a host with no lsof."""
+    target = os.path.realpath(port)
+    holders: list[tuple[str, str]] = []
+    for fd_dir in _PROC.glob("[0-9]*/fd"):
+        try:
+            held = any(_points_at(fd, target) for fd in fd_dir.iterdir())
+            name = (fd_dir.parent / "comm").read_text().strip() if held else ""
+        except OSError:  # another user's process, or one that has exited
+            continue
+        if held:
+            holders.append((name, fd_dir.parent.name))
+    return holders
+
+
+def who_holds_port(port: str) -> list[tuple[str, str]]:
+    """Best-effort ``[(command, pid), …]`` holding an fd on ``port``, from lsof
+    or, on a Linux host without it, ``/proc``. Empty list means nothing holds it
+    (so an open failure is a *wedged* device, not contention)."""
+    lsof = shutil.which("lsof") or shutil.which("lsof", path=_SBIN)
+    if lsof is None:
+        return _holders_from_proc(port)
+    try:
+        out = subprocess.run([lsof, "-nP", port], capture_output=True, text=True, timeout=5)
     except Exception:
-        return []
+        return _holders_from_proc(port)
     holders: list[tuple[str, str]] = []
     for line in out.stdout.splitlines()[1:]:  # skip the header row
         parts = line.split()
         if len(parts) >= 2:
             holders.append((parts[0], parts[1]))
     return holders
+
+
+_FLASHERS = ("esptool", "nrfutil", "bossac", "picotool")
+
+
+def _command_of(pid: str) -> str:
+    """The command line of ``pid``, empty when it cannot be read."""
+    try:
+        out = subprocess.run(
+            ["ps", "-ww", "-o", "command=", "-p", pid],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except Exception:
+        return ""
+    return out.stdout.strip()
+
+
+def flasher_holding(holders: list[tuple[str, str]]) -> tuple[str, str] | None:
+    """``(command line, pid)`` of a holder that is writing firmware, if one is. A flash can
+    belong to another server, or to one that has exited and left it to finish."""
+    for _name, pid in holders:
+        command = _command_of(pid)
+        if any(tool in command for tool in _FLASHERS):
+            return command, pid
+    return None
 
 
 def hub_slot_for_port(port: str) -> tuple[str | None, int | None]:
@@ -171,6 +231,15 @@ def ensure_port_free(
             f"{label}{port} unusable and uhubctl isn't available to power-cycle "
             f"hub {hub}:{hub_port}. Install uhubctl or free the port manually "
             f"(holders: {holders or 'none — wedged device'})."
+        )
+
+    flashing = flasher_holding(holders)
+    if flashing is not None:
+        command, pid = flashing
+        raise PortRecoveryError(
+            f"{label}{port} is being flashed by another process (pid {pid}: {command[:120]}); "
+            f"cutting its power now would interrupt the write. Wait for it to finish, or "
+            f"stop that process."
         )
 
     # 2. Power-cycle the device's OWN slot (correct even with several same-role

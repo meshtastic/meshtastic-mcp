@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.meshtastic/meshtastic-mcp",
-  "description": "Discover, drive, observe, and test Meshtastic devices and companion apps over serial and TCP.",
+  "description": "Discover, drive, observe and test Meshtastic radios and their apps over serial, TCP and BLE.",
   "repository": {
     "url": "https://github.com/meshtastic/meshtastic-mcp",
     "source": "github"
@@ -16,17 +16,17 @@
       "environmentVariables": [
         {
           "name": "MESHTASTIC_FIRMWARE_ROOT",
-          "description": "Path to a Meshtastic firmware checkout. Optional — enables the firmware capability (build/flash/boards/userprefs). Core device/admin/recorder tools work without it.",
+          "description": "Path to a Meshtastic firmware checkout. Optional: the firmware toolset (builds, boards, userPrefs) and source builds in install need it. The core tools work without it.",
           "isRequired": false
         },
         {
           "name": "MESHTASTIC_MCP_TCP_HOST",
-          "description": "host[:port] of a meshtasticd TCP node to surface in list_devices (default port 4403).",
+          "description": "host[:port] of a meshtasticd TCP node for devices to list (default port 4403).",
           "isRequired": false
         },
         {
           "name": "MESHTASTIC_MCP_TOOLSETS",
-          "description": "Comma-separated tool groups to expose: core, app, hardware, replay, firmware, display, android, apple, tak, rf, sdk, legacy. Unset exposes core, app, hardware and replay; 'all' adds the rest but legacy, which comes only when named; a '-group' entry drops one.",
+          "description": "Comma-separated tool groups to expose: core, app, replay, hardware, firmware, display, android, apple, tak, rf, sdk, legacy. Unset exposes core, app and replay; 'all' adds the rest but legacy, which comes only when named; a '-group' entry drops one.",
           "isRequired": false
         },
         {
@@ -37,14 +37,14 @@
         },
         {
           "name": "MESHTASTIC_MCP_CONFIRM",
-          "description": "Confirmation policy for destructive tools. 'agent' runs a tool called with confirm=True; 'human' asks the user through elicitation before an irreversible tool (reset, install with erase, nrf52_factory_erase, vanity_apply, destructive vendor calls) even when confirm=True is passed.",
+          "description": "Confirmation policy for irreversible tools (reset, install with erase, nrf52_factory_erase, vanity_apply, destructive vendor calls). 'human' asks the user through elicitation whatever confirm says; 'agent' lets an agent's confirm=True run them, for an unattended bench.",
           "isRequired": false,
-          "default": "agent",
-          "choices": ["agent", "human"]
+          "default": "human",
+          "choices": ["human", "agent"]
         },
         {
           "name": "MESHTASTIC_MCP_DATA_DIR",
-          "description": "Directory for recorder JSONL logs and persistent data. Defaults to platformdirs user-data-dir, then cwd. Set this to keep recorder data in a known location.",
+          "description": "Directory for recorder logs, leases, device names, snapshots and job state. Defaults to the platform's user data dir.",
           "isRequired": false
         },
         {
@@ -64,12 +64,12 @@
         },
         {
           "name": "MESHTASTIC_ANDROID_ROOT",
-          "description": "Path to a Meshtastic-Android source checkout (directory containing androidApp). Optional — enables building the APK from source via scripts/build_android_apk.sh. If unset, scripts default to cloning fresh or using a release APK.",
+          "description": "Path to a Meshtastic-Android checkout (the directory containing androidApp), for the Android app tools. Optional.",
           "isRequired": false
         },
         {
           "name": "MESHTASTIC_APPLE_ROOT",
-          "description": "Path to a Meshtastic-Apple source checkout (directory containing Meshtastic.xcworkspace). Optional — enables building the iOS Simulator .app from source via scripts/build_apple.sh. If unset, scripts clone fresh.",
+          "description": "Path to a Meshtastic-Apple checkout (the directory containing Meshtastic.xcworkspace), for the iOS app tools. Optional.",
           "isRequired": false
         }
       ]

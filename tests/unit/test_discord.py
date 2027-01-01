@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
 import io
 import urllib.error
 from typing import Any
@@ -688,6 +689,39 @@ def test_attachments_leaves_out_an_image_over_the_cap(monkeypatch) -> None:
     client, _ = _client_with_files([_attachment("big.png", "image/png")], {"big.png": b"12345"})
     msg, images = client.attachments("10", "1000")
     assert images == [] and "skipped" in msg["attachments"][0]
+
+
+def test_attachments_skips_a_file_that_cannot_be_fetched_and_returns_the_rest() -> None:
+    client, _ = _client_with_files(
+        [_attachment("gone.png", "image/png"), _attachment("app.log", "text/plain")],
+        {"app.log": b"boom"},
+    )
+    good = client._fetch
+
+    def fetch(url: str, cap: int) -> bytes:
+        if "gone.png" in url:
+            raise discord.DiscordError("discord attachment unavailable: Not Found")
+        return good(url, cap)
+
+    client._fetch = fetch
+    msg, images = client.attachments("10", "1000")
+    gone, log = msg["attachments"]
+    assert images == [] and gone["skipped"] == "discord attachment unavailable: Not Found"
+    assert log["text"] == "boom"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [TimeoutError("timed out"), http.client.IncompleteRead(b"12")],
+    ids=["stalled", "cut short"],
+)
+def test_a_download_that_stalls_or_is_cut_short_is_a_discord_error(monkeypatch, failure) -> None:
+    def fake_urlopen(req, timeout):
+        raise failure
+
+    monkeypatch.setattr(discord.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(discord.DiscordError, match="attachment unavailable"):
+        discord._fetch_file("https://cdn.discordapp.com/a.png", 10)
 
 
 def test_fetching_a_file_sends_no_bot_token_and_stays_on_discord_hosts(monkeypatch) -> None:

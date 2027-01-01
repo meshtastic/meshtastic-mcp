@@ -10,6 +10,9 @@ re-finds a re-enumerated device by hub slot.
 
 from __future__ import annotations
 
+import os
+import sys
+
 import pytest
 
 from meshtastic_mcp import port_recovery as pr
@@ -47,6 +50,7 @@ def test_who_holds_port_parses_lsof(monkeypatch):
     class _Res:
         stdout = "COMMAND PID USER FD\nPython 123 me 7u\nesptool 456 me 3u\n"
 
+    monkeypatch.setattr(pr.shutil, "which", lambda *a, **k: "/usr/sbin/lsof")
     monkeypatch.setattr(pr.subprocess, "run", lambda *a, **k: _Res())
     assert pr.who_holds_port("/dev/x") == [("Python", "123"), ("esptool", "456")]
 
@@ -97,6 +101,81 @@ def test_ensure_power_cycles_and_recovers(monkeypatch):
     )
     assert out == "/dev/cu.NEW"
     assert calls["cycle"] == 1 and calls["slot"] == ("20-3", 5)
+
+
+@pytest.mark.parametrize(
+    ("command", "cycles"),
+    [
+        ("python /penv/esptool.py --port /dev/cu.OLD write_flash 0x0 firmware.bin", 0),
+        ("adafruit-nrfutil dfu serial -pkg firmware.zip -p /dev/cu.OLD", 0),
+        ("python -m meshtastic_mcp", 1),
+    ],
+)
+def test_ensure_cuts_power_under_a_holder_only_when_it_is_not_flashing(
+    monkeypatch, command, cycles
+):
+    calls: list[tuple[str, int]] = []
+
+    def fake_openable(port, **k):
+        return (bool(calls), None if calls else OSError(35, "busy"))
+
+    monkeypatch.setattr(pr, "port_openable", fake_openable)
+    monkeypatch.setattr(pr, "who_holds_port", lambda p: [("python3.1", "4242")])
+    monkeypatch.setattr(pr, "_command_of", lambda pid: command)
+    monkeypatch.setattr(pr, "hub_slot_for_port", lambda p: ("20-3", 5))
+    monkeypatch.setattr(pr, "port_on_slot", lambda hub, hp: "/dev/cu.OLD")
+    monkeypatch.setattr(pr, "_uhubctl_available", lambda: True)
+    monkeypatch.setattr(pr.uhubctl, "cycle", lambda hub, hp, **k: calls.append((hub, hp)))
+
+    if cycles:
+        assert pr.ensure_port_free("/dev/cu.OLD", wait_s=0.05, poll=0.01) == "/dev/cu.OLD"
+    else:
+        with pytest.raises(pr.PortRecoveryError, match=r"being flashed .*pid 4242"):
+            pr.ensure_port_free("/dev/cu.OLD", wait_s=0.05, poll=0.01)
+    assert len(calls) == cycles
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="lsof and /proc are POSIX")
+def test_a_holder_is_found_when_lsof_is_off_the_service_path(monkeypatch, tmp_path):
+    sbin = tmp_path / "sbin"
+    sbin.mkdir()
+    lsof = sbin / "lsof"
+    lsof.write_text("#!/bin/sh\nprintf 'COMMAND PID USER\\nesptool 4242 bench\\n'\n")
+    lsof.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setattr(pr, "_SBIN", str(sbin))
+
+    assert pr.who_holds_port("/dev/cu.OLD") == [("esptool", "4242")]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="lsof and /proc are POSIX")
+def test_a_holder_is_found_through_proc_on_a_host_with_no_lsof(monkeypatch, tmp_path):
+    tty = (tmp_path / "ttyACM0").resolve()
+    tty.touch()
+    by_id = tmp_path / "usb-RAK_4631-if00"
+    by_id.symlink_to(tty)
+    proc = tmp_path / "proc"
+    for pid, comm, target in (("4242", "esptool", tty), ("77", "bash", tmp_path / "other")):
+        (proc / pid / "fd").mkdir(parents=True)
+        (proc / pid / "fd" / "3").symlink_to(target)
+        (proc / pid / "comm").write_text(f"{comm}\n")
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setattr(pr, "_SBIN", str(tmp_path / "empty"))
+    monkeypatch.setattr(pr, "_PROC", proc)
+
+    assert pr.who_holds_port(str(by_id)) == [("esptool", "4242")]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the real /proc")
+def test_the_proc_scan_finds_this_process_past_the_ones_it_may_not_read():
+    with open(os.devnull):
+        holders = pr._holders_from_proc(os.devnull)
+    assert str(os.getpid()) in [pid for _name, pid in holders]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="ps is POSIX")
+def test_the_command_line_of_a_running_process_can_be_read():
+    assert "python" in pr._command_of(str(os.getpid())).lower()
 
 
 def test_ensure_no_power_cycle_when_disabled(monkeypatch):

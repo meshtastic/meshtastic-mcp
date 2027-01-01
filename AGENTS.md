@@ -32,7 +32,7 @@ An MCP server and bundled skills for discovering, driving, observing and testing
 
 ## Rules
 
-- **Python 3.11+, light core.** The core depends on `fastmcp`, `mcp`, `pyserial`, `meshtastic`, `platformdirs`, `duckdb` and `pytz`. Heavier dependencies go in extras and are imported behind a guard, as `tasks.py` does. A git-only dependency goes in a `[dependency-groups]` group, never an extra, because PyPI rejects URL dependencies.
+- **Python 3.11+, light core.** The core depends on `fastmcp`, `mcp`, `pydantic`, `pyserial`, `meshtastic`, `platformdirs`, `duckdb` and `pytz`, plus `typing-extensions` on Python 3.11. Heavier dependencies go in extras and are imported behind a guard, as `tasks.py` does. A git-only dependency goes in a `[dependency-groups]` group, never an extra, because PyPI rejects URL dependencies.
 - **The protos are ours.** `meshtastic_mcp.protos` serves every `meshtastic.protobuf.*_pb2` import from `protos/generated/` at the commit in `PROTOBUFS_REF`, installed when `meshtastic_mcp` is imported, so nothing may import `meshtastic` first. Bump with `scripts/regen_protos.sh <ref>`.
 - **No firmware tree in core.** Core modules import and run without `MESHTASTIC_FIRMWARE_ROOT`. The data dir is `MESHTASTIC_MCP_DATA_DIR`, then platformdirs, never firmware-relative.
 - **One firmware tree, shared.** Every session on a host builds in the same `.pio` tree, and PlatformIO cleans another env's build when the env changes. Flash a finished build at once; check for other builders before a multi-device session.

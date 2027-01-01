@@ -132,7 +132,8 @@ def key_for_ble(address_or_name: str) -> str | None:
 def ble_address(address_or_name: str) -> str:
     """The BLE address behind an advertised name, or what was given if none is known."""
     key = key_for_ble(address_or_name)
-    return (_load()[key].get("ble_address") if key else None) or address_or_name
+    # Another session can merge the key away between the two reads.
+    return (_load().get(key, {}).get("ble_address") if key else None) or address_or_name
 
 
 def rename(port_or_name: str, name: str) -> dict[str, Any]:

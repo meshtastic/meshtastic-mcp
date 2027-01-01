@@ -6,7 +6,11 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import signal
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -30,13 +34,63 @@ def test_a_tracked_run_has_its_own_session_and_no_pipe_to_the_server() -> None:
     assert sorted(seen) == ["True True", "err"]
 
 
+_WRITER = (
+    "import os, sys, time\n"
+    "with open(sys.argv[1], 'a') as fh:\n"
+    "    fh.write(f'{os.getpid()}\\n')\n"
+    "    while True:\n"
+    "        fh.write('.')\n"
+    "        fh.flush()\n"
+    "        time.sleep(0.05)\n"
+)
+_LEADER = (
+    "import subprocess, sys, time\n"
+    "subprocess.Popen([sys.executable, '-c', sys.argv[2], sys.argv[1]])\n"
+    "time.sleep(60)\n"
+)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
+def test_a_timed_out_flash_stops_the_flasher_under_it(tmp_path, monkeypatch) -> None:
+    spools = tmp_path / "spools"
+    spools.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(spools))
+    beat = tmp_path / "beat"
+    argv = [sys.executable, "-c", _LEADER, str(beat), _WRITER]
+    try:
+        with jobs.tracking(jobs.Progress()), pytest.raises(subprocess.TimeoutExpired):
+            pio._run_capturing(argv, timeout=3)
+        written = beat.stat().st_size
+        assert written > 0
+        time.sleep(0.5)
+        assert beat.stat().st_size == written
+        assert not list(spools.iterdir())
+    finally:
+        if beat.exists():
+            try:
+                os.kill(int(beat.read_text().split("\n", 1)[0]), signal.SIGKILL)
+            except (ProcessLookupError, ValueError):
+                pass
+
+
+_SLOW = "SELECT count(*) FROM range(100000) a, range(100000) b WHERE (a.range * b.range) % 7 = 3"
+
+
 def test_a_canceled_query_stops_before_its_time_limit(tmp_path) -> None:
     cancel = recorder_query.Cancel()
     threading.Timer(0.3, cancel.set).start()
-    slow = "SELECT count(*) FROM range(100000) a, range(100000) b WHERE (a.range * b.range) % 7 = 3"
     started = time.monotonic()
     with pytest.raises(recorder_query.QueryError, match="canceled"):
-        recorder_query.run(slow, base=tmp_path, timeout_s=20, cancel=cancel)
+        recorder_query.run(_SLOW, base=tmp_path, timeout_s=20, cancel=cancel)
+    assert time.monotonic() - started < 5
+
+
+def test_a_cancel_that_lands_before_the_statement_starts_still_stops_it(tmp_path) -> None:
+    cancel = recorder_query.Cancel()
+    cancel.set()
+    started = time.monotonic()
+    with pytest.raises(recorder_query.QueryError, match="canceled"):
+        recorder_query.run(_SLOW, base=tmp_path, timeout_s=20, cancel=cancel)
     assert time.monotonic() - started < 5
 
 

@@ -30,6 +30,7 @@ are ``openWorldHint``. See ``docs/discord.md``.
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
@@ -287,8 +288,10 @@ def _fetch_file(url: str, cap: int) -> bytes:
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             return resp.read(cap + 1)
-    except urllib.error.URLError as exc:
-        raise DiscordError(f"discord attachment unavailable: {exc.reason}") from exc
+    except (OSError, http.client.HTTPException) as exc:
+        # A stalled or cut download raises past urllib's own URLError.
+        why = getattr(exc, "reason", None) or exc
+        raise DiscordError(f"discord attachment unavailable: {why}") from exc
 
 
 def _scaled_url(a: dict[str, Any]) -> str:
@@ -795,7 +798,12 @@ class Client:
                 entry["skipped"] = "not an image or text file"
                 continue
             cap = IMAGE_BYTES_MAX if is_image else TEXT_BYTES_MAX
-            data = self._fetch(_scaled_url(a) if is_image else a.get("url", ""), cap)
+            try:
+                data = self._fetch(_scaled_url(a) if is_image else a.get("url", ""), cap)
+            except DiscordError as exc:
+                # One expired or deleted file must not hide the rest of the message.
+                entry["skipped"] = str(exc)
+                continue
             if not is_image:
                 entry["text"] = data[:cap].decode("utf-8", "replace")
                 entry["truncated"] = len(data) > cap

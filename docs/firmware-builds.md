@@ -1,6 +1,6 @@
 # Firmware builds and flashes
 
-`install` flashes any board from a build or a file and is on by default. The build, board and userPrefs tools register when `MESHTASTIC_FIRMWARE_ROOT` points at a firmware checkout and PlatformIO's `pio` is installed; they form the opt-in `firmware` toolset (`MESHTASTIC_MCP_TOOLSETS=all`). Jobs and the confirmation gate are in [safety.md](safety.md).
+`install` flashes any board from a build or a file and comes with the `hardware` toolset (`MESHTASTIC_MCP_TOOLSETS=core,app,replay,hardware`, or `all`). The build, board and userPrefs tools register when `MESHTASTIC_FIRMWARE_ROOT` points at a firmware checkout and PlatformIO's `pio` is installed; they form the opt-in `firmware` toolset (`MESHTASTIC_MCP_TOOLSETS=all`). Jobs and the confirmation gate are in [safety.md](safety.md).
 
 ## One tree for every session
 

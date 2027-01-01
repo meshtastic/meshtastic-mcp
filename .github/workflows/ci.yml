@@ -144,7 +144,7 @@ jobs:
             echo "the wheel ships checkout-only tools" >&2; exit 1
           fi
           python -m venv /tmp/smoke && /tmp/smoke/bin/pip install -q dist/*.whl
-          /tmp/smoke/bin/python -c "import meshtastic_mcp.server"
+          /tmp/smoke/bin/python -c "import meshtastic_mcp.server, meshtastic_mcp.discord_server, meshtastic_mcp.atak_cli"
       - name: Check the bundled skills shipped in the wheel
         run: |
           list=$(python -m zipfile -l dist/*.whl)

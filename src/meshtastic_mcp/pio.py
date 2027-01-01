@@ -201,8 +201,11 @@ def _kill_group(proc: subprocess.Popen[str]) -> None:
     pio hands the build to scons and the compilers; killing only the leader leaves them writing
     the shared `.pio/build`.
     """
+    killpg = getattr(os, "killpg", None)  # POSIX only
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
+        if killpg is None:
+            raise ProcessLookupError
+        killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         proc.kill()
 
@@ -327,17 +330,21 @@ def _run_capturing(
     spool: Path | None = None
     if detached:
         spool = Path(tempfile.mkdtemp(prefix="meshtastic-mcp-run-"))
-        with (spool / "out").open("w") as out_fh, (spool / "err").open("w") as err_fh:
-            proc = subprocess.Popen(
-                list(argv),
-                cwd=str(cwd) if cwd else None,
-                stdin=subprocess.DEVNULL,
-                stdout=out_fh,
-                stderr=err_fh,
-                text=True,
-                env=env,
-                start_new_session=True,
-            )
+        try:
+            with (spool / "out").open("w") as out_fh, (spool / "err").open("w") as err_fh:
+                proc = subprocess.Popen(
+                    list(argv),
+                    cwd=str(cwd) if cwd else None,
+                    stdin=subprocess.DEVNULL,
+                    stdout=out_fh,
+                    stderr=err_fh,
+                    text=True,
+                    env=env,
+                    start_new_session=True,
+                )
+        except BaseException:
+            shutil.rmtree(spool, ignore_errors=True)
+            raise
         out_stream: Iterator[str] | TextIO = _follow(spool / "out", proc)
         err_stream: Iterator[str] | TextIO = _follow(spool / "err", proc)
     else:
@@ -402,34 +409,36 @@ def _run_capturing(
     t_out.start()
     t_err.start()
 
-    # `Popen.wait` with a timeout is the cleanest way to get TimeoutExpired.
     try:
-        proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        if interruptible:
-            _kill_group(proc)
-        else:
-            proc.kill()
-        proc.wait()
-        # Drain readers before re-raising so we don't leave threads behind.
-        t_out.join(timeout=2)
-        t_err.join(timeout=2)
-        raise
+        # `Popen.wait` with a timeout is the cleanest way to get TimeoutExpired.
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # Both own a session, so the group is theirs: a flasher under the leader must not
+            # keep writing once the caller has given up and released the port.
+            if interruptible or detached:
+                _kill_group(proc)
+            else:
+                proc.kill()
+            proc.wait()
+            # Drain readers before re-raising so we don't leave threads behind.
+            t_out.join(timeout=2)
+            t_err.join(timeout=2)
+            raise
 
-    if timeout is not None:
-        # A child that outlives the tool can hold the pipes open; the timeout covers that too.
-        for reader in (t_out, t_err):
-            reader.join(max(0.0, t0 + timeout - time.monotonic()))
-        if t_out.is_alive() or t_err.is_alive():
-            raise subprocess.TimeoutExpired(list(argv), timeout)
-    t_out.join()
-    t_err.join()
-    duration = time.monotonic() - t0
+        if timeout is not None:
+            # A child that outlives the tool can hold the pipes open; the timeout covers that too.
+            for reader in (t_out, t_err):
+                reader.join(max(0.0, t0 + timeout - time.monotonic()))
+            if t_out.is_alive() or t_err.is_alive():
+                raise subprocess.TimeoutExpired(list(argv), timeout)
+        t_out.join()
+        t_err.join()
+        duration = time.monotonic() - t0
 
-    if tee_header:
-        _append_log(f"--- {tee_header} (exit {proc.returncode} in {duration:.1f}s)\n")
+        if tee_header:
+            _append_log(f"--- {tee_header} (exit {proc.returncode} in {duration:.1f}s)\n")
 
-    try:
         return (
             proc.returncode,
             "".join(stdout_chunks),
