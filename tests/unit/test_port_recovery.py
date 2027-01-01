@@ -10,6 +10,9 @@ re-finds a re-enumerated device by hub slot.
 
 from __future__ import annotations
 
+import os
+import sys
+
 import pytest
 
 from meshtastic_mcp import port_recovery as pr
@@ -129,6 +132,42 @@ def test_ensure_cuts_power_under_a_holder_only_when_it_is_not_flashing(
         with pytest.raises(pr.PortRecoveryError, match=r"being flashed .*pid 4242"):
             pr.ensure_port_free("/dev/cu.OLD", wait_s=0.05, poll=0.01)
     assert len(calls) == cycles
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="lsof and /proc are POSIX")
+def test_a_holder_is_found_when_lsof_is_off_the_service_path(monkeypatch, tmp_path):
+    sbin = tmp_path / "sbin"
+    sbin.mkdir()
+    lsof = sbin / "lsof"
+    lsof.write_text("#!/bin/sh\nprintf 'COMMAND PID USER\\nesptool 4242 bench\\n'\n")
+    lsof.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setattr(pr, "_SBIN", str(sbin))
+
+    assert pr.who_holds_port("/dev/cu.OLD") == [("esptool", "4242")]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="lsof and /proc are POSIX")
+def test_a_holder_is_found_through_proc_on_a_host_with_no_lsof(monkeypatch, tmp_path):
+    tty = (tmp_path / "ttyACM0").resolve()
+    tty.touch()
+    by_id = tmp_path / "usb-RAK_4631-if00"
+    by_id.symlink_to(tty)
+    proc = tmp_path / "proc"
+    for pid, comm, target in (("4242", "esptool", tty), ("77", "bash", tmp_path / "other")):
+        (proc / pid / "fd").mkdir(parents=True)
+        (proc / pid / "fd" / "3").symlink_to(target)
+        (proc / pid / "comm").write_text(f"{comm}\n")
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setattr(pr, "_SBIN", str(tmp_path / "empty"))
+    monkeypatch.setattr(pr, "_PROC", proc)
+
+    assert pr.who_holds_port(str(by_id)) == [("esptool", "4242")]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="ps is POSIX")
+def test_the_command_line_of_a_running_process_can_be_read():
+    assert "python" in pr._command_of(str(os.getpid())).lower()
 
 
 def test_ensure_no_power_cycle_when_disabled(monkeypatch):

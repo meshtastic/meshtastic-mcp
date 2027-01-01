@@ -21,7 +21,7 @@
         },
         {
           "name": "MESHTASTIC_MCP_TCP_HOST",
-          "description": "host[:port] of a meshtasticd TCP node that devices lists first (default port 4403).",
+          "description": "host[:port] of a meshtasticd TCP node for devices to list (default port 4403).",
           "isRequired": false
         },
         {

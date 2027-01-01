@@ -29,9 +29,12 @@ FleetSuite so unwedging behaves identically everywhere.
 from __future__ import annotations
 
 import logging
+import os
+import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from . import uhubctl
 
@@ -68,14 +71,44 @@ def classify(exc: BaseException | None) -> str:
     return "unopenable"
 
 
-def who_holds_port(port: str) -> list[tuple[str, str]]:
-    """Best-effort ``[(command, pid), …]`` holding an fd on ``port`` (via lsof).
-    Empty list means nothing holds it (so an open failure is a *wedged* device,
-    not contention) — or lsof is unavailable."""
+# launchd and systemd start a service with a PATH that leaves the sbin dirs out.
+_SBIN = os.pathsep.join(("/usr/sbin", "/usr/bin", "/sbin", "/bin"))
+_PROC = Path("/proc")
+
+
+def _points_at(fd: Path, target: str) -> bool:
     try:
-        out = subprocess.run(["lsof", "-nP", port], capture_output=True, text=True, timeout=5)
+        return os.readlink(fd) == target
+    except OSError:  # the fd closed while we looked
+        return False
+
+
+def _holders_from_proc(port: str) -> list[tuple[str, str]]:
+    """Linux's own record of who has ``port`` open, for a host with no lsof."""
+    target = os.path.realpath(port)
+    holders: list[tuple[str, str]] = []
+    for fd_dir in _PROC.glob("[0-9]*/fd"):
+        try:
+            held = any(_points_at(fd, target) for fd in fd_dir.iterdir())
+            name = (fd_dir.parent / "comm").read_text().strip() if held else ""
+        except OSError:  # another user's process, or one that has exited
+            continue
+        if held:
+            holders.append((name, fd_dir.parent.name))
+    return holders
+
+
+def who_holds_port(port: str) -> list[tuple[str, str]]:
+    """Best-effort ``[(command, pid), …]`` holding an fd on ``port``, from lsof
+    or, on a Linux host without it, ``/proc``. Empty list means nothing holds it
+    (so an open failure is a *wedged* device, not contention)."""
+    lsof = shutil.which("lsof") or shutil.which("lsof", path=_SBIN)
+    if lsof is None:
+        return _holders_from_proc(port)
+    try:
+        out = subprocess.run([lsof, "-nP", port], capture_output=True, text=True, timeout=5)
     except Exception:
-        return []
+        return _holders_from_proc(port)
     holders: list[tuple[str, str]] = []
     for line in out.stdout.splitlines()[1:]:  # skip the header row
         parts = line.split()
@@ -91,7 +124,10 @@ def _command_of(pid: str) -> str:
     """The command line of ``pid``, empty when it cannot be read."""
     try:
         out = subprocess.run(
-            ["ps", "-o", "command=", "-p", pid], capture_output=True, text=True, timeout=5
+            ["ps", "-ww", "-o", "command=", "-p", pid],
+            capture_output=True,
+            text=True,
+            timeout=5,
         )
     except Exception:
         return ""

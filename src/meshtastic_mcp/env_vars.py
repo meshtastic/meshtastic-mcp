@@ -93,7 +93,7 @@ ENV_VARS: tuple[EnvVar, ...] = (
     EnvVar(
         "MESHTASTIC_MCP_TCP_HOST",
         "Server",
-        "A `meshtasticd` TCP endpoint (`host` or `host:port`) listed first in `devices`.",
+        "A `meshtasticd` TCP endpoint (`host` or `host:port`) listed in `devices`.",
     ),
     EnvVar(
         "MESHTASTIC_REPLAY_OBSERVER_NUM",

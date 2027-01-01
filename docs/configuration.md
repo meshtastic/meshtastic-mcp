@@ -19,7 +19,7 @@ reads them when it starts, so restart it after a change.
 | `MESHTASTIC_MCP_LOG_DIR` | Where the recorder writes its streams. Defaults to a directory under the data dir. |
 | `MESHTASTIC_MCP_CAPTURE_DIR` | Base directory for files tools write (screenshots, captures). Defaults to the working directory. |
 | `MESHTASTIC_MCP_FLASH_LOG` | A file each flash and tool subprocess tees its output to as it runs. |
-| `MESHTASTIC_MCP_TCP_HOST` | A `meshtasticd` TCP endpoint (`host` or `host:port`) listed first in `devices`. |
+| `MESHTASTIC_MCP_TCP_HOST` | A `meshtasticd` TCP endpoint (`host` or `host:port`) listed in `devices`. |
 | `MESHTASTIC_REPLAY_OBSERVER_NUM` | The node number the simulated radio reports as its own. |
 
 ## Shared bench
