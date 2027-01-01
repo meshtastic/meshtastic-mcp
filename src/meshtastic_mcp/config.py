@@ -237,8 +237,8 @@ def android_root() -> Path:
     env = os.environ.get("MESHTASTIC_ANDROID_ROOT")
     if env:
         root = Path(env).expanduser().resolve()
-        if not (root / "gradlew").is_file():
-            raise ConfigError(f"MESHTASTIC_ANDROID_ROOT={env!r} does not contain gradlew")
+        if not (root / "androidApp").is_dir():
+            raise ConfigError(f"MESHTASTIC_ANDROID_ROOT={env!r} does not contain androidApp")
         return root
     raise ConfigError(
         "MESHTASTIC_ANDROID_ROOT is not set. Point it at a Meshtastic-Android "

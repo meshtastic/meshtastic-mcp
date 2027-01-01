@@ -12,6 +12,7 @@ them:
 
 from __future__ import annotations
 
+import os
 import threading
 from typing import Any
 
@@ -83,12 +84,15 @@ def shutdown_all() -> None:
 
 
 def port_lock(port: str) -> threading.Lock:
-    """Per-port lock for SerialInterface / admin tool serialization."""
+    """Per-port lock for SerialInterface / admin tool serialization, shared by every path to
+    one device node. A link keeps the lock it had when its board comes back as another node."""
+    names = [port, os.path.realpath(port)] if os.path.isabs(port) else [port]
     with _LOCK:
-        lock = _port_locks.get(port)
-        if lock is None:
-            lock = threading.Lock()
-            _port_locks[port] = lock
+        known = [_port_locks[n] for n in names if n in _port_locks]
+        lock = next((k for k in known if k.locked()), known[0] if known else threading.Lock())
+        for name in names:
+            if name not in _port_locks or not _port_locks[name].locked():
+                _port_locks[name] = lock
         return lock
 
 
@@ -103,7 +107,9 @@ def clear_port_lock(port: str) -> None:
     ``lock.release()`` here — releasing a Lock from a non-owner thread is
     undefined behaviour."""
     with _LOCK:
-        _port_locks.pop(port, None)
+        lock = _port_locks.get(port)
+        for name in [n for n, held in _port_locks.items() if held is lock]:
+            del _port_locks[name]
 
 
 def snapshot() -> dict[str, Any]:

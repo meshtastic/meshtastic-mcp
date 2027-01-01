@@ -18,7 +18,9 @@
 
 	<key>ProgramArguments</key>
 	<array>
-		<string>@ROOT@/.venv/bin/meshtastic-mcp-menubar</string>
+		<string>@ROOT@/.venv/bin/python</string>
+		<string>-m</string>
+		<string>meshtastic_mcp.menubar</string>
 	</array>
 
 	<key>RunAtLoad</key>

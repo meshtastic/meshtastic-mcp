@@ -199,12 +199,17 @@ class Fuzzer:
         return out
 
     # ── transport hook ───────────────────────────────────────────────────────
-    def maybe_corrupt_frame(self, data: bytes) -> bytes:
+    def maybe_corrupt_frame(self, data: bytes, framed: bool = True) -> bytes:
+        """Corrupt an outgoing frame. A WebSocket message (`framed=False`) has no length
+        prefix to lie about, so it only takes bit flips."""
         if self.cfg.corrupt_frame and self.rng.random() < self.cfg.corrupt_frame:
             b = bytearray(data)
+            hdr = 4 if framed else 0
+            if not framed and not b:
+                return data
             # flip a byte somewhere after the 4-byte header, or lie about length
-            if len(b) > 4 and self.rng.random() < 0.5:
-                i = self.rng.randint(4, len(b) - 1)
+            if len(b) > hdr and (not framed or self.rng.random() < 0.5):
+                i = self.rng.randint(hdr, len(b) - 1)
                 b[i] ^= 1 << self.rng.randint(0, 7)
                 self.stats.log("corrupt_frame", f"flip@{i}")
             else:

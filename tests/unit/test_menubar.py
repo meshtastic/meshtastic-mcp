@@ -4,10 +4,12 @@
 """Unit tests for the macOS menu-bar controller's pure helpers.
 
 ``menubar`` imports only stdlib at module scope (rumps is lazy-imported inside
-``main``), so these run on any platform without the ``[menubar]`` extra.
+``main``), so these run on any platform without the ``menubar`` dependency group.
 """
 
 from __future__ import annotations
+
+from urllib.error import HTTPError
 
 from meshtastic_mcp import menubar
 
@@ -50,3 +52,11 @@ def test_status_line_stopped_when_no_pid(monkeypatch):
     glyph, line = menubar.status_line()
     assert glyph == menubar.GLYPH_STOPPED
     assert "stopped" in line
+
+
+def test_a_server_that_asks_for_the_token_is_up(monkeypatch):
+    def asks(*_a, **_k):
+        raise HTTPError(menubar.HEALTH_URL, 401, "token", {}, None)
+
+    monkeypatch.setattr(menubar, "urlopen", asks)
+    assert menubar.http_healthy()

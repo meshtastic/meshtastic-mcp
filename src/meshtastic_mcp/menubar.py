@@ -7,8 +7,8 @@ A tiny status-bar app (``rumps``) that shows whether the launchd-managed
 FleetSuite service is up (🟢 running · 🟡 starting · 🔴 stopped) and lets you
 start / stop / restart it and open the web UI — one click each.
 
-Optional and macOS-only (the ``[menubar]`` extra). The service runs perfectly
-well without it. Launch by hand with ``meshtastic-mcp-menubar``, or install it
+Optional and macOS-only (the ``menubar`` dependency group). The service runs perfectly
+well without it. Launch by hand with ``python -m meshtastic_mcp.menubar``, or install it
 as a login LaunchAgent with ``scripts/install-menubar.sh``.
 
 The controller keeps no state of its own: it drives the very same launchd agent
@@ -22,11 +22,11 @@ from __future__ import annotations
 import os
 import subprocess
 import webbrowser
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 LABEL = "com.meshtastic.fleetsuite"
-UI_URL = "http://127.0.0.1:8765"
+UI_URL = "http://127.0.0.1:8766"
 HEALTH_URL = f"{UI_URL}/api/nightly"
 POLL_SECONDS = 5.0
 _LAUNCHCTL_TIMEOUT = 10.0
@@ -94,10 +94,12 @@ def service_pid() -> int | None:
 
 
 def http_healthy() -> bool:
-    """True when the service answers on :8765 (running vs. still starting up)."""
+    """True when the service answers on :8766 (running vs. still starting up)."""
     try:
         with urlopen(HEALTH_URL, timeout=_HEALTH_TIMEOUT) as resp:
             return 200 <= resp.status < 400
+    except HTTPError as exc:
+        return exc.code == 401  # up, and asking for the bench token
     except (URLError, OSError, ValueError):
         return False
 
@@ -136,7 +138,7 @@ def open_ui() -> None:
 
 def main() -> None:
     # rumps is imported lazily so this module stays importable (and unit-testable)
-    # on non-macOS / without the [menubar] extra installed.
+    # on non-macOS / without the menubar group installed.
     import rumps
 
     app = rumps.App("FleetSuite", title=GLYPH_PENDING, quit_button=None)

@@ -1,75 +1,35 @@
-<!--
-SPDX-FileCopyrightText: Meshtastic contributors
-SPDX-License-Identifier: GPL-3.0-only
--->
-# Kotlin-SDK device-IO bridge (experimental)
+# Kotlin SDK device backend
 
-An optional capability that drives a device through the **Meshtastic Kotlin SDK**
-([`meshtastic/meshtastic-sdk`](https://github.com/meshtastic/meshtastic-sdk)) instead of the
-Python `meshtastic` library — by shelling out to that project's headless JVM sample CLI, exactly
-the way the MCP already shells out to `pio` / `adb` / `idb` / `esptool`. It exists to evaluate the
-SDK's engine (BLE / TCP / USB-serial, two-stage handshake, NodeDB, ACK correlation) as an
-alternative device backend.
-
-The tools register only when the CLI launcher is resolvable (`capabilities.has_sdk_cli()`), so a
-plain install is unaffected.
+An optional backend that drives a radio through the [Meshtastic Kotlin SDK](https://github.com/meshtastic/meshtastic-sdk)'s headless JVM sample CLI instead of the Python `meshtastic` library. It gives the SDK's engine (BLE, TCP, USB serial, two-stage handshake, NodeDB, ACK correlation) as an alternate path for `inspect` and `send`. It is available only when the CLI resolves, so a plain install is unaffected.
 
 ## Setup
 
-Build the SDK CLI once (Gradle `application` plugin → `installDist`):
+Build the SDK CLI once:
 
-```
+```bash
 git clone https://github.com/meshtastic/meshtastic-sdk
-cd meshtastic-sdk && ./gradlew :samples:cli:installDist
+cd meshtastic-sdk && ./kotlin package -m cli -f executable-jar
 ```
 
-Then point the MCP at it, either way:
+Then point the server at it with either:
 
-- `MESHTASTIC_MCP_SDK_CLI` — absolute path to the `cli` launcher
-  (`samples/cli/build/install/cli/bin/cli`).
-- `MESHTASTIC_SDK_ROOT` — a meshtastic-sdk checkout; the launcher is derived from it.
+- `MESHTASTIC_MCP_SDK_CLI`: the absolute path to the jar (`build/tasks/_cli_executableJarJvm/cli-jvm-executable.jar`), or to a launcher script.
+- `MESHTASTIC_SDK_ROOT`: a meshtastic-sdk checkout; the jar's path is derived from it.
 
-## Tools
+With neither set, a `cli` on `PATH` is used when it is an `installDist` launcher (`bin/cli` beside `lib/cli-<version>.jar`).
 
-- **`sdk_status`** — whether the CLI resolves, and from which env var.
-- **`sdk_device_info(transport, timeout_ms)`** — one-shot snapshot (own node + node count).
-- **`sdk_list_nodes(transport, timeout_ms)`** — node-DB snapshot (each node's wire-JSON).
-- **`sdk_send_text(transport, message, to, channel, await_ms, timeout_ms)`** — transmit and await
-  Acked/Delivered/Failed (device-mutating).
+The jar runs under `$JAVA_HOME/bin/java`, or the `java` on `PATH`, and needs Java 21 or later. `meshtastic-mcp doctor` prints the command it resolved.
 
-`transport` accepts the SDK syntax `tcp:host[:port]` / `serial:port[:baud]` / `ble:needle`, and
-also `tcp://host` or a bare serial device path for convenience. A separate JVM process owns the
-radio link; the bridge only builds argv, runs it, and parses stdout.
+A checkout that still builds with Gradle (no `project.yaml` at its root) has no jar: build it with `./gradlew :samples:cli:installDist`, and `MESHTASTIC_SDK_ROOT` finds its `samples/cli/build/install/cli/bin/cli` launcher.
 
-## Wire contract
+## Using it
 
-The CLI's `--json` mode emits NDJSON — one `{"type","ts","data"}` envelope per line — terminated by
-a `done` (`data:{reason,exit}`) or `error` (`data:{code,message}`) envelope. The bridge parses the
-stream into `{ok, exit, by_type, envelopes, error, stderr}`; a device-level failure surfaces as
-`ok=false` with `error`, not an exception.
+Set `MESHTASTIC_MCP_BACKEND=sdk` and `inspect` (summary and nodes) and `send` (text only) run through the CLI. Every other operation, including `configure` and `admin`, raises an error saying the SDK backend does not support it yet.
 
-## Status
+A target is `tcp:host[:port]`, `serial:port[:baud]` or `ble:needle`. A `tcp://host` URL or a bare serial device path also works.
 
-Validated end-to-end against the **real** CLI binary (not just a fake launcher):
+## How it works
 
-- The envelope parser matches the live wire format — a TCP connect to a dead port yields the exact
-  `error` + `done` envelopes the bridge expects (`ok=false`, parsed `error.code/message`).
-- **Cross-validation against the MCP's own replay simulator** (Kotlin SDK ↔ Python MCP): the SDK
-  engine connects over TCP and successfully drains **Stage 1 (config) and Stage 2 (full NodeDB)**
-  from the MCP's synthetic mesh — i.e. the MCP's simulated PhoneAPI stream is correct enough to
-  drive the real SDK engine.
+A separate JVM process owns the radio link. The backend first tries one long-lived `cli mcp` session (stdio MCP) that keeps the radio connected, so reads after the first take milliseconds. If the CLI was built without `mcp`, it falls back to one-shot `cli --json` runs.
 
-  Originally the SDK then timed out at its final **"Seeding Session"** step, because that step
-  issues a `get_owner_request` admin round-trip and the replay engine only answered
-  `want_config_id` (a one-way packet streamer, not an admin responder). **That gap is now closed**
-  — the replay engine answers `get_owner_request` with the owner + a `session_passkey` (see
-  `replay/engine.py`), so a strict client reaches its ready/seeded state. Re-running the SDK CLI
-  against the replay sim through that step is the remaining live check to confirm end-to-end.
-
-Building the CLI required two local `build-logic` patches for Kotlin-2.4.0 drift on `main` (the
-removed `AbiValidationMultiplatformExtension` DSL; SKIE not yet supporting 2.4.0) — both
-iOS/publish-only concerns, irrelevant to the JVM CLI, but a concrete pre-1.0 churn data point.
-
-Treat the CLI shell-out itself as a proof-of-concept; the durable path is the SDK's roadmapped
-`host-rpc-server` (a long-lived Ktor WebSocket sidecar the MCP would speak to over a versioned
-envelope).
+A one-shot run emits NDJSON, one `{"type","ts","data"}` envelope per line, ending in a `done` (`data:{reason,exit}`) or `error` (`data:{code,message}`) envelope. The backend parses the stream, and a device-level failure surfaces as a tool error, not a crash.

@@ -1,19 +1,21 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Replay engine — a simulated Meshtastic TCP (or serial) device.
+"""Replay engine — a simulated Meshtastic TCP and WebSocket (or serial) device.
 
 The inverse of the recorder: instead of subscribing to a live mesh and writing
 packets out, this *serves* a :class:`~meshtastic_mcp.replay.capture.Capture` as
-a TCP device. An app (or the meshtastic Python lib) connects to the listen port,
+a network device. An app (or the meshtastic Python lib) connects to the listen port,
 performs the standard want-config handshake, and then receives a paced stream of
 the captured packets — restamped to "now" — exactly as if a radio were sitting
 in the mesh.
 
 This is a from-scratch implementation of the Meshtastic stream protocol
 (``0x94 0xc3`` + big-endian uint16 length + protobuf) and the two-phase
-want-config handshake. It shares nothing with any external replay tool; it only
-reuses the project's bundled meshtastic protobufs.
+want-config handshake. The same port serves firmware's WebSocket phone API at
+``/api/v1/ws`` (see :mod:`.ws`), told apart by the client's first bytes. It shares
+nothing with any external replay tool; it only reuses the project's bundled
+meshtastic protobufs.
 
 The same stream is what a radio's UART carries in ``serial.mode PROTO``, so a
 session can serve on a serial line instead (``ReplayParams.serial``): a pty of
@@ -52,6 +54,7 @@ from ..recorder.recorder import _default_dir as _recorder_default_dir
 from ..recorder.rotating import _RotatingJsonl
 from . import mdns as _mdns
 from . import serial_link as _serial
+from . import ws as _ws
 from .capture import Capture, node_to_nodeinfo
 from .fuzz import FuzzConfig, Fuzzer
 
@@ -82,6 +85,10 @@ def _replay_log_dir() -> Path:
 
 START1 = 0x94
 START2 = 0xC3
+
+# How long a new connection may stay silent before it is served as a stream client; a
+# WebSocket client opens with its upgrade request.
+SNIFF_WAIT_S = 0.5
 
 # want_config nonces as firmware's PhoneAPI reads them: 69420 (SPECIAL_NONCE_ONLY_CONFIG)
 # skips the node DB, 69421 (SPECIAL_NONCE_ONLY_NODES) sends only the node's own NodeInfo
@@ -273,6 +280,10 @@ def _read_toradio(sock: _Conn) -> mesh_pb2.ToRadio | None:
     payload = _recv_exact(sock, length) if length else b""
     if payload is None:
         return None
+    return _parse_toradio(payload)
+
+
+def _parse_toradio(payload: bytes) -> mesh_pb2.ToRadio:
     tr = mesh_pb2.ToRadio()
     try:
         tr.ParseFromString(payload)
@@ -382,6 +393,7 @@ class _SessionState:
     stream_base: int = 0
     local_metrics_sent: int = 0  # DEVICE_METRICS telemetry emitted for the local node
     connected: bool = False
+    transport: str | None = None  # "tcp", "websocket" or "serial" for the connected client
     # The current client has finished a handshake that included the node DB (its
     # config_complete_id went out). On TCP a client is connected only once it opens a
     # socket; on a serial line `connected` just means the line is open, so this is the
@@ -434,6 +446,8 @@ class ReplaySession:
         )
         self._srv: socket.socket | None = None
         self._client: _Conn | None = None  # currently-connected client, if any
+        # Upgraded connections, so a preempt or stop can send their close frame.
+        self._ws_conns: dict[_Conn, _ws.WebSocketConn] = {}
         # Ownership of the connection state changes hands only under this lock; the
         # event ends the owner's waits early when a newer client preempts it.
         self._owner_lock = threading.Lock()
@@ -458,6 +472,7 @@ class ReplaySession:
         # re-adds a node the next time it's heard, the replay keeps them gone for the rest of
         # the session: left out of the node DB on reconnect, their packets dropped.
         self._removed_nodes: set[int] = set()
+        self._injected_senders: set[int] = set()  # a node that spoke by inject() answers acks
         # Seconds between a want_ack send and the Routing packet that resolves it.
         self._ack_delay: tuple[float, float] = (0.5, 1.5)
         # Held across a sender's removed check and its write, and around a removal, so no
@@ -556,8 +571,7 @@ class ReplaySession:
         # reuse race); best-effort since the client may have already disconnected.
         self._cancel_owner()
         if self._client is not None:
-            with contextlib.suppress(OSError):
-                self._client.shutdown(socket.SHUT_RDWR)
+            self._close_client(self._client, _ws.CLOSE_GOING_AWAY)
         # A serial session holds its tty exclusively (open_device uses flock), and
         # the worker closes it only as it unwinds. A replacement session on the
         # same path must not race that close, so wait for the worker to finish
@@ -602,7 +616,7 @@ class ReplaySession:
                 if serving is not None and serving[1].is_alive():
                     self._log_event("client_preempted", client=self.state.client_addr)
                     self._cancel_owner()
-                    self._sever(serving[0])
+                    self._close_client(serving[0], _ws.CLOSE_REPLACED)
                     serving[1].join(timeout=10.0)
                 t = threading.Thread(
                     target=self._run_client,
@@ -614,7 +628,7 @@ class ReplaySession:
                 t.start()
         finally:
             if serving is not None:
-                self._sever(serving[0])
+                self._close_client(serving[0], _ws.CLOSE_GOING_AWAY)
                 serving[1].join(timeout=10.0)
             try:
                 self._srv.close()
@@ -663,6 +677,7 @@ class ReplaySession:
             # send) so they do not linger until session stop and accumulate across
             # reconnects; a queued injection is handed back for the next client.
             cancel.set()
+            self._ws_conns.pop(client, None)
             with contextlib.suppress(OSError):
                 client.close()
             # A preempted connection must not touch its successor's state.
@@ -670,6 +685,7 @@ class ReplaySession:
                 if self._client is client:
                     self.state.error = error
                     self.state.connected = False
+                    self.state.transport = None
                     self.state.synced = False
                     self.state.pass_complete = False
                     self._client = None
@@ -750,25 +766,55 @@ class ReplaySession:
         # keyed on the thread's liveness, the next want_config restarts it. A bool
         # here never reset, so once set it blocked every restart.
         stream_thread: list[threading.Thread | None] = [None]
+        conn: _ws.WebSocketConn | None = None
+        # Only a TCP client can upgrade; a serial line carries the stream protocol alone.
+        if isinstance(client, socket.socket) and _ws.is_upgrade_request(client, SNIFF_WAIT_S):
+            conn = _ws.WebSocketConn(client)
+            conn.handshake()
+            self._ws_conns[client] = conn
+        if isinstance(client, _serial.SerialLink):
+            transport = "serial"
+        else:
+            transport = "tcp" if conn is None else "websocket"
+        with self._owner_lock:
+            if self._client is client:
+                self.state.transport = transport
+        self._log_event("transport", transport=transport)
+
+        def read() -> mesh_pb2.ToRadio | None:
+            if conn is None:
+                return _read_toradio(client)
+            msg = conn.recv()
+            return None if msg is None else _parse_toradio(msg)
+
         # A worker thread's failed send severs the link and the reader below sees only
         # EOF, so the first reason is kept for the disconnect to report. A later send
         # that goes through means the link recovered, and clears it.
         send_error: list[str | None] = [None]
 
-        def send(fr: mesh_pb2.FromRadio) -> None:
+        def send_raw(fr: mesh_pb2.FromRadio) -> None:
+            if conn is not None:
+                payload = fr.SerializeToString()
+                if self.fuzzer is not None:
+                    payload = self.fuzzer.maybe_corrupt_frame(payload, framed=False)
+                conn.send(payload)
+                return
             data = _frame(fr.SerializeToString())
             if self.fuzzer is not None:
                 data = self.fuzzer.maybe_corrupt_frame(data)
             with send_lock:
-                try:
-                    client.sendall(data)
-                except (OSError, ConnectionError) as exc:
-                    if send_error[0] is None and not (cancel is not None and cancel.is_set()):
-                        send_error[0] = str(exc)
-                    if send_error[0] is not None:
-                        raise ConnectionAbortedError(send_error[0]) from exc
-                    raise
-                send_error[0] = None
+                client.sendall(data)
+
+        def send(fr: mesh_pb2.FromRadio) -> None:
+            try:
+                send_raw(fr)
+            except (OSError, ConnectionError) as exc:
+                if send_error[0] is None and not (cancel is not None and cancel.is_set()):
+                    send_error[0] = str(exc)
+                if send_error[0] is not None:
+                    raise ConnectionAbortedError(send_error[0]) from exc
+                raise
+            send_error[0] = None
 
         # injector: drains replay_inject()'d packets onto the live connection,
         # through the same send path (and optional fuzz mutator) as the stream.
@@ -797,7 +843,7 @@ class ReplaySession:
             ).start()
 
         while not self.state.stop.is_set():
-            tr = _read_toradio(client)
+            tr = read()
             if tr is None:
                 if send_error[0] is not None:
                     raise ConnectionAbortedError(send_error[0])
@@ -1254,11 +1300,8 @@ class ReplaySession:
         timer.start()
 
     def _live_node_nums(self) -> set[int]:
-        return {
-            n.num & 0xFFFFFFFF
-            for n in self.capture.nodes
-            if n.num & 0xFFFFFFFF not in self._removed_nodes
-        }
+        nums = {n.num & 0xFFFFFFFF for n in self.capture.nodes} | self._injected_senders
+        return nums - self._removed_nodes
 
     def _handle_traceroute(self, pkt: mesh_pb2.MeshPacket, send: Any) -> None:
         """Synthesise a RouteDiscovery response to a client traceroute request.
@@ -1493,6 +1536,8 @@ class ReplaySession:
         (`maybe_corrupt_frame`) still applies if the session has `fuzz` configured.
         """
         for fr in messages:
+            if fr.HasField("packet"):
+                self._injected_senders.add(getattr(fr.packet, "from") & 0xFFFFFFFF)
             self._inject_fr_q.put(fr)
         return len(messages)
 
@@ -1525,6 +1570,7 @@ class ReplaySession:
         are delivered on connect.
         """
         for mp in packets:
+            self._injected_senders.add(getattr(mp, "from") & 0xFFFFFFFF)
             self._inject_q.put((mp, channel, fuzz))
         return len(packets)
 
@@ -1571,6 +1617,13 @@ class ReplaySession:
         """
         with contextlib.suppress(OSError):
             client.shutdown(socket.SHUT_RDWR)
+
+    def _close_client(self, client: _Conn, code: int) -> None:
+        """Sever `client`, first sending an upgraded one a WebSocket close with `code`."""
+        conn = self._ws_conns.get(client)
+        if conn is not None:
+            conn.close(code, lock_timeout=1.0)
+        self._sever(client)
 
     def _stream(self, send: Any, client: _Conn) -> None:
         p = self.params
@@ -1844,6 +1897,9 @@ def _status_dict(sess: ReplaySession) -> dict[str, Any]:
         "listen": f"serial:{serial_path}" if p.serial else f"{p.host}:{p.port}",
         # where to point an app (TCP), or the tty a client opens (serial)
         "connect": [serial_path] if p.serial else [f"{ip}:{p.port}" for ip in local_ips()],
+        "connect_ws": (
+            [] if p.serial else [f"ws://{ip}:{p.port}{_ws.WS_PATH}" for ip in local_ips()]
+        ),
         "serial": (
             {
                 "mode": "pty" if sess._pty is not None else "device",
@@ -1864,9 +1920,11 @@ def _status_dict(sess: ReplaySession) -> dict[str, Any]:
         "packets_total": st.packets_total,
         "packets_sent": st.packets_sent,
         "injected": st.injected,
+        "inject_queued": sess._inject_q.qsize() + sess._inject_fr_q.qsize(),
         "stats_sent": st.stats_sent,
         "duplicates_seen": st.stats_dupes,
         "connected": st.connected,
+        "transport": st.transport,
         "synced": st.synced,
         "client": st.client_addr,
         "ended": st.ended,

@@ -6,7 +6,7 @@
 # Ensures deps, builds the SPA, and launches the app. One command, from anywhere.
 #
 #   ./scripts/fleetsuite.sh             # build SPA if needed, open the desktop window
-#   ./scripts/fleetsuite.sh --browser   # serve only → http://127.0.0.1:8765
+#   ./scripts/fleetsuite.sh --browser   # serve only → http://127.0.0.1:8766
 #   ./scripts/fleetsuite.sh --dev       # backend + Vite dev server with hot-reload
 #   ./scripts/fleetsuite.sh --rebuild   # force a fresh SPA build first
 #
@@ -37,19 +37,29 @@ done
 
 PY="$ROOT/.venv/bin/python"
 STATIC="$ROOT/src/meshtastic_mcp/web/static/index.html"
-# Extra set installed into a freshly-created venv. Default is the minimal web
-# backend; a bench/nightly deployment sets FLEETSUITE_EXTRAS=web,ui in its
+# What a freshly-created venv gets: the `web` dependency group, plus any extras named
+# here. Default is the minimal web backend; a bench/nightly deployment sets FLEETSUITE_EXTRAS=web,ui in its
 # launchd plist so a clean redeploy gets the camera + OCR deps (soak snapshots)
 # automatically. Kept opt-in because [ui] pulls opencv (and torch on non-Intel).
 EXTRAS="${FLEETSUITE_EXTRAS:-web}"
 # Bind address for --browser mode. Default 127.0.0.1 (localhost only) — the safe
-# default: FleetSuite has NO auth and can flash/reboot/factory-reset devices. A
-# deployment that wants LAN access sets FLEETSUITE_HOST=0.0.0.0 in its plist;
-# only do that on a trusted network (anyone who can reach the port controls the
-# fleet). The desktop-window mode always stays on 127.0.0.1.
+# default: anyone on this host can flash/reboot/factory-reset devices. A deployment
+# that wants LAN access sets FLEETSUITE_HOST=0.0.0.0 and MESHTASTIC_MCP_TOKEN_FILE in
+# its plist; without the token this script serves on 127.0.0.1 instead. The desktop-window mode always stays on 127.0.0.1.
 HOST="${FLEETSUITE_HOST:-127.0.0.1}"
 
 note() { printf '\033[36m[fleetsuite]\033[0m %s\n' "$*"; }
+
+# Exiting here instead would look like a crash to the supervisor, which rolls the checkout back.
+case "$HOST" in
+127.* | localhost | ::1) ;;
+*)
+	if [[ -z "${MESHTASTIC_MCP_TOKEN:-}${MESHTASTIC_MCP_TOKEN_FILE:-}" ]]; then
+		note "no token for $HOST, so serving on 127.0.0.1 only; rerun install-launchd.sh with MESHTASTIC_MCP_TOKEN_FILE"
+		HOST=127.0.0.1
+	fi
+	;;
+esac
 
 # 1. Python venv + extras ---------------------------------------------------
 if [[ ! -x $PY ]]; then
@@ -58,19 +68,21 @@ if [[ ! -x $PY ]]; then
 fi
 # Probe a sentinel import per requested extra, so a venv created before an
 # extra was added to FLEETSUITE_EXTRAS gets retrofitted instead of silently
-# limping (a [web]-only venv has no pytest → every nightly suite dies at spawn).
+# limping (a venv with only `web` has no pytest → every nightly suite dies at spawn).
 PROBE="import fastapi, aiosqlite, uvicorn, webview"
 [[ ",$EXTRAS," == *",ui,"* ]] && PROBE="$PROBE, cv2"
 [[ ",$EXTRAS," == *",test,"* ]] && PROBE="$PROBE, pytest"
 if ! "$PY" -c "$PROBE" >/dev/null 2>&1; then
-	note "installing the [$EXTRAS] extra(s)…"
+	note "installing the web group and extras ($EXTRAS)…"
+	extras="$(tr ',' '\n' <<<"$EXTRAS" | grep -vx web | paste -sd, - || true)"
 	"$PY" -m pip install --quiet --upgrade pip
-	"$PY" -m pip install --quiet -e "$ROOT[$EXTRAS]"
+	"$PY" -m pip install --quiet -e "$ROOT${extras:+[$extras]}" \
+		--group "$ROOT/pyproject.toml:web"
 fi
 
 # 2. Dev mode: backend + Vite with HMR --------------------------------------
 if [[ $DEV == 1 ]]; then
-	note "dev mode (backend :8765 + Vite HMR)"
+	note "dev mode (backend :8766 + Vite HMR)"
 	exec "$ROOT/scripts/web-dev.sh"
 fi
 
@@ -90,8 +102,8 @@ fi
 
 # 4. Launch ------------------------------------------------------------------
 if [[ $BROWSER == 1 ]]; then
-	note "serving at http://$HOST:8765 (Ctrl-C to stop)"
-	exec "$ROOT/.venv/bin/meshtastic-mcp-web" --browser --host "$HOST"
+	note "serving at http://$HOST:8766 (Ctrl-C to stop)"
+	exec "$PY" "$ROOT/scripts/fleetsuite-web.py" --browser --host "$HOST"
 fi
 note "opening FleetSuite window…"
-exec "$ROOT/.venv/bin/meshtastic-mcp-web"
+exec "$PY" "$ROOT/scripts/fleetsuite-web.py"

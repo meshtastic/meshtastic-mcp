@@ -1,8 +1,17 @@
 # Display mirror: the device's own screen
 
-`capture_display` and `drive_display_start` read the screen the firmware is rendering, streamed over the phone API, instead of photographing the panel with a webcam as `capture_screen` does. The pixels are exact, so OCR and comparisons are reliable. `display_mirror.py` holds the protocol.
+`capture_display` and `drive_display_start` read the screen the firmware is rendering, streamed over the phone API, instead of photographing the panel with a webcam as `capture_screen` does. The pixels are exact, so OCR and comparisons are reliable. `send_input_event` presses the device's buttons.
 
-The firmware needs screen-mirror support (meshtastic/firmware#11681). Older firmware ignores the admin verb silently, so the capture times out.
+## Needs
+
+- A radio on serial or TCP running firmware with screen-mirror support. Older firmware ignores the request silently, so the capture times out.
+- The `display` toolset (see [toolsets.md](toolsets.md)). `capture_screen` also needs the `[ui]` extra and a camera set in `MESHTASTIC_UI_CAMERA_DEVICE[_<ROLE>]`.
+
+```python
+capture_display(out_path="shots/home.png", scale=4, wake="BACK")
+drive_display_start(steps=[{"event": "DOWN"}, {"event": "SELECT", "label": "open"}], scale=4)
+job(job_id)  # status, each step's PNG and changed_px
+```
 
 ## `capture_display`
 
@@ -20,7 +29,7 @@ Returns `{path, bytes, width, height, panel_width, panel_height, scale, format, 
 
 ## `drive_display_start`
 
-Runs input steps against the device UI and snapshots the mirrored screen after each. It holds one connection with mirroring armed, so a whole walkthrough costs one handshake. It returns a `job_id` at once; `drive_display_poll` reports status and each finished step's PNG and `changed_px`.
+Runs input steps against the device UI and snapshots the mirrored screen after each. It holds one connection with mirroring armed, so a whole walkthrough costs one handshake. It returns a `job_id` at once; `job(job_id)` reports status and each finished step's PNG and `changed_px`.
 
 `steps` is a list of at most 32 `{"event", "kb_char"?, "touch_x"?, "touch_y"?, "label"?}`. `event` takes the `send_input_event` names or codes:
 
@@ -37,10 +46,19 @@ These are real key presses:
 
 - Enter (`SELECT` or `SELECT_LONG`) in a focused MUI text field sends the message on the mesh.
 - `BACK` is the back action, except on a touch MUI board, which has no back key and ignores it; tap the sidebar instead.
-- `CANCEL` turns a BaseUI screen off when no menu is open. Firmware without meshtastic/firmware#12358 needs it to close a menu.
+- `CANCEL` turns a BaseUI screen off when no menu is open.
 
 PNGs go to `out_dir` inside `MESHTASTIC_MCP_CAPTURE_DIR`, or to a per-job directory under the data dir, and show mesh-sourced text.
 
 ## `send_input_event`
 
 Injects one InputBroker event, the same code path as a physical button press. It takes a numeric code (0 to 255) or a name such as `"RIGHT"`, `"SELECT"` or `"FN_F1"`. Common codes: `SELECT`=10, `UP`=17, `DOWN`=18, `LEFT`=19, `RIGHT`=20, `CANCEL`=24, `BACK`=27, `FN_F1` to `FN_F5`=241 to 245. `kb_char`, `touch_x` and `touch_y` fill the event's other fields.
+
+## Failure modes
+
+| Symptom | Cause and fix |
+| --- | --- |
+| The capture times out | The firmware has no screen-mirror support, or the port is busy. |
+| `blank: true` | The panel timed out. Capture again with `wake`. |
+| `changed_px` is 0 for a step | The UI ignored the key, or it landed on a no-op. |
+| `out_path` is refused | It must be a `.png` inside `MESHTASTIC_MCP_CAPTURE_DIR`. |

@@ -20,7 +20,6 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from meshtastic_mcp import (
-    admin,
     boards,
     fixtures,
     log_query,
@@ -29,9 +28,7 @@ from meshtastic_mcp import (
 from meshtastic_mcp import (
     flash as flash_lib,
 )
-from meshtastic_mcp import (
-    info as mt_info,
-)
+from meshtastic_mcp.backends import legacy
 from meshtastic_mcp.config import ConfigError
 
 from .db import repo_builds as rb
@@ -41,6 +38,7 @@ from .db import repo_flash as rf
 from .db import repo_nightly as rnight
 from .db import repo_runs as rr
 from .db.database import Database, default_db_path
+from .guard import Guard
 from .services import (
     builder,
     camera_stream,
@@ -74,8 +72,10 @@ def _busy_guard(exc: ControlBusy) -> HTTPException:
     return HTTPException(status_code=409, detail=str(exc))
 
 
-def create_app() -> FastAPI:
+def create_app(token: str | None = None) -> FastAPI:
+    """The app; a `token` is what `guard.Guard` asks for on an address others can reach."""
     app = FastAPI(title="FleetSuite", version="0.1.0")
+    app.add_middleware(Guard, token=token)
 
     # --- lifespan: own the db + services for the process lifetime ----------
     @app.on_event("startup")
@@ -384,7 +384,7 @@ def _mount_devices(api: APIRouter) -> None:
         db, hub = request.app.state.db, request.app.state.hub
         row = await _device_or_404(db, serial)
         port = row.get("current_port")
-        info = await _port_action(request, serial, mt_info.device_info, port)
+        info = await _port_action(request, serial, legacy.device_info, port)
         hw_model = info.get("hw_model")
         env = identity.env_for_hw_model(hw_model) if hw_model else None
         dev = await rd.update_enrichment(
@@ -446,7 +446,7 @@ def _mount_devices(api: APIRouter) -> None:
         return await _port_action(
             request,
             serial,
-            admin.reboot,
+            legacy.reboot,
             port,
             True,
             5,
@@ -461,7 +461,7 @@ def _mount_devices(api: APIRouter) -> None:
         return await _port_action(
             request,
             serial,
-            admin.factory_reset,
+            legacy.factory_reset,
             row.get("current_port"),
             True,
             kind="factory-reset",
@@ -472,7 +472,7 @@ def _mount_devices(api: APIRouter) -> None:
         row = await _device_or_404(request.app.state.db, serial)
         text = body.get("text", "")
         return await _port_action(
-            request, serial, admin.send_text, text, None, 0, False, row.get("current_port")
+            request, serial, legacy.send_text, text, None, 0, False, row.get("current_port")
         )
 
     @api.post("/devices/{serial}/inject-nodedb")
@@ -496,7 +496,7 @@ def _mount_devices(api: APIRouter) -> None:
         return await _port_action(
             request,
             serial,
-            admin.get_config,
+            legacy.get_config,
             section,
             port,
             auto_recover=True,
@@ -513,7 +513,7 @@ def _mount_devices(api: APIRouter) -> None:
         return await _port_action(
             request,
             serial,
-            admin.set_config,
+            legacy.set_config,
             path,
             body.get("value"),
             port,

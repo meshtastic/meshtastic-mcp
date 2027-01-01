@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyyaml>=6"]
+# ///
 """Validate bundled SKILL.md files against the Agent Skills spec.
 
 Rules (https://agentskills.io/specification):
-  - YAML frontmatter present and terminated (`---` … `---`)
+  - frontmatter present, terminated (`---` … `---`) and a valid YAML mapping
   - name: required; `^[a-z0-9]+(-[a-z0-9]+)*$`; <=64 chars; equals its folder name
   - description: required; <=1024 chars
   - no '<' or '>' anywhere in frontmatter (prompt-injection guard)
 
-No external deps: only `name`/`description` are inspected and both are single-line
-scalars in our skills.
-# ponytail: line-based frontmatter parse, not full YAML. If a skill ever uses a
-# block scalar (`description: |`) or quoted multiline, switch to PyYAML.
+Run with `uv run --script scripts/validate_skills.py`.
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
+
+import yaml
 
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 SKILLS_DIR = Path(__file__).resolve().parent.parent / "src" / "meshtastic_mcp" / "skills"
@@ -32,11 +35,6 @@ def frontmatter(text: str) -> str | None:
     return text[text.find("\n", 3) + 1 : end] if end != -1 else None
 
 
-def scalar(fm: str, key: str) -> str | None:
-    m = re.search(rf"(?m)^{key}:[ \t]*(.*)$", fm)
-    return m.group(1).strip() if m else None
-
-
 def check(skill: Path) -> list[str]:
     fm = frontmatter(skill.read_text())
     if fm is None:
@@ -44,8 +42,14 @@ def check(skill: Path) -> list[str]:
     errs: list[str] = []
     if "<" in fm or ">" in fm:
         errs.append("frontmatter contains '<' or '>' (prompt-injection risk)")
-    name = scalar(fm, "name")
-    if not name:
+    try:
+        fields = yaml.safe_load(fm)
+    except yaml.YAMLError as exc:
+        return [*errs, f"frontmatter is not valid YAML: {' '.join(str(exc).split())}"]
+    if not isinstance(fields, dict):
+        return [*errs, "frontmatter is not a YAML mapping"]
+    name = fields.get("name")
+    if not isinstance(name, str) or not name:
         errs.append("missing 'name'")
     else:
         if len(name) > 64:
@@ -54,8 +58,8 @@ def check(skill: Path) -> list[str]:
             errs.append(f"name '{name}' must match {NAME_RE.pattern}")
         if name != skill.parent.name:
             errs.append(f"name '{name}' != folder '{skill.parent.name}'")
-    desc = scalar(fm, "description")
-    if not desc:
+    desc = fields.get("description")
+    if not isinstance(desc, str) or not desc:
         errs.append("missing 'description'")
     elif len(desc) > 1024:
         errs.append(f"description is {len(desc)} chars (>1024)")
@@ -72,6 +76,8 @@ def _self_test() -> int:
         errs = check(bad)
         assert any("must match" in e for e in errs), errs  # bad name chars
         assert any("'<' or '>'" in e for e in errs), errs  # angle brackets
+        bad.write_text("---\nname: Bad_Name\ndescription: the org: which repos\n---\nbody\n")
+        assert any("not valid YAML" in e for e in check(bad)), check(bad)
         good = Path(d) / "good-skill" / "SKILL.md"
         good.parent.mkdir()
         good.write_text("---\nname: good-skill\ndescription: fine\n---\nbody\n")

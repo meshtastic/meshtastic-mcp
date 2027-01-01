@@ -18,6 +18,32 @@ from pathlib import Path
 import pytest
 
 os.environ.setdefault("MESHTASTIC_MCP_DATA_DIR", tempfile.mkdtemp(prefix="mtmcp-unit-"))
+# The unit tier still covers the opt-in `legacy` tools, so its server lists them.
+os.environ.setdefault("MESHTASTIC_MCP_TOOLSETS", "all,legacy")
+# Tool tests pass `confirm=True` with no client to ask; the confirm tests set the policy themselves.
+os.environ.setdefault("MESHTASTIC_MCP_CONFIRM", "agent")
+
+
+@pytest.fixture(autouse=True)
+def _no_host_sdk_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test resolves the SDK CLI from what it sets itself, never from this host's environment."""
+    from meshtastic_mcp import sdk_cli
+
+    monkeypatch.delenv("MESHTASTIC_MCP_SDK_CLI", raising=False)
+    monkeypatch.delenv("MESHTASTIC_SDK_ROOT", raising=False)
+    monkeypatch.setattr(sdk_cli, "_launcher_on_path", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_attached_radios(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test finds this host's radios; one that needs a port lists its own."""
+    monkeypatch.setattr("serial.tools.list_ports.comports", lambda *a, **k: [])
+
+
+@pytest.fixture(autouse=True)
+def _no_attached_phone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With `[android-fast]` a screen read installs a helper on this host's phone."""
+    monkeypatch.setattr("meshtastic_mcp.emulator.u2.available", lambda: False)
 
 
 @pytest.fixture(scope="session", autouse=True)

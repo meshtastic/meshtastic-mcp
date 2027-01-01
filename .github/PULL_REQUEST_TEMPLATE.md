@@ -4,12 +4,13 @@
 
 ## Test plan
 
-<!-- One sentence. Gates: `ruff check . && ruff format --check . && mypy && pytest tests/unit`.
-     Note any hardware/firmware/emulator tier you ran. -->
+<!-- One sentence. Note any firmware, hardware or emulator tier you ran. -->
 
 ## Checklist
 
-- [ ] Gates pass (ruff, mypy — no new `ignore_errors`/`# noqa`, pytest unit tier)
-- [ ] New MCP tools have read/destructive/openWorld annotations; destructive ones take `confirm`
-- [ ] Core changes import/run with no firmware checkout
+- [ ] Gates in AGENTS.md pass, with no new `ignore_errors` or `# noqa`
+- [ ] New tools have `@meta(...)`, a toolset group and a `schemas.py` return type; destructive ones call `confirm.gate`
+- [ ] Changed a tool or env var? Ran `meshtastic-mcp docs generate` and committed the output
+- [ ] Skills name only tools a default session lists (no `legacy` names)
+- [ ] Core changes import and run with no firmware checkout
 - [ ] DCO sign-off (`git commit -s`)

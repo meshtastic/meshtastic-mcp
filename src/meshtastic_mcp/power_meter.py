@@ -155,7 +155,7 @@ class PowerMeter:
         lock = registry.port_lock(self.port)
         if not lock.acquire(blocking=False):
             raise PowerMeterError(
-                f"Power meter port {self._port} is busy — another operation is in flight. "
+                f"Power meter port {self._port} is busy: another operation is in flight. "
                 "Retry shortly."
             )
         self._lock = lock

@@ -408,7 +408,7 @@ def test_boards_endpoint_409_without_firmware_root(monkeypatch):
 
     # No `with` block: the lifespan (discovery/cameras/keepalive) must stay
     # down — /api/boards doesn't touch app.state, so requests work without it.
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="http://127.0.0.1:8766", client=("127.0.0.1", 1))
     resp = client.get("/api/boards")
     assert resp.status_code == 409
     assert "firmware root" in resp.json()["detail"]

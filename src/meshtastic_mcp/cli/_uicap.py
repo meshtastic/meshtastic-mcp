@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""UI-capture transcript tailer for ``meshtastic-mcp-test-tui``.
+"""UI-capture transcript tailer for ``python -m meshtastic_mcp.cli.test_tui``.
 
 Watches ``tests/ui_captures/<session_seed>/`` for new transcript lines
 (one per ``frame_capture()`` call from the UI tier) and posts them to

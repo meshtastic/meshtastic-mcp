@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: Meshtastic contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""FleetSuite entrypoint (the ``meshtastic-mcp-web`` console script).
+"""FleetSuite entrypoint: ``python -m meshtastic_mcp.web``, from a checkout.
 
-Default: serve the API + built SPA on 127.0.0.1:8765 and open a pywebview
+Default: serve the API + built SPA on 127.0.0.1:8766 and open a pywebview
 desktop window pointed at it. ``--browser`` serves only (no window) so you can
 open it in any browser — also the mode used in headless/CI and by agents.
+A ``--host`` other machines can reach needs the bench token (see docs/bench-setup.md).
 """
 
 from __future__ import annotations
@@ -21,12 +22,12 @@ try:
     import uvicorn
 except ImportError:
     sys.exit(
-        "FleetSuite needs the [web] extra — install with: "
-        "pip install 'meshtastic-mcp[web]' (or uv tool install 'meshtastic-mcp[web]')"
+        "FleetSuite needs the web dependency group: start it with "
+        "scripts/fleetsuite.sh, which installs it"
     )
 
 HOST = "127.0.0.1"
-PORT = 8765
+PORT = 8766
 
 
 def _serve(server: uvicorn.Server, errors: list[BaseException]) -> None:
@@ -37,11 +38,11 @@ def _serve(server: uvicorn.Server, errors: list[BaseException]) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="meshtastic-mcp-web", description=__doc__)
+    parser = argparse.ArgumentParser(prog="python -m meshtastic_mcp.web", description=__doc__)
     parser.add_argument(
         "--browser",
         action="store_true",
-        help="serve only (no desktop window) — open http://127.0.0.1:8765 yourself",
+        help="serve only (no desktop window) — open http://127.0.0.1:8766 yourself",
     )
     parser.add_argument("--host", default=HOST)
     parser.add_argument("--port", type=int, default=PORT)
@@ -51,9 +52,18 @@ def main() -> None:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
 
+    from meshtastic_mcp.serve import TokenConfigError, load_token
+
+    from .app import create_app
+    from .guard import is_loopback
+
+    try:
+        token = None if is_loopback(args.host) else load_token()
+    except TokenConfigError as exc:
+        sys.exit(f"FleetSuite on {args.host} can be reached from other machines: {exc}")
+
     config = uvicorn.Config(
-        "meshtastic_mcp.web.app:create_app",
-        factory=True,
+        create_app(token),
         host=args.host,
         port=args.port,
         log_level="info",

@@ -5,18 +5,22 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, cast
 
 import anyio
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
+from fastmcp.tools import ToolResult
+from fastmcp.utilities.types import Image
+from mcp.types import TextContent
 
 from .. import confirm as confirm_mod
-from .. import hw_tools, jobs
+from .. import hw_tools, jobs, recorder_query
 
 # Tool helpers log as the server.
 log = logging.getLogger("meshtastic_mcp.server")
@@ -63,6 +67,16 @@ async def _confirmed_hw_call(
             return cast(dict[str, Any], pending)
         result = await _off_loop(lambda: call(True))
     return _raise_if_failed(result, "the command")
+
+
+async def _cancellable(fn: Callable[[recorder_query.Cancel], Any]) -> Any:
+    """Run `fn` on a worker thread and tell it when the caller cancels or disconnects."""
+    cancel = recorder_query.Cancel()
+    try:
+        return await anyio.to_thread.run_sync(lambda: fn(cancel), abandon_on_cancel=True)
+    except anyio.get_cancelled_exc_class():
+        cancel.set()
+        raise
 
 
 async def _off_loop(fn: Callable[[], Any]) -> Any:
@@ -125,24 +139,25 @@ async def _run_job(
     kind: str,
     label: str,
     fn: Callable[[], dict[str, Any]],
-    poll_tool: str | None = "flash_poll",
 ) -> dict[str, Any]:
     """Run a blocking flash function as a tracked job, surfacing its failure as a tool error.
 
-    The job id goes to the client as a log message before the wait: a flash cannot be canceled,
-    so a caller whose task is canceled needs the id to follow the write with `poll_tool`. The
+    The job id goes to the client in a progress message before the wait: a flash cannot be
+    canceled, so a caller whose task is canceled needs the id to follow the write with `job`.
+    The log message says the same to a client that asked for logs but not for progress. The
     job's progress goes to the client while it waits.
     """
 
     async def _announce(job_id: str) -> None:
-        follow = f", and {poll_tool}(job_id='{job_id}') follows it" if poll_tool else ""
-        try:
-            await ctx.info(
-                f"{kind} job {job_id} started for {label}; it keeps running if this call is "
-                f"canceled{follow}"
-            )
-        except Exception as exc:  # a client or task with no log channel still gets the result
-            log.debug("could not announce job %s: %s", job_id, exc)
+        message = (
+            f"{kind} job {job_id} started for {label}; it keeps running if this call is "
+            f"canceled, and job(job_id='{job_id}') follows it"
+        )
+        for send in (lambda: ctx.report_progress(0, None, message), lambda: ctx.info(message)):
+            try:
+                await send()
+            except Exception as exc:  # a client or task with no such channel gets the result
+                log.debug("could not announce job %s: %s", job_id, exc)
 
     try:
         result = await jobs.run_sync(
@@ -165,3 +180,13 @@ def _capture_dir(out_dir: str) -> Path:
             f"out_dir must be inside {base} (set MESHTASTIC_MCP_CAPTURE_DIR to change it)"
         )
     return target
+
+
+def _with_image(png: bytes, result: Mapping[str, Any]) -> ToolResult:
+    """`result` as JSON text beside the picture itself for the model to see.
+
+    No structured content: a client that prefers it (Codex) passes the model nothing else.
+    """
+    image = Image(data=png, format="png").to_image_content()
+    text = TextContent(type="text", text=json.dumps(result))
+    return ToolResult(content=[text, image])

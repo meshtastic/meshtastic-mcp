@@ -6,8 +6,8 @@
 Design: pio is the preferred path for every architecture via `flash()`. For
 ESP32 factory flashes we shell out to `bin/device-install.sh` (which knows
 about partition offsets and the OTA/littlefs partitions); for ESP32 OTA
-updates we use `bin/device-update.sh`. Both scripts require the build
-artifacts to exist, so these tools build first if needed.
+updates we use `bin/device-update.sh`. Both scripts flash an existing image, so
+these tools build first unless told not to; pio rebuilds only what changed.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import shutil
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -95,7 +95,7 @@ def _acquire_port(port: str, operation: str) -> threading.Lock:
     lock = registry.port_lock(port)
     if not lock.acquire(blocking=False):
         raise FlashError(
-            f"{operation}: port {port} is busy — another device operation is "
+            f"{operation}: port {port} is busy: another device operation is "
             "in flight. Retry shortly."
         )
     # Session check under the lock, the order serial_open uses: it registers
@@ -207,8 +207,13 @@ def _factory_bin_for(env: str) -> Path | None:
     build_dir = config.firmware_root() / ".pio" / "build" / env
     if not build_dir.is_dir():
         return None
-    matches = sorted(build_dir.glob("firmware-*.factory.bin"))
-    return matches[0] if matches else None
+    return _newest(build_dir.glob("firmware-*.factory.bin"))
+
+
+def _newest(paths: Iterable[Path]) -> Path | None:
+    """The most recently written of `paths`: a build dir keeps every version's image, and
+    the names sort by commit hash, not by age."""
+    return max(paths, key=lambda p: p.stat().st_mtime, default=None)
 
 
 def _meta_for(factory: Path) -> Path:
@@ -251,10 +256,9 @@ def _firmware_bin_for(env: str) -> Path | None:
     if not build_dir.is_dir():
         return None
     # device-update.sh expects firmware-<env>-<version>.bin (not .factory.bin)
-    matches = sorted(
+    return _newest(
         p for p in build_dir.glob("firmware-*.bin") if not p.name.endswith(".factory.bin")
     )
-    return matches[0] if matches else None
 
 
 def _userprefs_summary(active: dict[str, str]) -> dict[str, Any]:
@@ -409,7 +413,7 @@ def flash(
         with userprefs.temporary_overrides(userprefs_overrides) as effective:
             result = pio.run(
                 ["run", "-e", env, "-t", "upload", "--upload-port", port],
-                timeout=pio.TIMEOUT_UPLOAD,
+                timeout=pio.TIMEOUT_BUILD + pio.TIMEOUT_UPLOAD,
                 check=False,
                 extra_env=extra_env,
                 line_cb=progress_cb,
@@ -511,16 +515,15 @@ def erase_and_flash(
         )
 
     with userprefs.temporary_overrides(userprefs_overrides) as effective:
-        # If overrides were provided, always build; otherwise only build if
-        # no factory.bin is present.
         factory = _factory_bin_for(env)
-        if factory is None or userprefs_overrides or not _meta_for(factory).is_file():
-            if skip_build:
+        if skip_build:
+            if factory is None or not _meta_for(factory).is_file():
                 what = "factory.bin" if factory is None else _meta_for(factory).name
                 raise FlashError(
                     f"No {what} found for env {env!r} and skip_build=True. "
                     "Run `build` first or set skip_build=False."
                 )
+        else:
             build_args = ["run", "-e", env, "-t", "mtjson"]
             build_result = pio.run(build_args, timeout=pio.TIMEOUT_BUILD, check=False)
             if build_result.returncode != 0:
@@ -577,12 +580,13 @@ def update_flash(
 
     with userprefs.temporary_overrides(userprefs_overrides) as effective:
         firmware = _firmware_bin_for(env)
-        if firmware is None or userprefs_overrides:
-            if skip_build:
+        if skip_build:
+            if firmware is None:
                 raise FlashError(
                     f"No firmware.bin found for env {env!r} and skip_build=True. "
                     "Run `build` first or set skip_build=False."
                 )
+        else:
             build_args = ["run", "-e", env, "-t", "mtjson"]
             build_result = pio.run(build_args, timeout=pio.TIMEOUT_BUILD, check=False)
             if build_result.returncode != 0:
@@ -904,3 +908,7 @@ def flash_poll(job_id: str, tail_lines: int = 50) -> dict[str, Any]:
         if out.get("worker_error"):
             out["error"] = out.pop("worker_error")
     return out
+
+
+jobs.register_poller("builds", lambda job_id, tail: build_poll(job_id, tail_lines=tail))
+jobs.register_poller("flashes", lambda job_id, tail: flash_poll(job_id, tail_lines=tail))
